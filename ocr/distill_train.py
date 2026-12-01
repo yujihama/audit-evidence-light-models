@@ -3,7 +3,7 @@
   最後の層(約 3,600 字種の判定)は先生のものを固定して使うので、生徒は「最後の層の手前の特徴」をまねる。自信の出方も先生に近くなる(要確認・振り分けのしきい値をそのまま使える)。
   行の画像は 3 通り: (1) 合成の行(ocrsynth.line_sample_v3) (2) 公開の実ページを d4 で検出して切り抜いた行 (3) 合成ページを d4 で検出して切り抜いた行(罫線や隣の行の写り込みがある)。検証データは使わない。
   採点と書き出しには、重みの移動平均(学習の終盤に安定する)と、その時点の重みの両方を試し、先生との一致が高い方を使う。途中の重みは OUT_DIR/<名前>.pt(平均)と <名前>.raw.pt に保存する。LOAD=1 を付けるとそれを読み込んで始める(STEPS=0 なら、採点と書き出しだけ行う)。
-  環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び)。形は 2 系統: p70 のように書くと「先生の網のチャンネルを 7 割に間引いたもの」から始める(先生の特徴を受け継ぐ)。a・b・c は distill_net.SHAPES の小さい網をゼロから学習する(試したが、先生との食い違いが大きく不採用。管理簿 7-16)。同じ行の画像を使い回すので、まとめて学習する方が速い。
+  環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び)。形は 2 系統: p70 のように書くと「先生の網のチャンネルを 7 割に間引いたもの」から始める(先生の特徴を受け継ぐ)。環境変数 FROM=p60 を付けると、先生ではなく models/ の生徒 p60 からさらに間引いて始める(STUDENTS=g3f:p50,g1:p50 のように、FROM より小さい割合を書く)。a・b・c は distill_net.SHAPES の小さい網をゼロから学習する(試したが、先生との食い違いが大きく不採用。管理簿 7-16)。同じ行の画像を使い回すので、まとめて学習する方が速い。
   学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<先生>_lite_<形>/line_body.onnx を書き出す(models/ に置けば、今の読み手の代わりに OcrPlus に渡せる)。"""
 import copy, os, pickle, sys, time
 os.environ["AFFINITY"] = "0"
@@ -72,7 +72,12 @@ class Pair:
     def __init__(self, tname, shape, T, stat=None):
         self.t, self.shape, self.name = tname, shape, f"{tname}_lite_{shape}"; self.ke = None; self.bad = 0; lr = LR
         if shape.startswith("p"):   # 先生の網を間引いたものから始める(p70 = チャンネルを 7 割に)。g1 は最後の特徴も間引くので、最後の層も同じ番号で切って持つ
-            self.net, self.ke = D.prune_teacher(TEACH[tname], int(shape[1:]) / 100, stat, head_W=T.W if tname == "g1" else None, device=dev); lr = LR_P; kf = f"{out}/{self.name}.keep.pt"
+            src, ratio, hW, k1 = TEACH[tname], int(shape[1:]) / 100, (T.W if tname == "g1" else None), None; lr = LR_P; kf = f"{out}/{self.name}.keep.pt"
+            if FROM:   # すでに間引いた生徒(models/<先生>_lite_<FROM>)から、さらに間引いて始める(p60 → p50 のように、少しずつ減らす方が先生に近いまま残る)。手本は元の先生のまま
+                src = f"models/{tname}_lite_{FROM}/line_body.onnx"; ratio = int(shape[1:]) / int(FROM[1:])
+                if tname == "g1": hW = torch.from_numpy(np.load(f"models/{tname}_lite_{FROM}/line_head.npz")["W"]).to(dev); k1 = torch.cdist(hW[:256].T, T.W[:256].T).argmin(1)   # その生徒が先生の最後の特徴のどの番号を残したかは、最後の層の列を突き合わせて求める
+            self.net, self.ke = D.prune_teacher(src, ratio, stat, head_W=hW, device=dev)
+            if k1 is not None: self.ke = k1[self.ke]
             if self.ke is not None and os.environ.get("LOAD") == "1" and os.path.exists(kf): self.ke = torch.load(kf, map_location=dev)
             elif self.ke is not None: torch.save(self.ke.cpu(), kf)
             self.net = self.net.to(memory_format=torch.channels_last)
@@ -100,7 +105,7 @@ class Pair:
         self.log[0] += kl.item(); self.log[1] += mse.item(); self.log[2] += 1
 
 
-LR_P = float(os.environ.get("LR_P", 5e-4)); AMP = os.environ.get("AMP", "0") == "1" and dev == "cuda"   # 間引いた生徒は先生の重みから始めるので、学習率は低め。半精度(AMP)は数値が壊れることがあったので既定では使わない
+FROM = os.environ.get("FROM", ""); LR_P = float(os.environ.get("LR_P", 5e-4)); AMP = os.environ.get("AMP", "0") == "1" and dev == "cuda"   # 間引いた生徒は先生の重みから始めるので、学習率は低め。半精度(AMP)は数値が壊れることがあったので既定では使わない
 LR = float(os.environ.get("LR", 1.5e-3)); EMA = float(os.environ.get("EMA", 0.999)); MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
 if __name__ == "__main__":
     torch.backends.cudnn.benchmark = os.environ.get("CUDNN_BENCH") == "1"; T_ = {k: D.Teacher(v).to(dev).eval() for k, v in TEACH.items() if any(s[0] == k for s in STUDENTS)}
