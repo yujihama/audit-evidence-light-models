@@ -2,7 +2,7 @@
   先生と生徒に同じ行の画像を見せ、生徒の各コマの特徴と字種の確率が、先生のものに近づくように学習する。正解の文字列は使わない(先生の出力がそのまま手本)。
   最後の層(約 3,600 字種の判定)は先生のものを固定して使うので、生徒は「最後の層の手前の特徴」をまねる。自信の出方も先生に近くなる(要確認・振り分けのしきい値をそのまま使える)。
   行の画像は 3 通り: (1) 合成の行(ocrsynth.line_sample_v3) (2) 公開の実ページを d4 で検出して切り抜いた行 (3) 合成ページを d4 で検出して切り抜いた行(罫線や隣の行の写り込みがある)。検証データは使わない。
-  途中の重みは OUT_DIR/<名前>.pt に保存する。LOAD=1 を付けるとそれを読み込んで始める(STEPS=0 なら、採点と書き出しだけ行う)。
+  採点と書き出しには、重みの移動平均(学習の終盤に安定する)と、その時点の重みの両方を試し、先生との一致が高い方を使う。途中の重みは OUT_DIR/<名前>.pt(平均)と <名前>.raw.pt に保存する。LOAD=1 を付けるとそれを読み込んで始める(STEPS=0 なら、採点と書き出しだけ行う)。
   環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び。形は distill_net.SHAPES)。同じ行の画像を使い回すので、まとめて学習する方が速い。
   学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<先生>_lite_<形>/line_body.onnx を書き出す(models/ に置けば、今の読み手の代わりに OcrPlus に渡せる)。"""
 import copy, os, pickle, sys, time
@@ -86,7 +86,7 @@ class Pair:
         self.log[0] += kl.item(); self.log[1] += mse.item(); self.log[2] += 1
 
 
-LR = float(os.environ.get("LR", 3e-3)); EMA = 0.999; MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
+LR = float(os.environ.get("LR", 3e-3)); EMA = float(os.environ.get("EMA", 0.999)); MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
 if __name__ == "__main__":
     torch.backends.cudnn.benchmark = os.environ.get("CUDNN_BENCH") == "1"; T_ = {k: D.Teacher(v).to(dev).eval() for k, v in TEACH.items() if any(s[0] == k for s in STUDENTS)}; pairs = [Pair(*s) for s in STUDENTS]
     for p in pairs: print(p.name, "重み %.2fM" % (sum(v.numel() for v in p.net.parameters()) / 1e6))
@@ -104,15 +104,17 @@ if __name__ == "__main__":
     def evaluate(step):
         for name, cs in va.items():
             if not cs: continue
-            o = np.argsort([c.shape[1] for c in cs], kind="stable"); res = {p.name: [] for p in pairs}; rt = {k: [] for k in T_}; cd = {p.name: [] for p in pairs}
+            o = np.argsort([c.shape[1] for c in cs], kind="stable"); res = {p.name: [] for p in pairs}; raw = {p.name: [] for p in pairs}; rt = {k: [] for k in T_}; cd = {p.name: [] for p in pairs}
             for s in range(0, len(o), 128):
                 x, ws = collate([cs[i] for i in o[s:s + 128]]); x, ws = x.to(dev).to(memory_format=torch.channels_last), ws.to(dev); tt = {}
                 for tn in T_: fT, lg, m = teach(tn, x, ws); pr, idx = lg.softmax(-1).max(-1); tt[tn] = (pr, idx, m); rt[tn] += greedy(idx, m)
                 for p in pairs:
                     fS = p.ema(x)[0].float(); prS, idS = T_[p.t].logits(fS).softmax(-1).max(-1); pr, idx, m = tt[p.t]; res[p.name] += greedy(idS, m); nb = m & (idx > 0); cd[p.name].append(float((prS[nb] - pr[nb]).abs().mean()) if nb.any() else 0.0)
+                    p.net.eval(); raw[p.name] += greedy(T_[p.t].logits(p.net(x)[0].float()).argmax(-1), m); p.net.train()   # 平均していない、その時点の重みでも読む
             inv = np.argsort(o); msg = f"  [{name} {len(cs)}]"
             for p in pairs:
-                a = [res[p.name][i] for i in inv]; b = [rt[p.t][i] for i in inv]; msg += f" {p.name}: 先生と同じ読み {np.mean([u == v for u, v in zip(a, b)]):.4f}(自信の差 {np.mean(cd[p.name]):.3f})"
+                a = [res[p.name][i] for i in inv]; b = [rt[p.t][i] for i in inv]; r_ = float(np.mean([raw[p.name][i] == v for i, v in zip(inv, b)])); e_ = float(np.mean([u == v for u, v in zip(a, b)])); msg += f" {p.name}: 先生と同じ読み {e_:.4f}(平均しない重みでは {r_:.4f}。自信の差 {np.mean(cd[p.name]):.3f})"
+                if name == "実ページの行" or not va["実ページの行"]: p.score = (e_, r_)
                 if name == "合成の行":
                     ch = open(f"models/{p.t}/chars.txt", encoding="utf-8").read().rstrip("\n"); S.load_charset(f"models/{p.t}/chars.txt"); lab = [S.to_label(l) for l in gts]; S.load_charset("models/g3f/chars.txt")
                     msg += f" 正解と一致 生徒 {np.mean([''.join(ch[c - 1] for c in u) == l for u, l in zip(a, lab)]):.4f} / 先生 {np.mean([''.join(ch[c - 1] for c in v) == l for v, l in zip(b, lab)]):.4f}"
@@ -135,10 +137,10 @@ if __name__ == "__main__":
             for p in pairs: p.log = [0.0, 0.0, 0.0]
         if step % EV == 0 or step == STEPS:
             evaluate(step)
-            for p in pairs: torch.save(p.ema.state_dict(), f"{out}/{p.name}.pt")
+            for p in pairs: torch.save(p.ema.state_dict(), f"{out}/{p.name}.pt"); torch.save(p.net.state_dict(), f"{out}/{p.name}.raw.pt")
     # 門番を生徒ごとに合わせ直す(生徒自身が「空白でない」としたコマを通すように)。しきい値は、別に取った行で「空白でないコマの 99.99% を通す値」から 0.5 の余裕を取る
     for p in pairs:
-        net = p.ema; X = []; Y = []
+        e_, r_ = getattr(p, "score", (1.0, 0.0)); net = p.ema if e_ >= r_ else p.net.eval(); print(p.name, "書き出す重み:", "平均した重み" if e_ >= r_ else "平均しない重み", f"(先生と同じ読み {max(e_, r_):.4f})"); X = []; Y = []   # 取り置きの実ページの行で、先生との一致が高い方を書き出す
         with torch.no_grad():
             for _ in range(int(os.environ.get("GATE_BATCHES", 500))):
                 x, ws = next(it); x, ws = x.to(dev).to(memory_format=torch.channels_last), ws.to(dev); f = net.feat(x).float(); m = valid(ws, x.shape[3], f.shape[2]); nb = T_[p.t].logits(f).argmax(-1) > 0; X.append(f.transpose(1, 2)[m].half().cpu()); Y.append(nb[m].cpu())
