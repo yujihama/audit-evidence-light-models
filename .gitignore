@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pt
+*.pkl
+*.npy
+*.log
+ocr/cpages/
+ocr/results_w/
+ocr/sealgt/
+ocr/ver/
+ocr/fix/
+data/
+venv/

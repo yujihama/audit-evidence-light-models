@@ -1,0 +1,33 @@
+"""自由な文のクエリから、関連する文書とページを推定する部品(CPU)。
+  クエリを「照合に使う語」に分けるのは学習したモデル(qsplit)。分けた語を、関連判定 r2 が使う「項目」の形にして、ページごとの得点を出す。文書(ファイル)の得点は、その中のページの最高点。
+  検索の対象は、あらかじめ読み取ってあるページの集まり(簡易アプリでは検証データ C の 425 ページ。文字は今の本体の読み取り結果)。"""
+import json, os, pickle, re, sys
+import numpy as np
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rel"))
+import relcore as R, r2_np
+
+
+def load_pool(state="c_state_slim.pkl", result="results_w/plus_latest.json"):
+    """→ (ST, ページの一覧 [{file, page, text, i, area, raw}])"""
+    if not (os.path.exists(state) and os.path.exists(result)): return {}, []   # 検証データを置いていないとき(公開版)。探す範囲は、自分で追加したページだけになる
+    ST = pickle.load(open(state, "rb")); res = {int(k): v for k, v in json.load(open(result, encoding="utf-8")).items()}; pages = []
+    for i, r in enumerate(ST["RC"]): raw = "\n".join(o["text"] for o in res.get(i, [])); pages.append({"file": r["file"], "page": r["page"], "text": R.nz(raw), "raw": raw, "i": i, "area": r["set"], "lp": None})
+    return ST, pages
+
+
+def score(fields, names, pages):
+    """fields: R.fields と同じ形 [(型, 値, 表記の集合)](1 つ目が主の語)。names: 文書の名前。→ ページごとの得点 [P]"""
+    tk = {"pages": pages, "units": [{"pid": "X", "unit": fields[0][1] if fields else "", "fields": fields or [("name", "", set())]}], "procs": {"X": names} if names else {}}
+    X = R.pair_features(tk); return r2_np.predict(X.reshape(-1, X.shape[-1])).reshape(-1)
+
+
+def by_doc(S, pages, top_pages=3):
+    """ページの得点 → 文書(ファイル)ごとにまとめる。[{file, score, pages: [(ページ番号, 得点, 番号 i)]}](得点の高い順)"""
+    d = {}
+    for p, s in zip(pages, S): d.setdefault(p["file"], []).append((float(s), p["page"], p["i"]))
+    out = [{"file": f, "score": max(v)[0], "pages": [{"page": pg, "score": round(sc, 3), "i": i} for sc, pg, i in sorted(v, reverse=True)[:top_pages]], "n_pages": len(v)} for f, v in d.items()]
+    return sorted(out, key=lambda o: -o["score"])
+
+
+def ap(S, rel):
+    o = np.argsort(-S, kind="stable"); h = rel[o]; return float((np.cumsum(h) / (np.arange(len(h)) + 1) * h).sum() / max(rel.sum(), 1))

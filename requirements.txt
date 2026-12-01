@@ -1,0 +1,10 @@
+numpy
+opencv-python-headless
+onnxruntime
+rapidfuzz
+
+# 学習・書き出しのスクリプトを動かす場合だけ
+# torch
+# onnx
+# pillow
+# diffusers

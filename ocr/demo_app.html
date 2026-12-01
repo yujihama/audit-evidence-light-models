@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>軽量 OCR・押印 お試し</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Yu Gothic UI","Meiryo",sans-serif;background:#f4f5f7;color:#1c2330;font-size:14px}
+header{background:#1f2a44;color:#fff;padding:10px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin:0 12px 0 0;font-weight:600}
+button,label.btn{background:#fff;color:#1f2a44;border:1px solid #c5cbd8;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+button:hover,label.btn:hover{background:#e8edf7}button.on{background:#ffd76a;border-color:#d9a400}
+#drop{margin:12px 18px 0;border:2px dashed #9aa5bd;border-radius:10px;padding:12px;text-align:center;color:#55607a;background:#fff}
+#drop.over{background:#e8f0ff;border-color:#3b6fe0}
+#bar{margin:10px 18px 4px;display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
+.tile{background:#fff;border-radius:8px;padding:7px 12px;min-width:92px;border:1px solid #dfe3ec}
+.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.sp{background:#eef7f0;border-color:#b9dcc3}
+#note{margin:0 18px 8px;font-size:13px;color:#33405c}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin:0 18px 18px}
+.card{background:#fff;border:1px solid #dfe3ec;border-radius:10px;overflow:hidden}
+.card h2{font-size:13px;margin:0;padding:8px 12px;background:#eef1f7;border-bottom:1px solid #dfe3ec;display:flex;gap:10px;align-items:center}
+#view{overflow:auto;max-height:78vh}#inner{position:relative}#view img{display:block;width:100%}#view canvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+#lines{max-height:50vh;overflow:auto}#lines div{padding:3px 12px;border-bottom:1px solid #f0f2f6;display:flex;gap:8px;cursor:default;align-items:baseline}
+#lines div:hover{background:#fff4c9}#lines i{font-style:normal;color:#8a93a8;font-size:11px;min-width:34px;text-align:right;font-variant-numeric:tabular-nums}
+#lines em{font-style:normal;font-size:11px;border-radius:9px;padding:0 7px;white-space:nowrap}.e-chk{background:#fde3c8;color:#8a4a00}.e-rec{background:#d9f2df;color:#17602b}
+#legend{padding:6px 12px;font-size:12px;color:#5b6680;border-bottom:1px solid #f0f2f6}#legend b{display:inline-block;width:14px;height:10px;border:2px solid;vertical-align:middle;margin:0 4px 0 10px}
+#seals{padding:10px 12px;display:flex;gap:12px;flex-wrap:wrap}.seal{border:1px solid #dfe3ec;border-radius:8px;padding:6px;text-align:center;font-size:12px}
+.seal img{width:96px;height:96px;display:block;border:1px solid #eee}.seal .pair{display:flex;gap:4px}.tag{display:inline-block;border-radius:10px;padding:1px 8px;margin-top:4px}
+.t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
+</style></head><body>
+<header><h1>軽量 OCR・押印 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><span id="samples"></span>
+<a href="/rel" style="color:#ffd76a;font-size:13px">関連判定の画面へ →</a><button id="plus" class="on" title="行の確認・抽出漏れの読み足し・2 人目の読み手・読みにくい行の読み直し・押印の向き直しと真偽">専門の確認役: あり</button>
+<span style="margin-left:auto;font-size:12px;color:#c9d2e8">この PC の CPU だけで処理します。画像は外に送りません</span></header>
+<div id="drop">ここにページ画像(JPG・PNG)をドロップ。またはスクリーンショットをコピーして Ctrl+V</div>
+<div id="msg"></div><div id="bar"></div><div id="note"></div>
+<main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行の枠</button> <button id="ts" class="on">押印の枠</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
+<div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">全文をコピー</button></span></h2>
+<div id="legend">枠の色:<b style="border-color:#2a6ee6"></b>検出した行<b style="border-color:#e08a00"></b>要確認<b style="border-color:#1c9a45"></b>読み足した行<b style="border-color:#999;border-style:dashed"></b>字ではないと判断して落とした枠</div><div id="lines"></div></div>
+<div class="card" style="margin-top:12px"><h2>押印の切り出し <small id="ns"></small></h2><div id="seals"></div></div></div></main>
+<script>
+const $=id=>document.getElementById(id);let R=null,hl=-1,showB=true,showS=true,plus=true,last=null;
+const poly=(g,b)=>{g.beginPath();b.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath()};
+function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.width=R.w;c.height=R.h;const g=c.getContext("2d");g.clearRect(0,0,R.w,R.h);const lw=Math.max(1.5,R.w/700);
+ if(showB){g.setLineDash([lw*3,lw*3]);R.dropped.forEach(b=>{poly(g,b);g.strokeStyle="rgba(120,120,120,.9)";g.lineWidth=lw;g.stroke()});g.setLineDash([]);
+  R.lines.forEach((o,k)=>{poly(g,o.box);if(k===hl){g.fillStyle="rgba(255,205,0,.35)";g.fill();g.strokeStyle="#d98a00";g.lineWidth=lw*2}else{g.strokeStyle=o.src==="rec"?"rgba(28,154,69,.95)":(R.plus?o.check:o.conf<0.6)?"rgba(224,138,0,.95)":"rgba(42,110,230,.75)";g.lineWidth=o.src==="rec"?lw*1.6:lw}g.stroke()})}
+ if(showS)R.seals.forEach(o=>{g.strokeStyle=sure(o)?"#1c9a45":"#d98a00";g.lineWidth=lw*2.5;g.strokeRect(o.box[0],o.box[1],o.box[2]-o.box[0],o.box[3]-o.box[1])})}
+const sure=o=>R.plus?o.sure:o.level===2;
+function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の確認","抽出漏れの確認","2 人目の読み"]);$("bar").innerHTML=Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
+ const nr=r.lines.filter(o=>o.src==="rec").length,nh=r.lines.filter(o=>o.reader==="hard").length,nc=r.lines.filter(o=>o.check).length;
+ $("note").textContent=r.plus?`専門の確認役あり: 向きの判定 = ${r.side?"横倒し":"正立"}${r.up?"・上下逆":""} / 字ではないとして落とした枠 ${r.dropped.length} / 読み足した行 ${nr} / 読みにくい行の専門の読み手が読み直した行 ${nh} / 要確認の行 ${nc}(2 人目の読み手と食い違う、自信 0.9 未満、手書き・外国語と判定、のどれか)`:"専門の確認役なし: 検出と読み取り、押印の切り出しだけの結果です";
+ $("size").textContent=`${r.w}×${r.h} 画素`;$("nl").textContent=`${r.lines.length} 行`;$("ns").textContent=`${r.seals.length} 個`;
+ $("lines").innerHTML=r.lines.map(o=>`<div><i>${o.conf.toFixed(2)}</i><span></span>${o.src==="rec"?'<em class="e-rec">読み足し</em>':""}${o.reader==="hard"?'<em class="e-rec" style="background:#e6defa;color:#4a2f9e">読み直し</em>':""}${(r.plus?o.check&&o.src!=="rec":o.conf<0.6)?'<em class="e-chk">要確認</em>':""}</div>`).join("");
+ [...$("lines").children].forEach((d,k)=>{d.children[1].textContent=r.lines[k].text;d.onmouseenter=()=>{hl=k;draw()};d.onmouseleave=()=>{hl=-1;draw()}});
+ $("seals").innerHTML=r.seals.length?r.seals.map(o=>`<div class="seal"><div class="pair"><img src="${o.crop}" title="元の切り抜き"><img src="${o.clean}" title="印影だけ"></div><span class="tag t${sure(o)?2:1}">${sure(o)?"確実":"候補"}${r.plus?" 印影らしさ "+o.p_seal.toFixed(2):" "+o.score.toFixed(2)}</span></div>`).join(""):'<span style="color:#5b6680">見つかりませんでした</span>';draw()}
+async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);const t=performance.now();try{const r=await(await fetch("/run?plus="+(plus?1:0),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r,Math.round(performance.now()-t))}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
+$("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
+const d=$("drop");["dragover","dragenter"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.add("over")}));["dragleave","drop"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.remove("over")}));
+addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
+$("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};
+$("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="専門の確認役: "+(plus?"あり":"なし");last&&go(last)};
+$("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
+fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML=a.map((n,k)=>`<button data-k="${k}">見本 ${k+1}</button>`).join(" ");[...$("samples").children].forEach(b=>b.onclick=async()=>go(await(await fetch("/sample/"+b.dataset.k)).blob()))});
+</script></body></html>

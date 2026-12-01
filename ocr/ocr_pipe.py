@@ -1,0 +1,204 @@
+"""軽量 OCR(CPU、onnxruntime と OpenCV だけで動く): ページ画像 → 行ごとの (位置, 文字, 自信)。
+  行の検出 = 自作の検出モデル(det.onnx)。読み取り = 自作の行モデル(line_fast.onnx と、同じ場所の chars.txt)。PP-OCRv5 などの外部の OCR 部品は使わない。
+usage(単体): python ocr_pipe.py LINE.onnx DET.onnx IMAGE [IMAGE ...]   → 読んだ行を表示し、IMAGE と同じ場所に *.ocr.json を書く
+  DET.onnx の代わりに pp と書くと、検出だけ PP-OCRv5(rapidocr が必要)を使う(比較用)。"""
+import json, os, re, sys, time
+import numpy as np, cv2, onnxruntime as ort
+
+
+# ---------- 行の検出 ----------
+def order(P):
+    """4 点を、画像の上での 左上・右上・右下・左下 の順にする。"""
+    P = P[np.argsort(P[:, 0], kind="stable")]; l = P[:2][np.argsort(P[:2, 1], kind="stable")]; r = P[2:][np.argsort(P[2:, 1], kind="stable")]; return np.array([l[0], r[0], r[1], l[1]], np.float32)
+
+
+def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, raw=False):
+    """核の地図 → 行の四角形の一覧([N, 4, 2]、検出にかけた画像の画素)と、それぞれの確からしさ。
+    核 = 各行の中央の帯(高さの 50%)。かたまりごとに最小の外接長方形を取り、短い辺の方向を「行の高さ」(モデルが予測した高さ。核の太さの 1.6〜2.8 倍に収める)に広げ、長い辺の方向を核の切り詰め分だけ伸ばす。
+    pad は読み取り用の余白(高さに対する割合)。raw=True なら余白なし(インクの外接四角形の予測)。"""
+    m = (prob > th).astype(np.uint8); n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    if n <= 1: return np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32)
+    cnt = np.bincount(lab.ravel(), minlength=n).astype(np.float64); hs = np.bincount(lab.ravel(), weights=hmap.ravel(), minlength=n) / np.maximum(cnt, 1) * 32.0; ps = np.bincount(lab.ravel(), weights=prob.ravel(), minlength=n) / np.maximum(cnt, 1); out = []; sc = []
+    for k in range(1, n):
+        if cnt[k] < min_area: continue
+        x, y, w, h = stats[k, :4]; ys, xs = np.nonzero(lab[y:y + h, x:x + w] == k); pts = np.stack([xs + x, ys + y], 1).astype(np.float32)
+        if len(pts) >= 3 and min(w, h) > 1: (cx, cy), (a, b), ang = cv2.minAreaRect(pts)
+        else: (cx, cy), (a, b), ang = (x + (w - 1) / 2, y + (h - 1) / 2), (w - 1, h - 1), 0.0
+        a += 1; b += 1; t = np.deg2rad(ang); u = np.array([np.cos(t), np.sin(t)]); v = np.array([-u[1], u[0]])   # a は u 方向、b は v 方向の長さ(地図の升目)
+        if b > a: a, b = b, a; u, v = v, -u
+        a *= s; b *= s; H = float(np.clip(hs[k], 1.6 * b, 2.8 * b)); L = a + 0.5 * H if a + 0.5 * H >= 1.25 * H else a / 0.6
+        if not raw: L += 2 * pad_x * H; H *= 1 + 2 * pad_y
+        c = (np.array([cx, cy]) + 0.5) * s; out.append(order(np.array([c - L / 2 * u - H / 2 * v, c + L / 2 * u - H / 2 * v, c + L / 2 * u + H / 2 * v, c - L / 2 * u + H / 2 * v]))); sc.append(ps[k])
+    return np.array(out, np.float32).reshape(-1, 4, 2), np.array(sc, np.float32)
+
+
+class LineDet:
+    """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
+    def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):   # しきい値と余白は、検証データの開発用の半分で選んだ値
+        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
+        self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
+
+    def __call__(self, g, return_score=False):
+        if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
+        h, w = g.shape; r = min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
+        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; Q, sc = boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y); Q = Q * np.array([w / nw, h / nh], np.float32)
+        return (Q, sc) if return_score else Q
+
+
+class PPDet:
+    """比較用: PP-OCRv5 の検出(rapidocr)。"""
+    def __init__(self, threads=4, limit=1280):
+        from rapidocr import RapidOCR
+        from rapidocr.utils.typings import OCRVersion, ModelType
+        self.eng = RapidOCR(params={"Global.log_level": "error", "Global.use_cls": False, "Global.use_rec": False, "Det.ocr_version": OCRVersion.PPOCRV5, "Det.model_type": ModelType.MOBILE, "EngineConfig.onnxruntime.intra_op_num_threads": threads, **({"Det.limit_side_len": limit, "Det.limit_type": "max"} if limit else {})})
+
+    def __call__(self, bgr): res = self.eng(bgr, use_det=True, use_cls=False, use_rec=False); return np.zeros((0, 4, 2), np.float32) if res.boxes is None else np.asarray(res.boxes, np.float32)
+
+
+# ---------- 行の切り抜き ----------
+TRIM = os.environ.get("TRIM") == "1"
+
+
+def tidy(a):
+    """箱が緩いと表の罫線や上下の行が写り込み、それを字として読んでしまう。上下の端にある罫線と左右の端の縦線を消し、字の帯だけに詰める。"""
+    h, w = a.shape
+    if h < 10 or w < 10: return a
+    thr = min(cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0], 200); b = a < thr
+    if not b.any() or b.all(): return a
+    bg = int(np.median(a[~b])); a = a.copy(); k = max(1, int(0.3 * h)); rows = (b.mean(1) > 0.7) & b[:, :2].any(1) & b[:, -2:].any(1); rows[k:h - k] = False   # 「一」などを消さないよう、上下 3 割の範囲だけ見る
+    if rows.any(): rows = np.convolve(rows, np.ones(3), "same") > 0; a[rows] = bg; b[rows] = False
+    k = max(1, int(0.2 * w)); cols = (b.mean(0) > 0.9) & b[:2].any(0) & b[-2:].any(0); cols[k:w - k] = False
+    if cols.any(): cols = np.convolve(cols, np.ones(3), "same") > 0; a[:, cols] = bg; b[:, cols] = False
+    if not TRIM: return a
+    r = b.sum(1); idx = np.where(r > 0)[0]
+    if len(idx) == 0: return a
+    gap = max(1, int(0.15 * h)); runs = []; s = p = idx[0]
+    for y in idx[1:]:
+        if y - p > gap: runs.append((s, p)); s = y
+        p = y
+    runs.append((s, p)); y0, y1 = max(runs, key=lambda q: r[q[0]:q[1] + 1].sum()); m = max(1, int(0.12 * (y1 - y0 + 1))); cx = np.where(b[y0:y1 + 1].any(0))[0]
+    if len(cx) == 0 or y1 - y0 < 4: return a
+    mx = max(2, int(0.25 * (y1 - y0 + 1))); out = a[max(0, y0 - m):min(h, y1 + m + 1), max(0, cx[0] - mx):min(w, cx[-1] + mx + 1)]
+    return out if out.shape[0] >= 6 and out.shape[1] >= 6 else a
+
+
+def crop(g, q):
+    """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。小さすぎる箱は None。白抜き文字(暗い地に明るい字)は白黒を返す。"""
+    q = np.array(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
+    if h < 6 or w < 6: return None
+    pad = 0.08 * h; M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32)); a = cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if h > 1.6 * w and h > 48: a = cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE)   # 縦に長い箱は横に倒す
+    if np.median(a) < 110: a = 255 - a
+    a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+
+
+# ---------- 読み取り ----------
+_K = "ァ-ヺー"; _J = "一-龥"
+_RULES = [(re.compile(p), r) for p, r in [
+    (f"(?<=[{_K}])一(?=[{_K}]|$|[\\s、。・,.:)(/A-Za-z0-9-])", "ー"), (f"(?<=[{_J}])ー(?=[{_J}])", "一"), (f"^ー(?=[{_J}])", "一"),
+    (f"(?<![{_J}])口(?=[{_K}])", "ロ"), (f"(?<=[{_K}])口(?![{_J}])", "ロ"), (f"(?<=[{_J}])ロ(?![{_K}])", "口"),
+    (f"(?<![{_J}])力(?=[{_K}])", "カ"), (f"(?<=[{_K}])力(?![{_J}])", "カ"), (f"(?<=[{_J}])カ(?![{_K}月所国年条回])", "力"),
+    (f"(?<=[{_K}])二(?=[{_K}])", "ニ"), (f"(?<=[{_K}])工(?=[{_K}])", "エ"), (f"(?<![{_K}])エ(?=[事場程数期法学業作])", "工"), (f"(?<=[{_J}])エ(?![{_K}])", "工"),
+    (f"(?<=[{_K}])夕(?=[{_K}]|$)", "タ"), (f"(?<=[{_K}])卜(?![{_J}])", "ト"), (f"(?<=[{_K}])八(?=[{_K}])", "ハ"),
+    (f"(?<![ぁ-ん])べ(?=[{_K}])", "ベ"), (f"(?<=[{_K}])べ(?![ぁ-ん])", "ベ"), (f"(?<![ぁ-ん])ぺ(?=[{_K}])", "ペ"), (f"(?<=[{_K}])ぺ(?![ぁ-ん])", "ペ"),
+    (f"(?<=[ぁ-ん])ベ(?![{_K}])", "べ"), (f"(?<![{_K}])ベ(?=[ぁ-ん])", "べ")]]
+
+
+def fix_kana(s):
+    """形がほぼ同じで前後の字でしか見分けられない字を、前後から直す(カタカナの中の「一」は長音「ー」、カタカナの中の「口」は「ロ」、漢字に挟まれた「カ」は「力」など)。"""
+    for p, r in _RULES: s = p.sub(r, s)
+    return s
+
+
+_O1 = re.compile(r"(?<=[0-9])[Oo](?=[0-9.,/:\-]|$|[^A-Za-z])"); _O2 = re.compile(r"(?<=[A-Z0-9])O(?=0)"); _O3 = re.compile(r"(?<![A-Za-z])([A-Z]{2,})O([0-9])(?![0-9A-Za-z])"); _O4 = re.compile(r"(?<![A-Za-z0-9])([A-Z])O([0-9]{2})(?![0-9A-Za-z])")
+
+
+def fix_o0(s):
+    """英字 O と数字 0 が同じ形の書体(MS ゴシック、BIZ UD ゴシックなど等幅のもの)向けに、前後の並びから O を 0 に直す。直すのは次の 4 つの場合だけ:
+    (1) 数字のすぐ後ろの O(1O → 10) (2) すぐ後ろが 0 の O(SO03 → S003) (3) 英字 2 字以上 + O + 数字 1 字 で終わる語(WEBO1 → WEB01)
+    (4) 英字 1 字 + O + 数字 2 字 だけの語(SO12 → S012)。 PO2504-0002 のように O の後ろが 0 以外で始まる 3 桁以上の数のときは O のまま。"""
+    if "O" not in s and "o" not in s: return s
+    for _ in range(3):
+        t = _O2.sub("0", _O1.sub("0", s))
+        if t == s: break
+        s = t
+    return _O4.sub(lambda m: m.group(1) + "0" + m.group(2), _O3.sub(lambda m: m.group(1) + "0" + m.group(2), s))
+
+
+class LineReader:
+    """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
+    def __init__(self, onnx, threads=4, fix=True, pool=None):
+        """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。"""
+        self.pool = pool; so = ort.SessionOptions(); so.intra_op_num_threads = threads;self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        self.head = None; self.nc = [0, 0]
+        if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
+
+    @property
+    def frac(self): return self.nc[0] / max(self.nc[1], 1)   # 字種の判定を計算したコマの割合
+
+    def __call__(self, crops): out, conf, self.raw = self.run(crops); return out, conf
+
+    def run(self, crops):
+        """→ (文字の一覧, 自信の一覧, コマごとの (字種の番号, 自信) の一覧)。複数のスレッドから同時に呼んでよい。"""
+        out = [""] * len(crops); conf = np.zeros(len(crops)); raw_ = [None] * len(crops); order_ =np.argsort([c.shape[1] for c in crops], kind="stable")
+        def one(s):   # 幅の近い行 32 本をまとめて読む
+            ids = order_[s:s + 32]; w = (max(crops[i].shape[1] for i in ids) + 15) // 16 * 16; x = np.ones((len(ids), 1, 32, w), np.float32)
+            for k, i in enumerate(ids): x[k, 0, :, :crops[i].shape[1]] = crops[i].astype(np.float32) / 255.0
+            o = self.sess.run(None, {"image": x})
+            if self.head is not None:
+                f, zb = o; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.zeros(zb.shape, np.float32); m = zb > tau
+                for k, i in enumerate(ids): m[k, min(T, (crops[i].shape[1] * T + w - 1) // w + 1):] = False
+                self.nc[0] += int(m.sum()); self.nc[1] += int(sum(min(T, (crops[i].shape[1] * T + w - 1) // w + 1) for i in ids))
+                if m.any(): z = f.transpose(0, 2, 1)[m] @ W + b; j = z.argmax(1); z -= z[np.arange(len(j)), j][:, None]; lg[m] = j; pm[m] = 1.0 / np.exp(z).sum(1)
+            elif len(o) == 2: lg, pm = o
+            else: raw = o[0]; e = np.exp(raw - raw.max(1, keepdims=True)); pm = (e / e.sum(1, keepdims=True)).max(1); lg = raw.argmax(1)
+            T = lg.shape[1]
+            for k, i in enumerate(ids):
+                n = min(T, (crops[i].shape[1] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
+                raw_[i] = (row, pm[k][:n]); out[i] = fix_o0(fix_kana("".join(t))) if self.fix else "".join(t); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
+        starts = range(0, len(order_), 32)
+        if self.pool is not None and len(starts) > 1: list(self.pool.map(one, starts))   # まとまりごとに同時に読む
+        else: [one(s) for s in starts]
+        return out, conf, raw_
+
+
+def read_page(g, boxes, reader, t=None, info=None):
+    """g: 白黒のページ画像、boxes: 行の四角形(4 点)の一覧 → [{box, text, conf}](上から下、左から右の順)。
+    横倒しのページ(縦に長い箱が大半)はページごと 90 度回してから読み、逆さまのページは上下を返して読む。箱の座標は元の画像のまま返す。"""
+    Q = np.asarray(boxes, np.float32).reshape(-1, 4, 2)
+    if len(Q) == 0: return []
+    t0 = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q
+    if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], g.shape[1] - 1 - q[:, 0]], 1)) for q in Q])   # 反時計回りに 90 度
+    cr = [crop(G, q) for q in R]; keep = [k for k, c in enumerate(cr) if c is not None]; cs = [cr[k] for k in keep]; t1 = time.time()
+    if not keep: return []
+    rd, cf = reader(cs); flip = lambda c: np.ascontiguousarray(c[::-1, ::-1]); o = np.argsort([-c.shape[1] for c in cs], kind="stable"); probe = o[np.unique(np.linspace(0, len(o) - 1, min(24, len(o))).round().astype(int))].tolist(); _, cf2 = reader([flip(cs[k]) for k in probe])   # 幅の広い行から狭い行まで 24 行だけで向きを決める
+    up = (cf2 - cf[probe]).mean() > 0.03 and (cf2 > cf[probe]).mean() >= 0.6   # 数字ばかりのページは逆さでも自信が高く出るので、「返した方が高い行の割合」も見て決める
+    if up: cs = [flip(c) for c in cs]; rd, cf = reader(cs)
+    if info is not None: info.update(side=bool(side), up=bool(up))
+    low = [k for k in range(len(cs)) if cf[k] < 0.6 and cs[k].shape[1] >= 48]   # ページの一部だけ逆さま(貼り合わせ、別の向きの印字)のとき用
+    if low:
+        r2, c2 = reader([flip(cs[k]) for k in low])
+        for k, a, b in zip(low, r2, c2):
+            if b > cf[k] + 0.15 and len(a) >= 2: rd[k] = a; cf[k] = b
+    if t is not None: t[1] += t1 - t0; t[2] += time.time() - t1
+    out = [{"box": [[round(float(v), 1) for v in p] for p in Q[k]], "text": r, "conf": round(float(c), 3)} for k, r, c in zip(keep, rd, cf) if r]; rot = (1 if side else 0) + (2 if up else 0); key = [lambda b: (b[:, 1].min(), b[:, 0].min()), lambda b: (-b[:, 0].max(), b[:, 1].min()), lambda b: (-b[:, 1].max(), -b[:, 0].max()), lambda b: (b[:, 0].min(), -b[:, 1].max())][rot]
+    return sorted(out, key=lambda o: (round(key(np.array(o["box"]))[0] / 12), key(np.array(o["box"]))[1]))
+
+
+class OcrPipe:
+    def __init__(self, line_onnx, det_onnx, threads=4, det_limit=1280):
+        self.read = LineReader(line_onnx, threads); self.det = PPDet(threads, det_limit) if det_onnx == "pp" else LineDet(det_onnx, threads, det_limit); self.t = [0.0, 0.0, 0.0]
+
+    def __call__(self, bgr):
+        """bgr: ページ画像(150dpi 程度)。返り値: [{box: 4 点, text, conf}]。"""
+        t = time.time(); boxes = self.det(bgr); self.t[0] += time.time() - t
+        return read_page(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr, boxes, self.read, self.t)
+
+
+if __name__ == "__main__":
+    pipe = OcrPipe(sys.argv[1], sys.argv[2])
+    for f in sys.argv[3:]:
+        t = time.time(); res = pipe(cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR)); print(f"== {f}: {len(res)} 行, {time.time() - t:.2f} 秒")
+        for o in res: print("  ", o["text"])
+        json.dump(res, open(f.rsplit(".", 1)[0] + ".ocr.json", "w", encoding="utf-8"), ensure_ascii=False)
+    print("内訳(秒): 検出 %.2f, 切り抜き %.2f, 読み取り %.2f" % tuple(pipe.t))
