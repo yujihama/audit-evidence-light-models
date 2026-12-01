@@ -59,9 +59,10 @@
 | s3d(押印を確かめる) | 自作の合成 | 「押印でない例」: u_cord、u_cuad、u_dln、u_rvl | なし |
 | s3f(押印を確かめる) | 自作の合成 | 「押印でない例」: 上の 4 種類 + u_invjp、u_jdoc、u_ir、u_pol、u_tern、u_nwpo、u_ptinv | なし |
 | q1(クエリを分ける) | 自作の合成の文だけ | なし | なし |
+| t2(表の構造) | 自作の合成の表つきページだけ | なし | なし |
 | r2(関連判定) | 自作の合成の組だけ | なし | なし |
 
-**外部のデータもモデルも使っていないのは、s1v4、s2、q1、r2 の 4 つです。**
+**外部のデータもモデルも使っていないのは、s1v4、s2、q1、r2、t2 の 5 つです。**
 
 s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページから誤って拾った場所の切り抜き(128〜160 画素)です。
 
@@ -98,6 +99,7 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 | 字の行、ページ片 | `ocr/ocrsynth.py`、`ocr/detsynth.py` |
 | 印影、印影つきのページ | `ocr/sealsynth.py`、`ocr/sealsynth4.py` |
 | 字を自分で描いた帳票(見た目を変える元) | `ocr/gen_src.py` |
+| 表つきのページ(罫線あり・横線だけ・線なし・縞・フォーム・承認欄、結合セル) | `ocr/tablesynth.py`(t2 の学習に使ったのは `ocr/tablesynth.v3.py`) |
 | 自由な文のクエリ | `ocr/qsynth.py` |
 | 関連判定の問いとページの組 | `rel/synth_rel.py` |
 
@@ -107,7 +109,7 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 
 | データ | 配布元 | 使い方 | 利用条件 |
 |---|---|---|---|
-| 内部監査の検証データ(合成の証跡 425 ページ) | yujihama/internal-audit-ai-testdata | 読み取り・押印・関連判定の採点。押印の設定(しきい値、画像の大きさ)は、この半分で選んだ | ― |
+| 内部監査の検証データ(合成の証跡 425 ページ) | yujihama/internal-audit-ai-testdata | 読み取り・押印・表・関連判定の採点。押印の設定(しきい値、画像の大きさ)と、表の読み方の設定(しきい値、罫線の確かめ方)は、この半分で選んだ。表の正解は、同じデータの PDF 版にある罫線の長方形を、ページ画像に位置合わせして作った(`ocr/table_gt.py`) | ― |
 | 印影つきの書類 | hyperbots-inc/synthetic-stamped-documents | 押印の採点。確かめるモデルのしきい値の一部は、この半分で選んだ | CC BY 4.0 |
 | レシート、フォーム、フロー図(押印の無いページ) | naver-clova-ix/cord-v2、jsdnrs/ICDAR2019-SROIE、nielsr/funsd、Kingsoft-LLM/QZhou-Flowchart-QA-Benchmark の検証用の分割 | 押印の誤検出の採点 | CC BY 4.0、CC BY 4.0、記載なし、Apache-2.0 |
 
