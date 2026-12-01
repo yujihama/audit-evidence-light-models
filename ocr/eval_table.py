@@ -7,9 +7,9 @@ import pin
 import numpy as np, cv2
 from ocr_pipe import LineDet, crop
 from checks import LineChecker, order
-from table_pipe import TableFinder
+TableFinder = __import__(os.environ.get("TPMOD", "table_pipe")).TableFinder
 GT = {int(k): v for k, v in json.load(open(sys.argv[2], encoding="utf-8")).items()}; C = json.load(open("../ctest/c_eval.json", encoding="utf-8"))["rows"]; OUT = sys.argv[3] if len(sys.argv) > 3 else None
-TF = TableFinder(sys.argv[1].split(","), mix=json.loads(os.environ["MIX"]) if os.environ.get("MIX") else None, threads=4, th_sep=float(os.environ.get("TH_SEP", 0.3)), th_merge=float(os.environ.get("TH_MERGE", 0.25)), th_reg=float(os.environ.get("TH_REG", 0.5)), min_mean=float(os.environ.get("MIN_MEAN", 0)), q=float(os.environ["Q"]) if os.environ.get("Q") else None, lines=os.environ.get("LINES") == "1", line_cov=float(os.environ.get("LCOV", 0.6)), add_lines=os.environ.get("ADDL", "1") == "1", agree=float(os.environ.get("AGREE", 0.6)), grow_r=float(os.environ.get("GROWR", 0.7)), keep_cov=float(os.environ.get("KEEPC", 0.2)), split=os.environ.get("SPLIT", "1") == "1", deskew=os.environ.get("DESKEW", "1") == "1", photo_dark=float(os.environ.get("PHOTO", 40))); det = LineDet("models/d4/det.onnx"); chk = LineChecker("models/c2/check.onnx")
+TF = TableFinder(sys.argv[1].split(","), mix=json.loads(os.environ["MIX"]) if os.environ.get("MIX") else None, threads=4, th_sep=float(os.environ.get("TH_SEP", 0.3)), th_merge=float(os.environ.get("TH_MERGE", 0.25)), th_reg=float(os.environ.get("TH_REG", 0.5)), min_mean=float(os.environ.get("MIN_MEAN", 0)), q=float(os.environ["Q"]) if os.environ.get("Q") else None, lines=os.environ.get("LINES") == "1", line_cov=float(os.environ.get("LCOV", 0.6)), add_lines=os.environ.get("ADDL", "1") == "1", agree=float(os.environ.get("AGREE", 0.6)), grow_r=float(os.environ.get("GROWR", 0.7)), keep_cov=float(os.environ.get("KEEPC", 0.2)), split=os.environ.get("SPLIT", "1") == "1", deskew=os.environ.get("DESKEW", "1") == "1", photo_dark=float(os.environ.get("PHOTO", 40)), **json.loads(os.environ.get("KW", "{}"))); det = LineDet("models/d4/det.onnx"); chk = LineChecker("models/c2/check.onnx")
 part = os.environ.get("PART", ""); ORI = "tablegt/orient.json"; ori = json.load(open(ORI)) if os.path.exists(ORI) else {}
 
 
@@ -49,11 +49,27 @@ def match(A, B, th=0.5):
     return out
 
 
-S = collections.Counter(); per = []; changed = False
+PERT = os.environ.get("PERTURB", "")
+
+
+def perturb(im, i):
+    """ページの揺らし(正解の位置は変わらないものだけ)"""
+    r = np.random.default_rng(1000 + i)
+    if PERT == "blur": return cv2.GaussianBlur(im, (0, 0), 1.6)
+    if PERT == "faint": return np.clip(255 - (255 - im.astype(np.float32)) * 0.45, 0, 255).astype(np.uint8)   # 字と線を薄く
+    if PERT == "salt": m = r.random(im.shape); o = im.copy(); o[m < 0.04] = 0; o[m > 0.96] = 255; return o   # ごま塩 8%
+    if PERT == "jpeg": return cv2.imdecode(cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 12])[1], cv2.IMREAD_GRAYSCALE)
+    if PERT == "small": h, w = im.shape; return cv2.resize(cv2.resize(im, (w // 2, h // 2), interpolation=cv2.INTER_AREA), (w, h), interpolation=cv2.INTER_LINEAR)   # 半分の解像度で撮ったページ
+    if PERT == "shade": h, w = im.shape; g = np.linspace(0.6, 1.0, w, dtype=np.float32)[None, :] * np.linspace(1.0, 0.75, h, dtype=np.float32)[:, None]; return np.clip(im * g, 0, 255).astype(np.uint8)   # 影(片側が暗い)
+    return im
+
+
+S = collections.Counter(); per = []; changed = False; unm = []
 for i, g in sorted(GT.items()):
     dev = int(hashlib.md5(C[i]["file"].encode()).hexdigest(), 16) % 2 == 0
     if part and (part == "dev") != dev: continue
     im = cv2.imread(f"cpages/{i:04d}.jpg", cv2.IMREAD_GRAYSCALE); H, W = im.shape
+    if PERT: im = perturb(im, i)
     if str(i) not in ori: ori[str(i)] = orient(im); changed = True
     side, up = ori[str(i)]; k = (1 if side else 0) + (2 if up else 0); pred, _ = TF.oriented(im, side, up)
     gt = [{"box": bbox(rot_pts(t["box"], k, W, H)), "cells": [[c[0], c[1], c[2], c[3]] + bbox(rot_pts(c[4], k, W, H)) for c in t["cells"]], "n_rows": t["n_rows"], "n_cols": t["n_cols"]} for t in g["tables"]]
@@ -67,15 +83,17 @@ for i, g in sorted(GT.items()):
     um = [a for a in range(len(gt)) if a not in {x for x, _ in mt}]
     for a in um: best = max([iou(gt[a]["box"], p["box"]) for p in pred] or [0]); S["見落とした表: 予測と少し重なる" if best > 0.1 else "見落とした表: 予測なし"] += 1; big = [p for p in pred if p["box"][0] <= gt[a]["box"][0] + 5 and p["box"][1] <= gt[a]["box"][1] + 5 and p["box"][2] >= gt[a]["box"][2] - 5 and p["box"][3] >= gt[a]["box"][3] - 5]; S["見落とした表のうち、もっと大きい予測に含まれる"] += bool(big)
     for b in range(len(pred)):
-        if b not in used: best = max([iou(t["box"], pred[b]["box"]) for t in gt] or [0]); S["余分な表: 正解と少し重なる" if best > 0.1 else "余分な表: 正解と重ならない"] += 1
+        if b not in used: best = max([iou(t["box"], pred[b]["box"]) for t in gt] or [0]); S["余分な表: 正解と少し重なる" if best > 0.1 else "余分な表: 正解と重ならない"] += 1; S["余分な表のうち罫線のまとまり" if pred[b].get("ruled") else "余分な表のうちモデルだけ"] += 1; unm.append((i, "余分", bool(pred[b].get("ruled")), round(best, 2), [round(v) for v in pred[b]["box"]], pred[b]["n_rows"], pred[b]["n_cols"], round(pred[b].get("reg", 0), 2)))
+    for a in um: unm.append((i, "見落とし", None, round(max([iou(gt[a]["box"], p["box"]) for p in pred] or [0]), 2), [round(float(v)) for v in gt[a]["box"]], gt[a]["n_rows"], gt[a]["n_cols"]))
+    S["対応した表のうち罫線のまとまり"] += sum(bool(pred[b].get("ruled")) for _, b in mt); unm += [(i, "対応", False, 1.0, [round(v) for v in pred[b]["box"]], pred[b]["n_rows"], pred[b]["n_cols"], round(pred[b].get("reg", 0), 2)) for _, b in mt if not pred[b].get("ruled")]
     for a, b in mt: dr = pred[b]["n_rows"] - gt[a]["n_rows"]; dc = pred[b]["n_cols"] - gt[a]["n_cols"]; S["行数の差 " + ("0" if dr == 0 else "+" if dr > 0 else "-")] += 1; S["列数の差 " + ("0" if dc == 0 else "+" if dc > 0 else "-")] += 1
     S["ページまるごと正解"] += len(mt) == len(gt) == len(pred) and all(p[2] for p in per if p[0] == i)
 if changed: json.dump(ori, open(ORI, "w"))
 n = S; pr = lambda a, b: a / max(b, 1)
 print(f"ページ {n['ページ']}(PART={part or '全部'}, TH_SEP={TF.th_sep}, TH_MERGE={TF.th_merge})")
 print(f"  表: 正解 {n['正解の表']}、見つけた {n['見つけた表']}、対応 {n['対応した表']} → 再現率 {pr(n['対応した表'], n['正解の表']):.1%}、適合率 {pr(n['対応した表'], n['見つけた表']):.1%}")
-print(f"  対応した表のうち: 行数が一致 {pr(n['行数が一致'], n['対応した表']):.1%}、列数が一致 {pr(n['列数が一致'], n['対応した表']):.1%}、表まるごと正解 {pr(n['表まるごと正解'], n['対応した表']):.1%}")
+print(f"  対応した表のうち: 行数が一致 {pr(n['行数が一致'], n['対応した表']):.1%}、列数が一致 {pr(n['列数が一致'], n['対応した表']):.1%}、表まるごと正解 {pr(n['表まるごと正解'], n['対応した表']):.1%}(正解の表のうち {pr(n['表まるごと正解'], n['正解の表']):.1%})")
 print(f"  セル: 正解 {n['正解のセル']}、見つけた {n['見つけたセル']}、一致 {n['一致したセル']} → 再現率 {pr(n['一致したセル'], n['正解のセル']):.1%}、適合率 {pr(n['一致したセル'], n['見つけたセル']):.1%} | 結合セル {n['結合セルが一致']} / {n['正解の結合セル']}")
 print(f"  ページまるごと正解 {pr(n['ページまるごと正解'], n['ページ']):.1%} | 1 ページ {1000 * TF.t / max(n['ページ'], 1):.0f} ms(モデルだけ、待ち時間)")
 print("  内訳:", {k: v for k, v in S.items() if k.startswith(("見落と", "余分", "行数の差", "列数の差"))})
-if OUT: json.dump({"stats": dict(S), "per": per}, open(OUT + ".json", "w", encoding="utf-8"), ensure_ascii=False)
+if OUT: json.dump({"stats": dict(S), "per": per, "unm": unm},open(OUT + ".json", "w", encoding="utf-8"), ensure_ascii=False, default=lambda o: o.item() if hasattr(o, "item") else str(o))

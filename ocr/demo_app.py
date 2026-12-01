@@ -21,7 +21,7 @@ import table_pipe as TP
 L, D = "models/g3f_sp/line_body.onnx", "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
 OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second="models/g1_sp/line_body.onnx", route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
-TF = TP.TableFinder("models/t2/t2.onnx", threads=2, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True); TF_LOCK = threading.Lock()   # 表の構造 t2 + 罫線での確認・傾き直し・写真の除外(管理簿 7-16)
+TF = TP.TableFinder("models/t2/t2.onnx", threads=2, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True); TF_LOCK = threading.Lock()   # 表の構造 t2 + 罫線のまとまりで表を分ける読み方(管理簿 7-16、7-17)
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
 _w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); OCRP(_w); SEALP(_w); TF(_w)   # 初回だけ遅いので先に 1 回動かす
 

@@ -25,5 +25,5 @@ for i in [int(v) for v in sys.argv[4:]]:
         x0, y0, x1, y1 = map(int, t["box"]); cv2.rectangle(b, (x0, y0), (x1, y1), (0, 0, 255), 3)
         for c in t["cells"]: cv2.rectangle(b, (int(c[4]), int(c[5])), (int(c[6]), int(c[7])), (255, 0, 0), 1)
     P, f = TF.maps(g); m = (np.stack([P[2], P[1], P[0]], 2) * 255).astype(np.uint8); m = cv2.resize(m, (g.shape[1], g.shape[0]))
-    rows.append(cv2.resize(np.concatenate([a, b, m], 1), None, fx=0.45, fy=0.45))
+    sc = float(os.environ.get("SC", 0.45)); rows.append(cv2.resize(np.concatenate([a, b] + ([m] if os.environ.get("MAPS", "1") == "1" else []), 1), None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA))
 w = max(r.shape[1] for r in rows); cv2.imwrite(sys.argv[3], np.concatenate([np.pad(r, ((0, 6), (0, w - r.shape[1]), (0, 0)), constant_values=255) for r in rows]))
