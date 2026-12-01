@@ -3,7 +3,7 @@
   2. 自作の合成ページ(detsynth.py。表・段落・様式)を作って保存する。
   3. 行の検出 d4 で行の箱を出し、OUT/boxes.pkl に保存する({ファイル: 箱 [N, 4, 2]})。蒸留では、この箱で切り抜いた行を先生と生徒に同じように見せる。
   前もって wordfreq.json(mk_wordfreq.py)と和文フォント(管理簿 7-16 節のコマンド)を用意する。
-usage: python distill_prep.py OUT_DIR [合成ページの枚数=2500] [実ページを取り込むか=1]   (環境変数 REAL_MAX: 実ページを 1 種類あたり何枚までにするか)"""
+usage: python distill_prep.py OUT_DIR [合成ページの枚数=2500] [実ページを取り込むか=1]   (環境変数 REAL_MAX: 実ページを 1 種類あたり何枚までにするか。STAGES・ONLY・SYNTH_FROM: 段を分けて並べて動かすとき用)"""
 import glob, os, pickle, sys, time
 os.environ["AFFINITY"] = "0"
 import numpy as np, cv2
@@ -19,7 +19,8 @@ def save(a, f, long=1414):
     return False
 
 
-if REAL:
+STAGES = os.environ.get("STAGES", "real,synth,det").split(","); ONLY = [v for v in os.environ.get("ONLY", "").split(",") if v]; SETS = [v for v in SETS if not ONLY or v[0] in ONLY]   # 並べて動かすとき用: STAGES で段を、ONLY でデータセットを選ぶ
+if REAL and "real" in STAGES:
     from datasets import load_dataset
     from PIL import Image
     for tag, name, n in SETS:
@@ -46,11 +47,12 @@ if REAL:
                 print(tag, name, k, "枚(画像ファイルを直接)", round(time.time() - t), "秒", flush=True)
             except Exception as e2: print(tag, name, "取り込めず:", repr(e)[:200], "/", repr(e2)[:200], flush=True)
 import detsynth as D
-d = f"{out}/synth"; os.makedirs(d, exist_ok=True); rng = np.random.default_rng(777); k = len(glob.glob(d + "/*.jpg")); t = time.time()
-while k < NS:
+k0 = int(os.environ.get("SYNTH_FROM", 0)); d = f"{out}/synth"; os.makedirs(d, exist_ok=True); rng = np.random.default_rng(777 + k0); k = k0; t = time.time()   # SYNTH_FROM: 何枚目から作るか(並べて動かすとき用。乱数の種も変わる)
+while k < NS and "synth" in STAGES:
     W, H = [(1000, 1414), (1414, 1000), (900, 1280), (1240, 1754)][int(rng.integers(4))]; a, Q, I = D.page_sample(rng, W=W, H=H)
     if len(Q) >= 8: cv2.imwrite(f"{d}/{k:05d}.jpg", a, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(60, 96))]); k += 1
-print("合成ページ", k, "枚", round(time.time() - t), "秒", flush=True)
+print("合成ページ", k0, "〜", k, "枚目", round(time.time() - t), "秒", flush=True)
+if "det" not in STAGES: sys.exit()
 from ocr_pipe import LineDet
 det = LineDet("models/d4/det.onnx", threads=int(os.environ.get("DET_THREADS", 8))); B = {}; t = time.time(); fs = sorted(glob.glob(f"{out}/*/*.jpg"))
 for i, f in enumerate(fs):
