@@ -7,7 +7,7 @@ import numpy as np, cv2
 import wordeval as W
 from checks import OcrPlus
 src, edit, line, det, chk, sec, ver, hard = sys.argv[1:9]; taus = [float(v) for v in sys.argv[9:]] or [0.5]
-pipes = [("振り分けなし", OcrPlus(line, det, chk, second=sec))] + [(f"振り分けあり(しきい値 {t})", OcrPlus(line, det, chk, second=sec, route=(ver, hard), tau=t, second_skip=float(os.environ["SECOND_SKIP"]) if os.environ.get("SECOND_SKIP") else None)) for t in taus]
+pipes = [("振り分けなし", OcrPlus(line, det, chk, second=sec))] + [(f"振り分けあり(しきい値 {t})", OcrPlus(line, det, chk, second=sec, route=(ver, hard), tau=t, second_skip=float(os.environ["SECOND_SKIP"]) if os.environ.get("SECOND_SKIP") else None, route_skip=float(os.environ["ROUTE_SKIP"]) if os.environ.get("ROUTE_SKIP") else None)) for t in taus]
 
 
 def made_of(t, G, k=4):

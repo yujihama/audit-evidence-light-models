@@ -194,10 +194,11 @@ class SealPlus:
 
     def __init__(self, s1, s2, s3, threads=4):
         from seal_pipe import SealPipe
-        self.pipe = SealPipe(s1, s2, threads, keep=0, long_side=self.LONG); self.chk = SealChecker(s3, threads)
+        self.pipe = SealPipe(s1, s2, threads, keep=0, long_side=self.LONG, clean=False); self.chk = SealChecker(s3, threads)
 
     def __call__(self, bgr):
-        out = [o for o in self.chk(self.pipe(bgr)) if o["strong"] >= self.STRONG and o["p_seal"] >= 0.2]   # 0.2〜0.5 は「候補」、0.5 以上は「確実」
+        out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= 0.2]; self.pipe.clean_items(out)   # 0.2〜0.5 は「候補」、0.5 以上は「確実」。印影だけにする s2 は、残った候補だけにかける
+        out = [o for o in out if o["strong"] >= self.STRONG]
         for o in out: o["sure"] = bool(o["p_seal"] >= self.P_SURE)
         return out
 

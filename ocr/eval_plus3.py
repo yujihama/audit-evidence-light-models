@@ -5,7 +5,7 @@ import pin
 import numpy as np, cv2
 import wordeval as W
 from checks import OcrPlus
-name, line, det, chk, sec = sys.argv[1:6]; route = tuple(sys.argv[6:8]) if len(sys.argv) > 7 else None; pipe = OcrPlus(line, det, chk, second=sec, route=route, tau=float(sys.argv[8]) if len(sys.argv) > 8 else 0.5, second_skip=float(os.environ["SECOND_SKIP"]) if os.environ.get("SECOND_SKIP") else None); res = {}; S = collections.defaultdict(lambda: collections.Counter()); n = 0
+name, line, det, chk, sec = sys.argv[1:6]; route = tuple(sys.argv[6:8]) if len(sys.argv) > 7 else None; pipe = OcrPlus(line, det, chk, second=sec, route=route, tau=float(sys.argv[8]) if len(sys.argv) > 8 else 0.5, second_skip=float(os.environ["SECOND_SKIP"]) if os.environ.get("SECOND_SKIP") else None, route_skip=float(os.environ["ROUTE_SKIP"]) if os.environ.get("ROUTE_SKIP") else None); res = {}; S = collections.defaultdict(lambda: collections.Counter()); n = 0
 
 
 def boxes4(bs): Q = np.array(bs, np.float32).reshape(-1, 4, 2); return np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
