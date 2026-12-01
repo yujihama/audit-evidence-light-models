@@ -139,7 +139,8 @@ class LineReader:
         """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。"""
         self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         self.head = None; self.nc = [0, 0]
-        if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
+        if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
+            md = self.sess.get_modelmeta().custom_metadata_map; h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), md.get("head", "line_head.npz"))); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(md.get("tau", h["tau"])))   # 軽い読み手(生徒)は最後の層を先生と共有する。その置き場所と、門番のしきい値は ONNX の付帯情報にある
 
     @property
     def frac(self): return self.nc[0] / max(self.nc[1], 1)   # 字種の判定を計算したコマの割合

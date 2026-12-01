@@ -1,0 +1,51 @@
+"""軽い読み手(生徒)の蒸留に使うページを用意する(GPU は不要。検証データは使わない)。
+  1. 公開の実ページ(ラベルなし)を Hugging Face から取り込み、長辺 1414 画素の白黒にして保存する。利用条件が明記されているものだけを使う(docs/data_sources.md で注意つきの 3 種類は使わない)。
+  2. 自作の合成ページ(detsynth.py。表・段落・様式)を作って保存する。
+  3. 行の検出 d4 で行の箱を出し、OUT/boxes.pkl に保存する({ファイル: 箱 [N, 4, 2]})。蒸留では、この箱で切り抜いた行を先生と生徒に同じように見せる。
+  前もって wordfreq.json(mk_wordfreq.py)と和文フォント(管理簿 7-16 節のコマンド)を用意する。
+usage: python distill_prep.py OUT_DIR [合成ページの枚数=2500] [実ページを取り込むか=1]"""
+import glob, os, pickle, sys, time
+os.environ["AFFINITY"] = "0"
+import numpy as np, cv2
+out = sys.argv[1]; NS = int(sys.argv[2]) if len(sys.argv) > 2 else 2500; REAL = (sys.argv[3] if len(sys.argv) > 3 else "1") == "1"; os.makedirs(out, exist_ok=True)
+SETS = [("u_cord", "naver-clova-ix/cord-v2", 600), ("u_sroie", "jsdnrs/ICDAR2019-SROIE", 600), ("u_tern", "Azzindani/Tern_Business_Documents", 489), ("u_pol", "Isamu136/Japanese-Political-Money-OCR-with-Qwen", 400), ("u_invjp", "raihan-js/invoice-check-jp", 400),
+        ("u_kat", "katanaml-org/invoices-donut-data-v1", 200), ("u_ptinv", "Francisco-Cruz/InvoicesReceiptsPT", 120), ("u_nwpo", "boussad/northwind_PurchaseOrders", 60), ("u_dln", "docling-project/DocLayNet-v1.2", 1200)]
+
+
+def save(a, f, long=1414):
+    g = np.asarray(a.convert("L")); r = long / max(g.shape)
+    if r < 1: g = cv2.resize(g, (int(g.shape[1] * r), int(g.shape[0] * r)), interpolation=cv2.INTER_AREA)
+    if min(g.shape) >= 200: cv2.imwrite(f, g, [cv2.IMWRITE_JPEG_QUALITY, 92]); return True
+    return False
+
+
+if REAL:
+    from datasets import load_dataset
+    from PIL import Image
+    for tag, name, n in SETS:
+        d = f"{out}/{tag}"; os.makedirs(d, exist_ok=True); k = len(glob.glob(d + "/*.jpg")); t = time.time()
+        if k >= n * 0.9: print(tag, "済み", k); continue
+        try:
+            ds = load_dataset(name, split="train", streaming=True); k = 0
+            for it in ds:
+                im = next((v for v in it.values() if isinstance(v, Image.Image)), None)
+                if im is None: continue
+                k += save(im, f"{d}/{k:05d}.jpg")
+                if k >= n: break
+            print(tag, name, k, "枚", round(time.time() - t), "秒", flush=True)
+        except Exception as e: print(tag, name, "取り込めず:", repr(e)[:300], flush=True)
+import detsynth as D
+d = f"{out}/synth"; os.makedirs(d, exist_ok=True); rng = np.random.default_rng(777); k = len(glob.glob(d + "/*.jpg")); t = time.time()
+while k < NS:
+    W, H = [(1000, 1414), (1414, 1000), (900, 1280), (1240, 1754)][int(rng.integers(4))]; a, Q, I = D.page_sample(rng, W=W, H=H)
+    if len(Q) >= 8: cv2.imwrite(f"{d}/{k:05d}.jpg", a, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(60, 96))]); k += 1
+print("合成ページ", k, "枚", round(time.time() - t), "秒", flush=True)
+from ocr_pipe import LineDet
+det = LineDet("models/d4/det.onnx", threads=int(os.environ.get("DET_THREADS", 8))); B = {}; t = time.time(); fs = sorted(glob.glob(f"{out}/*/*.jpg"))
+for i, f in enumerate(fs):
+    g = cv2.imread(f, cv2.IMREAD_GRAYSCALE); Q = det(g)
+    if len(Q) >= 3: B[os.path.relpath(f, out)] = Q.astype(np.float32)
+    if i % 500 == 0: print("検出", i, "/", len(fs), round(time.time() - t), "秒", flush=True)
+pickle.dump(B, open(f"{out}/boxes.pkl", "wb")); n = {}
+for k_, q in B.items(): n[k_.split(os.sep)[0]] = n.get(k_.split(os.sep)[0], 0) + len(q)
+print("ページ", len(B), "行", sum(n.values()), n)
