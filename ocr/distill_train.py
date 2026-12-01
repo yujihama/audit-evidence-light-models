@@ -88,7 +88,7 @@ class Pair:
 
 LR = float(os.environ.get("LR", 3e-3)); EMA = 0.999; MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
 if __name__ == "__main__":
-    torch.backends.cudnn.benchmark = True; T_ = {k: D.Teacher(v).to(dev).eval() for k, v in TEACH.items() if any(s[0] == k for s in STUDENTS)}; pairs = [Pair(*s) for s in STUDENTS]
+    torch.backends.cudnn.benchmark = os.environ.get("CUDNN_BENCH") == "1"; T_ = {k: D.Teacher(v).to(dev).eval() for k, v in TEACH.items() if any(s[0] == k for s in STUDENTS)}; pairs = [Pair(*s) for s in STUDENTS]
     for p in pairs: print(p.name, "重み %.2fM" % (sum(v.numel() for v in p.net.parameters()) / 1e6))
     print("ページ: 実", len(TR_REAL), "合成", len(TR_SYN), "取り置き", len(VAL), "| STEPS", STEPS, "BS", BS, dev, flush=True)
     rng = np.random.default_rng(5); va = {"実ページの行": [], "合成ページの行": [], "合成の行": []}
