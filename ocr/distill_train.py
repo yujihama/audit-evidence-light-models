@@ -120,9 +120,12 @@ if __name__ == "__main__":
 
     dl = torch.utils.data.DataLoader(Stream(1, BS), batch_size=None, num_workers=int(os.environ.get("WORKERS", max(1, (os.cpu_count() or 2) - 2))), prefetch_factor=6, persistent_workers=True); it = iter(dl); t0 = time.time(); gen = torch.Generator(device=dev).manual_seed(0); nl = 0
     EV = int(os.environ.get("EVAL_EVERY", 5000))
+    REPLAY = int(os.environ.get("REPLAY", 2)); pool = []; rngp = np.random.default_rng(9)
     if STEPS == 0: evaluate(0)   # LOAD=1 で STEPS=0 なら、保存済みの重みを採点して書き出すだけ
     for step in range(1, STEPS + 1):
-        x, ws = next(it); x, ws = x.to(dev, non_blocking=True).to(memory_format=torch.channels_last), ws.to(dev); nl += len(ws)
+        if step % REPLAY == 1 or REPLAY == 1 or not pool: x, ws = next(it); pool.append((x, ws)); pool[:] = pool[-64:]   # 行を作る CPU が GPU に追いつかないので、作った束は REPLAY 回ずつ使う(2 回目以降は、直近 64 束から無作為に選ぶ)
+        else: x, ws = pool[int(rngp.integers(len(pool)))]
+        x, ws = x.to(dev, non_blocking=True).to(memory_format=torch.channels_last), ws.to(dev); nl += len(ws)
         for tn in T_:
             fT, lg, m = teach(tn, x, ws); pT = lg.softmax(-1); nbT = (lg.argmax(-1) > 0).float(); sel = m & ((pT[..., 0] < 0.999) | (torch.rand(m.shape, device=dev, generator=gen) < BLANK_KEEP))   # 字種の確率を合わせるのは、空白でなさそうなコマ全部と、空白のコマの一部
             for p in pairs:
