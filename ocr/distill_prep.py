@@ -34,7 +34,16 @@ if REAL:
                 k += save(im, f"{d}/{k:05d}.jpg")
                 if k >= n: break
             print(tag, name, k, "枚", round(time.time() - t), "秒", flush=True)
-        except Exception as e: print(tag, name, "取り込めず:", repr(e)[:300], flush=True)
+        except Exception as e:   # 表の形で読めないデータセットは、置いてある画像ファイルを直接取りに行く
+            try:
+                import io
+                from huggingface_hub import hf_hub_download, list_repo_files
+                k = 0
+                for fn in sorted(x for x in list_repo_files(name, repo_type="dataset") if x.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"))):
+                    k += save(Image.open(hf_hub_download(name, fn, repo_type="dataset")), f"{d}/{k:05d}.jpg")
+                    if k >= n: break
+                print(tag, name, k, "枚(画像ファイルを直接)", round(time.time() - t), "秒", flush=True)
+            except Exception as e2: print(tag, name, "取り込めず:", repr(e)[:200], "/", repr(e2)[:200], flush=True)
 import detsynth as D
 d = f"{out}/synth"; os.makedirs(d, exist_ok=True); rng = np.random.default_rng(777); k = len(glob.glob(d + "/*.jpg")); t = time.time()
 while k < NS:

@@ -3,7 +3,7 @@
   最後の層(約 3,600 字種の判定)は先生のものを固定して使うので、生徒は「最後の層の手前の特徴」をまねる。自信の出方も先生に近くなる(要確認・振り分けのしきい値をそのまま使える)。
   行の画像は 3 通り: (1) 合成の行(ocrsynth.line_sample_v3) (2) 公開の実ページを d4 で検出して切り抜いた行 (3) 合成ページを d4 で検出して切り抜いた行(罫線や隣の行の写り込みがある)。検証データは使わない。
   環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び。形は distill_net.SHAPES)。同じ行の画像を使い回すので、まとめて学習する方が速い。
-  学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<名前>/line_body.onnx を書き出す。"""
+  学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<先生>_lite_<形>/line_body.onnx を書き出す(models/ に置けば、今の読み手の代わりに OcrPlus に渡せる)。"""
 import copy, os, pickle, sys, time
 os.environ["AFFINITY"] = "0"
 import numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F
@@ -68,7 +68,7 @@ def greedy(idx, m):
 class Pair:
     """生徒 1 つぶんの学習の状態"""
     def __init__(self, tname, shape):
-        self.t, self.name = tname, f"{tname}_{shape}"; self.net = D.LiteNet(**D.SHAPES[tname][shape]).to(dev).to(memory_format=torch.channels_last); self.ema = copy.deepcopy(self.net).eval()
+        self.t, self.shape, self.name = tname, shape, f"{tname}_lite_{shape}"; self.net = D.LiteNet(**D.SHAPES[tname][shape]).to(dev).to(memory_format=torch.channels_last); self.ema = copy.deepcopy(self.net).eval()
         dec = [p for n, p in self.net.named_parameters() if p.dim() > 1 and not n.startswith("gate")]; nod = [p for n, p in self.net.named_parameters() if p.dim() <= 1 and not n.startswith("gate")]
         self.opt = torch.optim.AdamW([{"params": dec, "weight_decay": 1e-4}, {"params": nod, "weight_decay": 0.0}, {"params": list(self.net.gate.parameters()), "weight_decay": 0.0}], LR); self.sched = torch.optim.lr_scheduler.OneCycleLR(self.opt, LR, total_steps=STEPS, pct_start=0.04, final_div_factor=200); self.log = [0.0, 0.0, 0.0]
 
@@ -80,7 +80,7 @@ class Pair:
         with torch.no_grad():
             for a, b in zip(self.ema.parameters(), self.net.parameters()): a.lerp_(b, 1 - EMA)
             for a, b in zip(self.ema.buffers(), self.net.buffers()): a.copy_(b)
-        self.log[0] += float(kl); self.log[1] += float(mse); self.log[2] += 1
+        self.log[0] += kl.item(); self.log[1] += mse.item(); self.log[2] += 1
 
 
 LR = float(os.environ.get("LR", 3e-3)); EMA = 0.999; MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
@@ -140,6 +140,6 @@ if __name__ == "__main__":
             idx = torch.randint(0, len(Xt), (8192,), device=dev); l = F.binary_cross_entropy_with_logits(gate(Xt[idx].float().T[None])[0, 0], Yt[idx], pos_weight=torch.tensor(8.0, device=dev)); opt.zero_grad(); l.backward(); opt.step(); sched.step()
         with torch.no_grad(): zv = gate(Xv.T[None])[0, 0].cpu().numpy()
         yv = Yv.numpy() > 0; tau = float(np.quantile(zv[yv], 0.0001)) - 0.5 if yv.any() else 0.0; print(f"{p.name} 門番: しきい値 {tau:.2f}、通すコマの割合 {(zv > tau).mean():.3f}、通し損ねる空白でないコマ {((zv <= tau) & yv).sum()} / {yv.sum()}", flush=True)
-        os.makedirs(f"{out}/{p.name}", exist_ok=True); torch.save(net.state_dict(), f"{out}/{p.name}.pt"); D.export_body(copy.deepcopy(net).cpu().float(), f"{out}/{p.name}/line_body.onnx", {"tau": tau, "head": f"../{p.t}_sp/line_head.npz", "teacher": p.t, "shape": str(D.SHAPES[p.t][p.name.split('_', 1)[1]])})
+        os.makedirs(f"{out}/{p.name}", exist_ok=True); torch.save(net.state_dict(), f"{out}/{p.name}.pt"); D.export_body(copy.deepcopy(net).cpu().float(), f"{out}/{p.name}/line_body.onnx", {"tau": tau, "head": f"../{p.t}_sp/line_head.npz", "teacher": p.t, "shape": str(D.SHAPES[p.t][p.shape])})
         open(f"{out}/{p.name}/chars.txt", "w", encoding="utf-8").write(open(f"models/{p.t}/chars.txt", encoding="utf-8").read())
     print("終了", round(time.time() - t0), "秒")

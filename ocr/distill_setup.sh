@@ -4,7 +4,7 @@
 set -u
 apt-get update -qq && apt-get install -y -qq fonts-noto-cjk fonts-ipafont fonts-ipaexfont fonts-takao fonts-vlgothic fonts-liberation fonts-dejavu fonts-freefont-ttf fontconfig > /dev/null
 mkdir -p /usr/share/fonts/truetype/gf && cd /usr/share/fonts/truetype/gf
-for f in bizudgothic/BIZUDGothic-Regular.ttf bizudgothic/BIZUDGothic-Bold.ttf bizudpgothic/BIZUDPGothic-Regular.ttf bizudmincho/BIZUDMincho-Regular.ttf bizudpmincho/BIZUDPMincho-Regular.ttf kosugi/Kosugi-Regular.ttf kosugimaru/KosugiMaru-Regular.ttf \
+for f in bizudgothic/BIZUDGothic-Regular.ttf bizudgothic/BIZUDGothic-Bold.ttf bizudpgothic/BIZUDPGothic-Regular.ttf bizudmincho/BIZUDMincho-Regular.ttf bizudpmincho/BIZUDPMincho-Regular.ttf ../apache/kosugi/Kosugi-Regular.ttf ../apache/kosugimaru/KosugiMaru-Regular.ttf \
   sawarabigothic/SawarabiGothic-Regular.ttf sawarabimincho/SawarabiMincho-Regular.ttf mplus1p/MPLUS1p-Regular.ttf mplus1p/MPLUS1p-Bold.ttf mplusrounded1c/MPLUSRounded1c-Regular.ttf zenkakugothicnew/ZenKakuGothicNew-Regular.ttf zenkakugothicnew/ZenKakuGothicNew-Bold.ttf \
   zenoldmincho/ZenOldMincho-Regular.ttf shipporimincho/ShipporiMincho-Regular.ttf kleeone/KleeOne-Regular.ttf yujisyuku/YujiSyuku-Regular.ttf; do
   [ -s "$(basename $f)" ] || curl -sfL -o "$(basename $f)" "https://github.com/google/fonts/raw/main/ofl/$f" || echo "取れなかった書体: $f"
