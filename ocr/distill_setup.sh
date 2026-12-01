@@ -10,5 +10,5 @@ for f in bizudgothic/BIZUDGothic-Regular.ttf bizudgothic/BIZUDGothic-Bold.ttf bi
   [ -s "$(basename $f)" ] || curl -sfL -o "$(basename $f)" "https://github.com/google/fonts/raw/main/ofl/$f" || echo "取れなかった書体: $f"
 done
 cd - > /dev/null; fc-cache -f > /dev/null; echo "和文の書体: $(fc-list :lang=ja file | wc -l) 個"
-pip install -q numpy opencv-python-headless onnxruntime onnx pillow rapidfuzz wordfreq datasets torch
+pip install -q numpy opencv-python-headless onnxruntime onnx pillow rapidfuzz wordfreq datasets pymupdf torch
 [ -s wordfreq.json ] || python mk_wordfreq.py wordfreq.json

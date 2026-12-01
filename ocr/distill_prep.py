@@ -1,5 +1,5 @@
 """軽い読み手(生徒)の蒸留に使うページを用意する(GPU は不要。検証データは使わない)。
-  1. 公開の実ページ(ラベルなし)を Hugging Face から取り込み、長辺 1414 画素の白黒にして保存する。利用条件が明記されているものだけを使う(docs/data_sources.md で注意つきの 3 種類は使わない)。PDF で配られている 2 種類(u_nwpo、u_cuad)も使わない。
+  1. 公開の実ページ(ラベルなし)を Hugging Face から取り込み、長辺 1414 画素の白黒にして保存する。利用条件が明記されているものだけを使う(docs/data_sources.md で注意つきの 3 種類は使わない)。u_nwpo と u_cuad は使っていない(枚数が少ない・契約書の本文で種類が偏るため)。
   2. 自作の合成ページ(detsynth.py。表・段落・様式)を作って保存する。
   3. 行の検出 d4 で行の箱を出し、OUT/boxes.pkl に保存する({ファイル: 箱 [N, 4, 2]})。蒸留では、この箱で切り抜いた行を先生と生徒に同じように見せる。
   前もって wordfreq.json(mk_wordfreq.py)と和文フォント(管理簿 7-16 節のコマンド)を用意する。
@@ -40,9 +40,13 @@ if REAL and "real" in STAGES:
             try:
                 import io
                 from huggingface_hub import hf_hub_download, list_repo_files
-                k = 0
-                for fn in sorted(x for x in list_repo_files(name, repo_type="dataset") if x.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"))):
-                    k += save(Image.open(hf_hub_download(name, fn, repo_type="dataset")), f"{d}/{k:05d}.jpg")
+                k = 0; fl = sorted(x for x in list_repo_files(name, repo_type="dataset") if x.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".pdf"))); fl = fl[::max(1, len(fl) // (n * 2))]
+                for fn in fl:
+                    f_ = hf_hub_download(name, fn, repo_type="dataset")
+                    if fn.lower().endswith(".pdf"):   # PDF は先頭の 2 ページを画像にする(pymupdf)
+                        import fitz
+                        for pg in list(fitz.open(f_))[:2]: px = pg.get_pixmap(dpi=130, colorspace=fitz.csGRAY); k += save(Image.frombytes("L", (px.width, px.height), px.samples), f"{d}/{k:05d}.jpg")
+                    else: k += save(Image.open(f_), f"{d}/{k:05d}.jpg")
                     if k >= n: break
                 print(tag, name, k, "枚(画像ファイルを直接)", round(time.time() - t), "秒", flush=True)
             except Exception as e2: print(tag, name, "取り込めず:", repr(e)[:200], "/", repr(e2)[:200], flush=True)
