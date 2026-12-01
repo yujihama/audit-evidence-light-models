@@ -7,7 +7,7 @@
 - 押印の検出と切り出し
 - 自由な文のクエリから、関連する文書とページを探す
 
-すべて CPU(onnxruntime と OpenCV)で動きます。モデルは合計約 41MB です。
+すべて CPU(onnxruntime と OpenCV)で動きます。モデルは合計約 55MB です(全コマを計算する版の読み手も比較用に同梱)。
 
 ## 動かし方
 
@@ -32,23 +32,26 @@ python demo_app.py
 |---|---|---|
 | 行の検出 | d4 | `ocr/models/d4/det.onnx` |
 | 行の確認(字か・向き・手書きか・文字の種類) | c2 | `ocr/models/c2/check.onnx` |
-| 行の読み取り(主) | g3f | `ocr/models/g3f/line_fast.onnx` |
+| 行の読み取り(主) | g3f(空白のコマを飛ばす版) | `ocr/models/g3f_sp/line_body.onnx` + `line_head.npz` |
 | 2 人目の読み手(食い違いの検出) | g1 | `ocr/models/g1/line_fast.onnx` |
 | 読めたかを当てる | v3 | `ocr/models/v3/ver.onnx` |
-| 読みにくい行の専門の読み手 | h1 | `ocr/models/h1/line_fast.onnx` |
+| 読みにくい行の専門の読み手 | h1(空白のコマを飛ばす版) | `ocr/models/h1_sp/line_body.onnx` + `line_head.npz` |
 | 押印を探す / 印影だけにする | s1v4 / s2 | `ocr/models/s1v4/` |
 | 押印を確かめる(2 つの平均) | s3d、s3f | `ocr/models/s3d/`、`ocr/models/s3f/` |
 | クエリを語に分ける | q1 | `ocr/models/q1/qsplit.onnx` |
 | 関連判定 | r2 | `rel/r2_trees.npz` |
 
+`g3f/line_fast.onnx`・`h1/line_fast.onnx` は全コマを計算する版で、読みは空白を飛ばす版と同じです。
+
 入口は `ocr/checks.py` の `OcrPlus`(読み取り)と `SealPlus`(押印)、`ocr/rel_demo.py`(関連判定)です。
 
 ```python
+import pin   # numpy より先に。numpy の行列計算を 1 スレッドにする
 import cv2
 from checks import OcrPlus, SealPlus
 
-ocr = OcrPlus("models/g3f/line_fast.onnx", "models/d4/det.onnx", "models/c2/check.onnx",
-              second="models/g1/line_fast.onnx", route=("models/v3/ver.onnx", "models/h1/line_fast.onnx"),
+ocr = OcrPlus("models/g3f_sp/line_body.onnx", "models/d4/det.onnx", "models/c2/check.onnx",
+              second="models/g1/line_fast.onnx", route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"),
               read_threads=2, batch_par=True)
 seal = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3d/s3.onnx", "models/s3f/s3.onnx"])
 
@@ -56,6 +59,13 @@ info = {}
 lines = ocr(cv2.imread("page.jpg"), info, seal=seal)   # 行ごとに box, text, conf, check(要確認)など
 seals = info["seals"]                                   # 押印ごとに box, crop, clean, p_seal, sure
 ```
+
+## CPU の使用量
+
+- onnxruntime の「計算の合間にスレッドを空回りさせて待つ」動きを、すべてのモデルで止めています(`ocr/ocr_pipe.py` の `ort_opts`。環境変数 `ORT_SPIN=1` で元に戻ります)。これだけで CPU の使用量が 4 分の 1 以下になりました。
+- numpy の行列計算は 1 スレッドにしています(`ocr/pin.py`。numpy より先に import してください)。
+- 多くのページを流すときは、`OcrPlus(..., threads=1, par=True)` のように各モデルを 1 スレッドにすると、1 ページあたりの CPU が最も少なくなります(約 1.7 秒、待ちは約 1 秒)。
+- 測り方と結果は、管理簿の 7-14 節にあります。
 
 ## 成績の目安
 
@@ -67,7 +77,7 @@ seals = info["seals"]                                   # 押印ごとに box, c
 | 押印: 確実と判定して拾えた割合 / 候補まで含めた割合(押印 357 個) | 95.2% / 98.3% |
 | 押印でないのに残る候補(確実 / 候補まで) | 1 ページ 0.04 個 / 0.25 個 |
 | 自由な文のクエリで、1 位の文書が正解(130 クエリ、425 ページから探す) | 91.5% |
-| 1 ページの処理時間(読み取り。Core i7-12700、並列あり) | 約 0.7 秒 |
+| 1 ページの処理時間(読み取りと押印。Core i7-12700、並列あり) | 待ち 約 0.5 秒、CPU 約 2.7 秒 |
 
 測り方、途中で試して採用しなかったもの、分かっている弱点は、[docs/model_registry.md](docs/model_registry.md) にすべて書いています。
 

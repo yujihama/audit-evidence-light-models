@@ -3,6 +3,7 @@ usage(単体): python seal_pipe.py S1.onnx S2.onnx IMAGE [IMAGE ...]   → IMAGE
   切り抜きは LLM に渡して「誰の印か・日付は何か」を読ませる想定(このモデル自体は印影を読まない)。"""
 import os, sys, time
 import numpy as np, cv2, onnxruntime as ort
+from ocr_pipe import ort_opts
 
 
 class SealPipe:
@@ -11,7 +12,7 @@ class SealPipe:
     def __init__(self, s1, s2, threads=4, long_side=880, th=0.5, keep=None, th_lo=None):
         """keep: 返す候補の下限。0 = 探すモデルが見つけた全部、1 = 候補以上(既定。印影だけにした結果がほぼ空のものは捨てる)、2 = 確実なものだけ。環境変数 SEAL_KEEP でも指定できる。"""
         self.keep = int(os.environ.get("SEAL_KEEP", 1)) if keep is None else keep; self.th_lo = float(os.environ.get("SEAL_TH_LO", 0)) if th_lo is None else th_lo
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.s1 = ort.InferenceSession(s1, so, providers=["CPUExecutionProvider"]); self.s2 = ort.InferenceSession(s2, so, providers=["CPUExecutionProvider"]); self.long, self.th = long_side, th; self.t = [0.0, 0.0]
+        so = ort_opts(threads); self.s1 = ort.InferenceSession(s1, so, providers=["CPUExecutionProvider"]); self.s2 = ort.InferenceSession(s2, so, providers=["CPUExecutionProvider"]); self.long, self.th = long_side, th; self.t = [0.0, 0.0]
 
     def __call__(self, bgr):
         """bgr: ページ画像(カラーでも白黒でもよい)。返り値: [{box: [x0, y0, x1, y1](元画像の画素), score, crop: BGR, clean: 白地に印影だけの BGR, strong, level}]"""

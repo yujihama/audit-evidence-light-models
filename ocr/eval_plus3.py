@@ -1,11 +1,11 @@
 """本体(checks.OcrPlus)に「v3 で振り分けて h1 に回す」を組み込んだときの採点(検証データ C、全 425 ページを処理し、正解のあるページで採点)。eval_plus2.py と同じ指標に、h1 に回した行の割合と時間を足す。
 usage: python eval_plus3.py NAME LINE.onnx DET.onnx CHECK.onnx SECOND_LINE.onnx [VER.onnx HARD_LINE.onnx [TAU]]   (VER 以降を省くと振り分けなし)"""
-import collections, glob, json, sys, time
+import collections, glob, json, os, sys, time
 import pin
 import numpy as np, cv2
 import wordeval as W
 from checks import OcrPlus
-name, line, det, chk, sec = sys.argv[1:6]; route = tuple(sys.argv[6:8]) if len(sys.argv) > 7 else None; pipe = OcrPlus(line, det, chk, second=sec, route=route, tau=float(sys.argv[8]) if len(sys.argv) > 8 else 0.5); res = {}; S = collections.defaultdict(lambda: collections.Counter()); n = 0
+name, line, det, chk, sec = sys.argv[1:6]; route = tuple(sys.argv[6:8]) if len(sys.argv) > 7 else None; pipe = OcrPlus(line, det, chk, second=sec, route=route, tau=float(sys.argv[8]) if len(sys.argv) > 8 else 0.5, second_skip=float(os.environ["SECOND_SKIP"]) if os.environ.get("SECOND_SKIP") else None); res = {}; S = collections.defaultdict(lambda: collections.Counter()); n = 0
 
 
 def boxes4(bs): Q = np.array(bs, np.float32).reshape(-1, 4, 2); return np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)

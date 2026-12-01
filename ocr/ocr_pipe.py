@@ -6,6 +6,14 @@ import json, os, re, sys, time
 import numpy as np, cv2, onnxruntime as ort
 
 
+def ort_opts(threads):
+    """onnxruntime のセッション設定。計算の合間にスレッドが空回りして待つ動き(既定で有効)を止める。止めると CPU の使用量が大きく減る(待ち時間はほぼ変わらない)。ORT_SPIN=1 で今までどおり。"""
+    so = ort.SessionOptions(); so.intra_op_num_threads = threads
+    if os.environ.get("ORT_SPIN", "0") != "1": so.add_session_config_entry("session.intra_op.allow_spinning", "0"); so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    return so
+
+
+
 # ---------- 行の検出 ----------
 def order(P):
     """4 点を、画像の上での 左上・右上・右下・左下 の順にする。"""
@@ -35,7 +43,7 @@ def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, 
 class LineDet:
     """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
     def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):   # しきい値と余白は、検証データの開発用の半分で選んだ値
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
+        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
     def __call__(self, g, return_score=False):
@@ -129,7 +137,7 @@ class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
     def __init__(self, onnx, threads=4, fix=True, pool=None):
         """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。"""
-        self.pool = pool; so = ort.SessionOptions(); so.intra_op_num_threads = threads;self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         self.head = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
 
@@ -146,7 +154,8 @@ class LineReader:
             for k, i in enumerate(ids): x[k, 0, :, :crops[i].shape[1]] = crops[i].astype(np.float32) / 255.0
             o = self.sess.run(None, {"image": x})
             if self.head is not None:
-                f, zb = o; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.zeros(zb.shape, np.float32); m = zb > tau
+                f, zb = o; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)   # 門番が通さなかったコマは「自信のある空白」とみなす(振り分け v3 の入力を全コマ計算の版に近づける)
+                m = zb > tau
                 for k, i in enumerate(ids): m[k, min(T, (crops[i].shape[1] * T + w - 1) // w + 1):] = False
                 self.nc[0] += int(m.sum()); self.nc[1] += int(sum(min(T, (crops[i].shape[1] * T + w - 1) // w + 1) for i in ids))
                 if m.any(): z = f.transpose(0, 2, 1)[m] @ W + b; j = z.argmax(1); z -= z[np.arange(len(j)), j][:, None]; lg[m] = j; pm[m] = 1.0 / np.exp(z).sum(1)

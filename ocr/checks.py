@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)   # 行のまとまりを同時に読むためのスレッド(下の _POOL の中から使うので、別に持つ)
 _POOL = ThreadPoolExecutor(8)   # 並列に動かす段のためのスレッド(onnxruntime は計算中に他のスレッドを止めない)
 import numpy as np, cv2, onnxruntime as ort
-from ocr_pipe import LineDet, LineReader, crop, order
+from ocr_pipe import LineDet, LineReader, crop, order, ort_opts
 
 
 def _nz(s):
@@ -19,7 +19,7 @@ def _nz(s):
 
 class LineChecker:
     def __init__(self, onnx, threads=4):
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
+        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
 
     def __call__(self, crops):
         """行の切り抜き(高さ 32)の一覧 → 確率 [N, 3](字・正しい向き / 字・上下逆 / 字ではない)"""
@@ -78,7 +78,7 @@ class Router:
     MAXW = 640   # v3 は行の先頭 640 画素までを見る(学習のときと同じ)
 
     def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None):
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, pool=pool); self.tau = tau
+        so = ort_opts(threads); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, pool=pool); self.tau = tau
         pos = {c: i + 1 for i, c in enumerate(chars)}; self.map = np.array([0] + [pos.get(c, len(chars) + 1) for c in chars2], np.int64)   # 2 人目の字種の番号を、主の読み手の番号に直す
 
     def score(self, cs, raw, raw2, t1, t2):
@@ -94,9 +94,9 @@ class Router:
 
 
 class OcrPlus:
-    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=0.9, accept=0.6, recover=True, drop_conf=0.7, second=None, flag_conf=0.9, flip=0.9, p_hand=0.5, loose=False, route=None, tau=0.5, par=None, read_threads=None, batch_par=False, route_skip=None):
+    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=0.9, accept=0.6, recover=True, drop_conf=0.7, second=None, flag_conf=0.9, flip=0.9, p_hand=0.5, loose=False, route=None, tau=0.5, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None):
         """drop: 「字ではない」確率がこれ以上の行を落とす。accept: 抽出漏れの候補は「字(正しい向き)」の確率がこれ以上なら読み足す。"""
-        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.det = LineDet(det_onnx, threads); self.read = LineReader(line_onnx, rt, pool=bp); self.chk = LineChecker(check_onnx, threads); self.drop, self.accept, self.recover, self.drop_conf = drop, accept, recover, drop_conf; self.t = [0.0] * 6; self.second = LineReader(second, rt, pool=bp) if second else None; self.flag_conf = flag_conf; self.flip, self.p_hand = flip, p_hand; self.loose = loose; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par; self.t.append(0.0); self.nroute = [0, 0]; self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, tau, pool=bp) if route and self.second else None   # route = (v3 の ver.onnx, h1 の line_fast.onnx): v3 の点数が tau 未満の行を h1 で読み直す(2 人目の読み手が要る)。second: 2 人目の読み手(別の作りの読み取りモデル)。主の読みと食い違う行・自信が flag_conf 未満の行を「要確認」にする
+        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.det = LineDet(det_onnx, threads); self.read = LineReader(line_onnx, rt, pool=bp); self.chk = LineChecker(check_onnx, threads); self.drop, self.accept, self.recover, self.drop_conf = drop, accept, recover, drop_conf; self.t = [0.0] * 6; self.second = LineReader(second, rt, pool=bp) if second else None; self.flag_conf = flag_conf; self.flip, self.p_hand = flip, p_hand; self.loose = loose; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par; self.t.append(0.0); self.nroute = [0, 0]; self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, tau, pool=bp) if route and self.second else None   # route = (v3 の ver.onnx, h1 の line_fast.onnx): v3 の点数が tau 未満の行を h1 で読み直す(2 人目の読み手が要る)。second: 2 人目の読み手(別の作りの読み取りモデル)。主の読みと食い違う行・自信が flag_conf 未満の行を「要確認」にする
 
     def __call__(self, bgr, info=None, seal=None):
         """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。"""
@@ -140,13 +140,19 @@ class OcrPlus:
                         r3, c3, _ = self.read.run([cc[k] for k in sel]); res = [{"box": [[round(float(v), 1) for v in p] for p in back(C[ok[k]])], "text": r, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "p_ok": None, "reader": "main"} for k, r, c in zip(sel, r3, c3) if r and c >= 0.5]
             self.t[4] += time.time() - t; return res
 
-        if self.par: fs = [_POOL.submit(f) for f in (f_main, f_second, f_recover)]; (rd0, cf0, raw1), sec, rec = [f.result() for f in fs]   # 3 つは互いの結果を待たないので同時に動かす
+        if self.second_skip is not None and self.second:   # 2 人目の読み手は、主の読み手の自信が低い行だけに使う(主の読みを待ってから)
+            if self.par: fm, fr = _POOL.submit(f_main), _POOL.submit(f_recover); (rd0, cf0, raw1), rec = fm.result(), fr.result()
+            else: (rd0, cf0, raw1), rec = f_main(), f_recover()
+            need = [k for k in range(len(cs)) if not (raw1[k][0] > 0).any() or float(raw1[k][1][raw1[k][0] > 0].min()) < self.second_skip]; self.nsec[0] += len(need); self.nsec[1] += len(cs)
+            t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t; sec = (list(rd0), list(cf0), [None] * len(cs))
+            for j, k in enumerate(need): sec[0][k] = r[0][j]; sec[1][k] = r[1][j]; sec[2][k] = r[2][j]
+        elif self.par: fs = [_POOL.submit(f) for f in (f_main, f_second, f_recover)]; (rd0, cf0, raw1), sec, rec = [f.result() for f in fs]   # 3 つは互いの結果を待たないので同時に動かす
         else: (rd0, cf0, raw1), sec, rec = f_main(), f_second(), f_recover()
         bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf); good = [k for k in range(len(cs)) if not bad[k]]; rd = [rd0[k] for k in good]; cf = [cf0[k] for k in good]   # 「字ではない」かつ読み取りの自信も低い行だけ落とす
         r2 = [sec[0][k] for k in good] if sec else [None] * len(good); tr = str.maketrans('O○×~□▲【】', '00X-口A[]') if self.loose else {}; same = lambda a, b: b is None or _nz(a).translate(tr) == _nz(b).translate(tr)
         pok = [None] * len(good); who = ["main"] * len(good)
         if self.route and good:   # 専門モデルへの振り分け: 読めていなさそうな行だけ、読みにくいページ専門の読み手で読み直す(主と 2 人目の読みが要るので、ここは後)
-            t = time.time(); todo = list(range(len(good)))
+            t = time.time(); todo = [j for j in range(len(good)) if sec[2][good[j]] is not None]   # 2 人目が読まなかった行(自信が高い行)は振り分けない
             if self.route_skip is not None: todo = [j for j in todo if not (_wn(rd[j]) == _wn(r2[j]) and (lambda r: bool((r[0] > 0).any()) and float(r[1][r[0] > 0].min()) >= self.route_skip)(raw1[good[j]]))]   # 2 人の読みが一致して自信も高い行は、採点を省く
             pv = np.ones(len(good), np.float32)
             if todo: pv[todo] = self.route.score([cs[good[j]] for j in todo], [raw1[good[j]] for j in todo], [sec[2][good[j]] for j in todo], [rd[j] for j in todo], [r2[j] for j in todo])
@@ -167,7 +173,7 @@ class SealChecker:
     def __init__(self, onnx, threads=4):
         """onnx: モデルのファイル。一覧で渡すと、それぞれの確率の平均を使う(2 つの目で見る)。"""
         self.more = [SealChecker(f, threads) for f in onnx[1:]] if isinstance(onnx, (list, tuple)) else []; onnx = onnx[0] if isinstance(onnx, (list, tuple)) else onnx
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128   # モデルが求める入力の大きさ(s3b〜s3d は 128、s3e は 160)
+        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128   # モデルが求める入力の大きさ(s3b〜s3d は 128、s3e は 160)
 
     def __call__(self, items):
         if not items: return items
