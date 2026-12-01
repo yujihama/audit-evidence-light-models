@@ -25,7 +25,7 @@ def cpu(path):
 base = {}
 for t in ("g3f", "g1"): base[t] = cpu(f"models/{t}_sp/line_body.onnx"); print(f"先生 {t}: 本体 {base[t]:.0f} ms/ページ")
 for t in ("g3f", "g1"):
-    for sh in ("a", "b"):
+    for sh in ("c", "a", "b"):
         p = f"{root}/{t}_lite_{sh}/line_body.onnx"; note = ""
         if not os.path.exists(p):
             import torch, distill_net as D

@@ -31,8 +31,8 @@ class LiteNet(nn.Module):
     def forward(self, x): f = self.feat(x); return f, self.gate(f.detach() if self.training else f)[:, 0]
 
 
-SHAPES = {"g3f": {"a": dict(emb=192, up=2, ch=(24, 48, 96, 192, 320)), "b": dict(emb=192, up=2, ch=(16, 32, 80, 160, 256))},   # a = 標準、b = さらに細い版(速いが、先生との一致は下がる)
-          "g1": {"a": dict(emb=480, up=1, ch=(24, 48, 112, 208, 304), k=5), "b": dict(emb=480, up=1, ch=(16, 32, 80, 160, 272), k=5)}}   # 2 人の読み手が似すぎないよう、g1 向けは幅と畳み込みの長さを変えてある
+SHAPES = {"g3f": {"a": dict(emb=192, up=2, ch=(24, 48, 96, 192, 320)), "b": dict(emb=192, up=2, ch=(16, 32, 80, 160, 256)), "c": dict(emb=192, up=2, ch=(32, 64, 128, 224, 352))},   # a = 標準、b = さらに細い版(速いが、先生との一致は下がる)、c = 太い版(遅いが、先生に近い)
+          "g1": {"a": dict(emb=480, up=1, ch=(24, 48, 112, 208, 304), k=5), "b": dict(emb=480, up=1, ch=(16, 32, 80, 160, 272), k=5), "c": dict(emb=480, up=1, ch=(32, 64, 128, 240, 336), k=5)}}   # 2 人の読み手が似すぎないよう、g1 向けは幅と畳み込みの長さを変えてある
 
 
 class OnnxNet(nn.Module):

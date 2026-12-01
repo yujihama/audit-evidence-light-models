@@ -14,7 +14,7 @@ import distill_net as D
 from ocr_pipe import crop as pipe_crop
 data, out = sys.argv[1:3]; STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 60000; BS = int(sys.argv[4]) if len(sys.argv) > 4 else 192; os.makedirs(out, exist_ok=True); dev = "cuda" if torch.cuda.is_available() else "cpu"
 S.set_charset("v3"); S.load_charset("models/g3f/chars.txt")
-TEACH = {"g3f": "models/g3f_sp/line_body.onnx", "g1": "models/g1_sp/line_body.onnx"}; STUDENTS = [s.split(":") for s in os.environ.get("STUDENTS", "g3f:a,g3f:b,g1:a,g1:b").split(",")]
+TEACH = {"g3f": "models/g3f_sp/line_body.onnx", "g1": "models/g1_sp/line_body.onnx"}; STUDENTS = [s.split(":") for s in os.environ.get("STUDENTS", "g3f:a,g3f:b,g3f:c,g1:a,g1:b,g1:c").split(",")]
 BOX = pickle.load(open(f"{data}/boxes.pkl", "rb")) if os.path.exists(f"{data}/boxes.pkl") else {}; KEYS = sorted(BOX); VAL = [k for i, k in enumerate(KEYS) if i % 25 == 0]; TR_REAL = [k for i, k in enumerate(KEYS) if i % 25 != 0 and not k.startswith("synth")]; TR_SYN = [k for i, k in enumerate(KEYS) if i % 25 != 0 and k.startswith("synth")]
 TR_REAL = TR_REAL + [k for k in TR_REAL if k.startswith(("u_pol", "u_invjp"))] * 2   # 日本語の実ページは 3 倍の出やすさにする(公開の実ページは英語が多いため)
 P_REAL, P_PAGE = (0.35 if TR_REAL else 0.0), (0.2 if TR_SYN else 0.0); MAXW = 768
@@ -86,7 +86,7 @@ class Pair:
         self.log[0] += kl.item(); self.log[1] += mse.item(); self.log[2] += 1
 
 
-LR = float(os.environ.get("LR", 3e-3)); EMA = float(os.environ.get("EMA", 0.999)); MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
+LR = float(os.environ.get("LR", 1.5e-3)); EMA = float(os.environ.get("EMA", 0.999)); MSE_W = float(os.environ.get("MSE_W", 1.0)); BLANK_KEEP = 0.15
 if __name__ == "__main__":
     torch.backends.cudnn.benchmark = os.environ.get("CUDNN_BENCH") == "1"; T_ = {k: D.Teacher(v).to(dev).eval() for k, v in TEACH.items() if any(s[0] == k for s in STUDENTS)}; pairs = [Pair(*s) for s in STUDENTS]
     for p in pairs: print(p.name, "重み %.2fM" % (sum(v.numel() for v in p.net.parameters()) / 1e6))
