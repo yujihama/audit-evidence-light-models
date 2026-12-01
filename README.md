@@ -86,6 +86,8 @@ seals = info["seals"]                                   # 押印ごとに box, c
 - **画像生成モデルで見た目を変えたページ**: 字を自分で描いたページを、FLUX.2 klein 4B(Apache-2.0)の画像編集で読みにくく変えたもの。
 - 検証データは、学習には使っていません。
 
+出どころと利用条件の一覧は [docs/data_sources.md](docs/data_sources.md) にまとめています。公開の実ページ 13 種類のうち 3 種類(RVL-CDIP の抜粋、mychen76/invoices-and-receipts_ocr_v1、JDocQA)は、利用条件の記載が無いか継承つきです。
+
 ## フォルダ
 
 ```
