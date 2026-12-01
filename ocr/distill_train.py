@@ -2,6 +2,7 @@
   先生と生徒に同じ行の画像を見せ、生徒の各コマの特徴と字種の確率が、先生のものに近づくように学習する。正解の文字列は使わない(先生の出力がそのまま手本)。
   最後の層(約 3,600 字種の判定)は先生のものを固定して使うので、生徒は「最後の層の手前の特徴」をまねる。自信の出方も先生に近くなる(要確認・振り分けのしきい値をそのまま使える)。
   行の画像は 3 通り: (1) 合成の行(ocrsynth.line_sample_v3) (2) 公開の実ページを d4 で検出して切り抜いた行 (3) 合成ページを d4 で検出して切り抜いた行(罫線や隣の行の写り込みがある)。検証データは使わない。
+  途中の重みは OUT_DIR/<名前>.pt に保存する。LOAD=1 を付けるとそれを読み込んで始める(STEPS=0 なら、採点と書き出しだけ行う)。
   環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び。形は distill_net.SHAPES)。同じ行の画像を使い回すので、まとめて学習する方が速い。
   学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<先生>_lite_<形>/line_body.onnx を書き出す(models/ に置けば、今の読み手の代わりに OcrPlus に渡せる)。"""
 import copy, os, pickle, sys, time
@@ -15,6 +16,7 @@ data, out = sys.argv[1:3]; STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 60
 S.set_charset("v3"); S.load_charset("models/g3f/chars.txt")
 TEACH = {"g3f": "models/g3f_sp/line_body.onnx", "g1": "models/g1_sp/line_body.onnx"}; STUDENTS = [s.split(":") for s in os.environ.get("STUDENTS", "g3f:a,g3f:b,g1:a,g1:b").split(",")]
 BOX = pickle.load(open(f"{data}/boxes.pkl", "rb")) if os.path.exists(f"{data}/boxes.pkl") else {}; KEYS = sorted(BOX); VAL = [k for i, k in enumerate(KEYS) if i % 25 == 0]; TR_REAL = [k for i, k in enumerate(KEYS) if i % 25 != 0 and not k.startswith("synth")]; TR_SYN = [k for i, k in enumerate(KEYS) if i % 25 != 0 and k.startswith("synth")]
+TR_REAL = TR_REAL + [k for k in TR_REAL if k.startswith(("u_pol", "u_invjp"))] * 2   # 日本語の実ページは 3 倍の出やすさにする(公開の実ページは英語が多いため)
 P_REAL, P_PAGE = (0.35 if TR_REAL else 0.0), (0.2 if TR_SYN else 0.0); MAXW = 768
 
 
@@ -70,7 +72,8 @@ class Pair:
     def __init__(self, tname, shape):
         self.t, self.shape, self.name = tname, shape, f"{tname}_lite_{shape}"; self.net = D.LiteNet(**D.SHAPES[tname][shape]).to(dev).to(memory_format=torch.channels_last); self.ema = copy.deepcopy(self.net).eval()
         dec = [p for n, p in self.net.named_parameters() if p.dim() > 1 and not n.startswith("gate")]; nod = [p for n, p in self.net.named_parameters() if p.dim() <= 1 and not n.startswith("gate")]
-        self.opt = torch.optim.AdamW([{"params": dec, "weight_decay": 1e-4}, {"params": nod, "weight_decay": 0.0}, {"params": list(self.net.gate.parameters()), "weight_decay": 0.0}], LR); self.sched = torch.optim.lr_scheduler.OneCycleLR(self.opt, LR, total_steps=STEPS, pct_start=0.04, final_div_factor=200); self.log = [0.0, 0.0, 0.0]
+        self.opt = torch.optim.AdamW([{"params": dec, "weight_decay": 1e-4}, {"params": nod, "weight_decay": 0.0}, {"params": list(self.net.gate.parameters()), "weight_decay": 0.0}], LR); self.sched = torch.optim.lr_scheduler.OneCycleLR(self.opt, LR, total_steps=max(STEPS, 2), pct_start=0.04, final_div_factor=200); self.log = [0.0, 0.0, 0.0]
+        if os.environ.get("LOAD") == "1" and os.path.exists(f"{out}/{self.name}.pt"): sd = torch.load(f"{out}/{self.name}.pt", map_location=dev); self.net.load_state_dict(sd); self.ema.load_state_dict(sd); print(self.name, "途中の重みを読み込んだ")
 
     def step(self, x, fT, pT, sel, m, nbT, head):
         with torch.autocast(dev, enabled=dev == "cuda"): fS, zb = self.net(x)
@@ -117,6 +120,7 @@ if __name__ == "__main__":
 
     dl = torch.utils.data.DataLoader(Stream(1, BS), batch_size=None, num_workers=int(os.environ.get("WORKERS", max(1, (os.cpu_count() or 2) - 2))), prefetch_factor=6, persistent_workers=True); it = iter(dl); t0 = time.time(); gen = torch.Generator(device=dev).manual_seed(0); nl = 0
     EV = int(os.environ.get("EVAL_EVERY", 5000))
+    if STEPS == 0: evaluate(0)   # LOAD=1 で STEPS=0 なら、保存済みの重みを採点して書き出すだけ
     for step in range(1, STEPS + 1):
         x, ws = next(it); x, ws = x.to(dev, non_blocking=True).to(memory_format=torch.channels_last), ws.to(dev); nl += len(ws)
         for tn in T_:
