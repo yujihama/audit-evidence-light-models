@@ -15,9 +15,11 @@ from seal_pipe import SealPipe
 from checks import OcrPlus, SealPlus
 import urllib.parse
 import rel_demo as RD
-L, D = "models/g3f_sp/line_body.onnx", "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
+LITE = os.environ.get("LITE", "")   # 軽い読み手(生徒)を使うとき: LITE=p70 のように、models/g3f_lite_<名前>・models/g1_lite_<名前> の名前を書く(管理簿 7-16)。空なら今までどおり
+L, D = (f"models/g3f_lite_{LITE}/line_body.onnx" if LITE else "models/g3f_sp/line_body.onnx"), "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
+L2 = f"models/g1_lite_{LITE}/line_body.onnx" if LITE else "models/g1_sp/line_body.onnx"
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
-OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second="models/g1_sp/line_body.onnx", route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
+OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
 _w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); OCRP(_w); SEALP(_w)   # 初回だけ遅いので先に 1 回動かす
 
