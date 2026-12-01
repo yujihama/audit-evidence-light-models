@@ -3,7 +3,7 @@
   2. 自作の合成ページ(detsynth.py。表・段落・様式)を作って保存する。
   3. 行の検出 d4 で行の箱を出し、OUT/boxes.pkl に保存する({ファイル: 箱 [N, 4, 2]})。蒸留では、この箱で切り抜いた行を先生と生徒に同じように見せる。
   前もって wordfreq.json(mk_wordfreq.py)と和文フォント(管理簿 7-16 節のコマンド)を用意する。
-usage: python distill_prep.py OUT_DIR [合成ページの枚数=2500] [実ページを取り込むか=1]"""
+usage: python distill_prep.py OUT_DIR [合成ページの枚数=2500] [実ページを取り込むか=1]   (環境変数 REAL_MAX: 実ページを 1 種類あたり何枚までにするか)"""
 import glob, os, pickle, sys, time
 os.environ["AFFINITY"] = "0"
 import numpy as np, cv2
@@ -23,6 +23,7 @@ if REAL:
     from datasets import load_dataset
     from PIL import Image
     for tag, name, n in SETS:
+        n = min(n, int(os.environ.get("REAL_MAX", n)))   # 試しに少しだけ取り込むとき用
         d = f"{out}/{tag}"; os.makedirs(d, exist_ok=True); k = len(glob.glob(d + "/*.jpg")); t = time.time()
         if k >= n * 0.9: print(tag, "済み", k); continue
         try:
