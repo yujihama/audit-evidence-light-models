@@ -1,14 +1,14 @@
 """軽い読み手(生徒)に替えたときに、結果と時間がどう変わるかを、手元のページ画像で比べる(正解は要らない)。
   今の構成(g3f + g1)と、読み手を生徒に替えた構成で同じページを処理し、行ごとに 読み・要確認の印・読み直し(h1)に回ったか を突き合わせる。行の検出と行の確認は共通なので、行は 1 対 1 で対応する。
   正解つきの採点は、今までのスクリプトにモデルの場所を渡せばそのまま使える:
-    ROUTE_SKIP=0.99 python eval_plus3.py lite models/g3f_lite_a/line_body.onnx models/d4/det.onnx models/c2/check.onnx models/g1_lite_a/line_body.onnx models/v3/ver.onnx models/h1_sp/line_body.onnx
-usage: python eval_lite.py "PAGES_GLOB" [主の読み手の生徒=models/g3f_lite_a/line_body.onnx] [2 人目の生徒=models/g1_lite_a/line_body.onnx]   (生徒に - と書くと、その読み手は先生のまま)"""
+    ROUTE_SKIP=0.99 python eval_plus3.py lite models/g3f_lite_p60/line_body.onnx models/d4/det.onnx models/c2/check.onnx models/g1_lite_p60/line_body.onnx models/v3/ver.onnx models/h1_sp/line_body.onnx
+usage: python eval_lite.py "PAGES_GLOB" [主の読み手の生徒=models/g3f_lite_p60/line_body.onnx] [2 人目の生徒=models/g1_lite_p60/line_body.onnx]   (生徒に - と書くと、その読み手は先生のまま)"""
 import glob, os, sys, time
 os.environ.setdefault("AFFINITY", "0")
 import pin
 import cv2
 from checks import OcrPlus, _wn
-fs = sorted(glob.glob(sys.argv[1])); s1 = sys.argv[2] if len(sys.argv) > 2 else "models/g3f_lite_a/line_body.onnx"; s2 = sys.argv[3] if len(sys.argv) > 3 else "models/g1_lite_a/line_body.onnx"
+fs = sorted(glob.glob(sys.argv[1])); s1 = sys.argv[2] if len(sys.argv) > 2 else "models/g3f_lite_p60/line_body.onnx"; s2 = sys.argv[3] if len(sys.argv) > 3 else "models/g1_lite_p60/line_body.onnx"
 T1, T2 = "models/g3f_sp/line_body.onnx", "models/g1_sp/line_body.onnx"; s1 = T1 if s1 == "-" else s1; s2 = T2 if s2 == "-" else s2; ims = [cv2.imread(f, cv2.IMREAD_COLOR) for f in fs]
 
 

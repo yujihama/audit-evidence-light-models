@@ -1,9 +1,9 @@
-"""軽い読み手(生徒)を、今の読み手(先生。g3f と g1)から蒸留で学習する(GPU)。 usage: python distill_train.py DATA_DIR OUT_DIR [STEPS=60000] [BATCH=192]
+"""軽い読み手(生徒)を、今の読み手(先生。g3f と g1)から蒸留で学習する(GPU)。 usage: python distill_train.py DATA_DIR OUT_DIR [STEPS=24000] [BATCH=192]
   先生と生徒に同じ行の画像を見せ、生徒の各コマの特徴と字種の確率が、先生のものに近づくように学習する。正解の文字列は使わない(先生の出力がそのまま手本)。
   最後の層(約 3,600 字種の判定)は先生のものを固定して使うので、生徒は「最後の層の手前の特徴」をまねる。自信の出方も先生に近くなる(要確認・振り分けのしきい値をそのまま使える)。
   行の画像は 3 通り: (1) 合成の行(ocrsynth.line_sample_v3) (2) 公開の実ページを d4 で検出して切り抜いた行 (3) 合成ページを d4 で検出して切り抜いた行(罫線や隣の行の写り込みがある)。検証データは使わない。
   採点と書き出しには、重みの移動平均(学習の終盤に安定する)と、その時点の重みの両方を試し、先生との一致が高い方を使う。途中の重みは OUT_DIR/<名前>.pt(平均)と <名前>.raw.pt に保存する。LOAD=1 を付けるとそれを読み込んで始める(STEPS=0 なら、採点と書き出しだけ行う)。
-  環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び)。形は 2 系統: p70 のように書くと「先生の網のチャンネルを 7 割に間引いたもの」から始める(先生の特徴を受け継ぐ)。a・b・c は distill_net.SHAPES の小さい網をゼロから学習する。同じ行の画像を使い回すので、まとめて学習する方が速い。
+  環境変数 STUDENTS で、同時に学習する生徒を選ぶ(「先生:形」の並び)。形は 2 系統: p70 のように書くと「先生の網のチャンネルを 7 割に間引いたもの」から始める(先生の特徴を受け継ぐ)。a・b・c は distill_net.SHAPES の小さい網をゼロから学習する(試したが、先生との食い違いが大きく不採用。管理簿 7-16)。同じ行の画像を使い回すので、まとめて学習する方が速い。
   学習の後、門番(そのコマに字がありそうか)を生徒ごとに合わせ直し、OUT_DIR/<先生>_lite_<形>/line_body.onnx を書き出す(models/ に置けば、今の読み手の代わりに OcrPlus に渡せる)。"""
 import copy, os, pickle, sys, time
 os.environ["AFFINITY"] = "0"
@@ -12,9 +12,9 @@ cv2.setNumThreads(1)   # 行を作る子プロセスを分ける前に、OpenCV 
 import ocrsynth as S
 import distill_net as D
 from ocr_pipe import crop as pipe_crop
-data, out = sys.argv[1:3]; STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 60000; BS = int(sys.argv[4]) if len(sys.argv) > 4 else 192; os.makedirs(out, exist_ok=True); dev = "cuda" if torch.cuda.is_available() else "cpu"
+data, out = sys.argv[1:3]; STEPS = int(sys.argv[3]) if len(sys.argv) > 3 else 24000; BS = int(sys.argv[4]) if len(sys.argv) > 4 else 192; os.makedirs(out, exist_ok=True); dev = "cuda" if torch.cuda.is_available() else "cpu"
 S.set_charset("v3"); S.load_charset("models/g3f/chars.txt")
-TEACH = {"g3f": "models/g3f_sp/line_body.onnx", "g1": "models/g1_sp/line_body.onnx"}; STUDENTS = [s.split(":") for s in os.environ.get("STUDENTS", "g3f:a,g3f:b,g3f:c,g1:a,g1:b,g1:c").split(",")]
+TEACH = {"g3f": "models/g3f_sp/line_body.onnx", "g1": "models/g1_sp/line_body.onnx"}; STUDENTS = [s.split(":") for s in os.environ.get("STUDENTS", "g3f:p80,g3f:p70,g3f:p60,g1:p80,g1:p70,g1:p60").split(",")]
 BOX = pickle.load(open(f"{data}/boxes.pkl", "rb")) if os.path.exists(f"{data}/boxes.pkl") else {}; KEYS = sorted(BOX); VAL = [k for i, k in enumerate(KEYS) if i % 25 == 0]; TR_REAL = [k for i, k in enumerate(KEYS) if i % 25 != 0 and not k.startswith("synth")]; TR_SYN = [k for i, k in enumerate(KEYS) if i % 25 != 0 and k.startswith("synth")]
 TR_REAL = TR_REAL + [k for k in TR_REAL if k.startswith(("u_pol", "u_invjp"))] * 2   # 日本語の実ページは 3 倍の出やすさにする(公開の実ページは英語が多いため)
 P_REAL, P_PAGE = (0.35 if TR_REAL else 0.0), (0.2 if TR_SYN else 0.0); MAXW = 768
