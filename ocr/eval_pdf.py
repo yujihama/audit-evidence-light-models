@@ -17,6 +17,8 @@ usage:
   - PDF の文字層を 1 字ずつ取り出し、空白と大きなすき間で「語」に分ける(日本語の文は、行のひと続きが 1 語になる)。
   - 画像にしたときに見えない字(透明、地と同じ色、ページの外)は、その場所の濃淡の差で見分けて外す。
   - 文字層が壊れている字(外字の番号など)を含む語、記号だけの語(目次の点線、箇条書きの点)は外す。
+  - 同じ場所に同じくらいの大きさの別の語が重なっているもの(画面に見えていない裏の層の字)は、両方外す。
+  - 縦組みの字は、PyMuPDF の返す位置が 1 字ぶん下にずれるので直す。
   - 語ごとに、字の大きさ(ポイント)、縦書き・回転か、地の色(白 / 色つき・写真 / 暗い地に明るい字)を付ける。
 採点(score):
   - 語ごとに、その位置に重なる OCR の行をつないだ文字列と比べる(wordeval.py と同じ考え方)。
@@ -61,6 +63,7 @@ def page_units(page, gray, z):
                 if s.get("alpha", 255) == 0: drop["透明の字"] += len(s["chars"]); continue
                 for ch in s["chars"]:
                     c = ch["c"]; x0, y0, x1, y1 = ch["bbox"]
+                    if l["wmode"] == 1: y0, y1 = y0 - (y1 - y0), y0   # 縦組みの字は、PyMuPDF の返す箱が 1 字ぶん下にずれている(伊藤忠・味の素の統合報告書で、画像と重ねて確かめた)
                     gap = cur and abs((x0, y0)[ax] - cur[-1][1][ax + 2]) > 0.8 * s["size"]   # 表の列のように大きく離れた字は別の語にする
                     if c.isspace() or gap:
                         if cur: units.append(cur); cur = []
@@ -81,6 +84,11 @@ def page_units(page, gray, z):
                 if key in seen: drop["重ね書き"] += 1; continue   # 影や太字のために同じ字を 2 回置いてある PDF がある
                 seen.add(key); bg = "dark" if md < 128 else ("white" if hi >= 235 else "color")
                 out.append([round(float(x0), 1), round(float(y0), 1), round(float(x1), 1), round(float(y1), 1), t, round(max(sz for _, _, sz in u), 1), vert, bg])
+    if len(out) >= 2:   # 同じ場所に、同じくらいの大きさの別の語が重なっている = どちらかは画面に見えていない(メニューの裏の層など)。どちらが見えているかは分からないので、両方外す
+        B = np.array([u[:4] for u in out], np.float64); S = np.array([u[5] for u in out]); w = B[:, 2] - B[:, 0]; h = B[:, 3] - B[:, 1]
+        iw = np.clip(np.minimum(B[:, None, 2], B[None, :, 2]) - np.maximum(B[:, None, 0], B[None, :, 0]), 0, None); ih = np.clip(np.minimum(B[:, None, 3], B[None, :, 3]) - np.maximum(B[:, None, 1], B[None, :, 1]), 0, None)
+        m = (iw > 0.5 * np.minimum(w[:, None], w[None, :])) & (ih > 0.6 * np.minimum(h[:, None], h[None, :])) & (np.maximum(S[:, None], S[None, :]) < 1.25 * np.minimum(S[:, None], S[None, :])); np.fill_diagonal(m, False); bad = m.any(1)   # 上付きの注の番号などは字の大きさが違うので残る
+        drop["重なった語"] += int(bad.sum()); out = [u for u, b in zip(out, bad) if not b]
     return out, drop
 
 
