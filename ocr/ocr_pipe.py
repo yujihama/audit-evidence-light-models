@@ -10,6 +10,7 @@ def ort_opts(threads):
     """onnxruntime のセッション設定。計算の合間にスレッドが空回りして待つ動き(既定で有効)を止める。止めると CPU の使用量が大きく減る(待ち時間はほぼ変わらない)。ORT_SPIN=1 で今までどおり。"""
     so = ort.SessionOptions(); so.intra_op_num_threads = threads
     if os.environ.get("ORT_SPIN", "0") != "1": so.add_session_config_entry("session.intra_op.allow_spinning", "0"); so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    if os.environ.get("OCR_LOWMEM", "0") == "1": so.enable_cpu_mem_arena = False   # メモリを抑える: 計算に使ったメモリを、次の計算のために取っておかずに毎回返す(全部のモデル)。読みは変わらない。最大メモリがおよそ半分になり、少し遅くなる(管理簿 7-20)
     return so
 
 
