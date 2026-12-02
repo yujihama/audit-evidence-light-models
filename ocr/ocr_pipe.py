@@ -46,11 +46,39 @@ class LineDet:
         so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
-    def __call__(self, g, return_score=False):
+    def __call__(self, g, return_score=False, up=1.0):
+        """up: 探すときの画像を、ふだんの何倍の大きさにするか(2.0 なら、元の画像の 2 倍までは拡大もする。小さい字・縦組みの列を拾い直す 2 回目の検出用)。"""
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
-        h, w = g.shape; r = min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
+        h, w = g.shape; r = up * min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
         o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; Q, sc = boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y); Q = Q * np.array([w / nw, h / nh], np.float32)
         return (Q, sc) if return_score else Q
+
+
+def merge_scales(Q1, Q2):
+    """行の枠を 2 つの大きさで探した結果をまとめる。Q1 = ふだんの大きさ(基本)、Q2 = 2 倍の大きさで探した枠。→ まとめた枠 [N, 4, 2]。
+    ふつうの字は Q1 のまま使い(Q2 の枠に替えると、枠の取り方の違いで読みが変わる)、Q1 が苦手な 3 つの場合だけ Q2 から取る:
+      (1) 行がくっついた枠: Q1 の枠の中に、Q2 の枠が縦に 2 段以上あるとき、Q2 の枠に差し替える(小さい字)
+      (2) 縦組みの列: Q2 が見つけた縦に長い枠は、その中に中心がある Q1 の枠(列の切れ端)と差し替える
+      (3) Q1 に無い枠: どの Q1 の枠とも重ならない Q2 の枠を足す"""
+    if len(Q1) == 0: return Q2
+    if len(Q2) == 0: return Q1
+    bb = lambda Q: np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1); ctr = lambda B: np.stack([(B[:, 0] + B[:, 2]) / 2, (B[:, 1] + B[:, 3]) / 2], 1)
+    B1, B2 = bb(Q1), bb(Q2); c1, c2 = ctr(B1), ctr(B2); h2 = B2[:, 3] - B2[:, 1]; side = lambda Q: (np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1), np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)); (w1, hh1), (w2, hh2) = side(Q1), side(Q2)
+    ins = lambda c, B: (c[None, :, 0] >= B[:, None, 0]) & (c[None, :, 0] <= B[:, None, 2]) & (c[None, :, 1] >= B[:, None, 1]) & (c[None, :, 1] <= B[:, None, 3])   # [枠, 点]
+    in1 = ins(c2, B1); keep1 = np.ones(len(Q1), bool); add = set()
+    for i in range(len(Q1)):   # (1)
+        F = np.where(in1[i])[0]
+        if len(F) < 2: continue
+        hm = float(np.median(h2[F])); rows = 1 + int((np.diff(np.sort(c2[F, 1])) > 0.6 * hm).sum())
+        if rows >= 2 and (B1[i, 3] - B1[i, 1]) >= 1.6 * hm and float((B2[F, 2] - B2[F, 0]).sum()) / max(B1[i, 2] - B1[i, 0], 1.0) / rows >= 0.5: keep1[i] = False; add.update(F.tolist())
+    in2 = ins(c1, B2)
+    for j in np.where((hh2 > 1.6 * w2) & (hh2 > 48))[0]:   # (2)
+        I = np.where(in2[j])[0]
+        if len(I) and (w1[I] > 2.0 * w2[j]).any(): continue   # 横に長い Q1 の枠と重なるときは触らない
+        if len(I) == 1 and hh1[I[0]] >= 0.9 * hh2[j]: continue   # Q1 も同じ列を見つけている
+        if len(I) or not in1[:, j].any(): keep1[I] = False; add.add(int(j))
+    for j in np.where(~in1.any(0) & ~in2.any(1))[0]: add.add(int(j))   # (3)
+    return np.concatenate([Q1[keep1], Q2[sorted(add)]]).astype(np.float32) if add else Q1
 
 
 class PPDet:
