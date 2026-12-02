@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><title>軽量 OCR・押印 お試し</title>
+<html lang="ja"><head><meta charset="utf-8"><title>軽量 OCR・押印・表 お試し</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:"Yu Gothic UI","Meiryo",sans-serif;background:#f4f5f7;color:#1c2330;font-size:14px}
 header{background:#1f2a44;color:#fff;padding:10px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -22,23 +22,28 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 #legend{padding:6px 12px;font-size:12px;color:#5b6680;border-bottom:1px solid #f0f2f6}#legend b{display:inline-block;width:14px;height:10px;border:2px solid;vertical-align:middle;margin:0 4px 0 10px}
 #seals{padding:10px 12px;display:flex;gap:12px;flex-wrap:wrap}.seal{border:1px solid #dfe3ec;border-radius:8px;padding:6px;text-align:center;font-size:12px}
 .seal img{width:96px;height:96px;display:block;border:1px solid #eee}.seal .pair{display:flex;gap:4px}.tag{display:inline-block;border-radius:10px;padding:1px 8px;margin-top:4px}
+#tables{padding:8px 12px;max-height:60vh;overflow:auto}#tables .tb{margin-bottom:14px}#tables .th{display:flex;gap:8px;align-items:center;font-size:12px;color:#5b6680;margin-bottom:4px}
+#tables .tg{border-radius:9px;padding:1px 8px;font-size:11px}#tables .tr{background:#e3f1e6;color:#1f6b33}#tables .tn{background:#fbeed6;color:#8a5200}
+#tables table{border-collapse:collapse;font-size:12px}#tables td{border:1px solid #b9c1d3;padding:2px 6px;height:20px;vertical-align:top;white-space:pre-wrap;min-width:24px}#tables td.mg{background:#f3effc}#tables .tb:hover table{outline:2px solid #c0392b}
 .t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
 </style></head><body>
-<header><h1>軽量 OCR・押印 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><span id="samples"></span>
+<header><h1>軽量 OCR・押印・表 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><span id="samples"></span>
 <a href="/rel" style="color:#ffd76a;font-size:13px">関連判定の画面へ →</a><button id="plus" class="on" title="行の確認・抽出漏れの読み足し・2 人目の読み手・読みにくい行の読み直し・押印の向き直しと真偽">専門の確認役: あり</button>
 <span style="margin-left:auto;font-size:12px;color:#c9d2e8">この PC の CPU だけで処理します。画像は外に送りません</span></header>
 <div id="drop">ここにページ画像(JPG・PNG)をドロップ。またはスクリーンショットをコピーして Ctrl+V</div>
 <div id="msg"></div><div id="bar"></div><div id="note"></div>
-<main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行の枠</button> <button id="ts" class="on">押印の枠</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
+<main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行の枠</button> <button id="ts" class="on">押印の枠</button> <button id="tt" class="on">表の枠</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
 <div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">全文をコピー</button></span></h2>
 <div id="legend">枠の色:<b style="border-color:#2a6ee6"></b>検出した行<b style="border-color:#e08a00"></b>要確認<b style="border-color:#1c9a45"></b>読み足した行<b style="border-color:#999;border-style:dashed"></b>字ではないと判断して落とした枠</div><div id="lines"></div></div>
+<div class="card" style="margin-top:12px"><h2>表 <small id="nt"></small></h2><div id="tables"></div></div>
 <div class="card" style="margin-top:12px"><h2>押印の切り出し <small id="ns"></small></h2><div id="seals"></div></div></div></main>
 <script>
-const $=id=>document.getElementById(id);let R=null,hl=-1,showB=true,showS=true,plus=true,last=null;
+const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,plus=true,last=null;
 const poly=(g,b)=>{g.beginPath();b.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath()};
 function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.width=R.w;c.height=R.h;const g=c.getContext("2d");g.clearRect(0,0,R.w,R.h);const lw=Math.max(1.5,R.w/700);
  if(showB){g.setLineDash([lw*3,lw*3]);R.dropped.forEach(b=>{poly(g,b);g.strokeStyle="rgba(120,120,120,.9)";g.lineWidth=lw;g.stroke()});g.setLineDash([]);
   R.lines.forEach((o,k)=>{poly(g,o.box);if(k===hl){g.fillStyle="rgba(255,205,0,.35)";g.fill();g.strokeStyle="#d98a00";g.lineWidth=lw*2}else{g.strokeStyle=o.src==="rec"?"rgba(28,154,69,.95)":(R.plus?o.check:o.conf<0.6)?"rgba(224,138,0,.95)":"rgba(42,110,230,.75)";g.lineWidth=o.src==="rec"?lw*1.6:lw}g.stroke()})}
+ if(showT)(R.tables||[]).forEach((t,k)=>{g.lineWidth=lw;g.strokeStyle="rgba(142,68,173,.85)";t.cells.forEach(c=>{poly(g,c.poly);g.stroke()});poly(g,t.box);if(k===ht){g.fillStyle="rgba(192,57,43,.12)";g.fill()}g.strokeStyle="#c0392b";g.lineWidth=lw*2.5;g.stroke()});
  if(showS)R.seals.forEach(o=>{g.strokeStyle=sure(o)?"#1c9a45":"#d98a00";g.lineWidth=lw*2.5;g.strokeRect(o.box[0],o.box[1],o.box[2]-o.box[0],o.box[3]-o.box[1])})}
 const sure=o=>R.plus?o.sure:o.level===2;
 function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の確認","抽出漏れの確認","2 人目の読み"]);$("bar").innerHTML=Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
@@ -47,12 +52,17 @@ function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の
  $("size").textContent=`${r.w}×${r.h} 画素`;$("nl").textContent=`${r.lines.length} 行`;$("ns").textContent=`${r.seals.length} 個`;
  $("lines").innerHTML=r.lines.map(o=>`<div><i>${o.conf.toFixed(2)}</i><span></span>${o.src==="rec"?'<em class="e-rec">読み足し</em>':""}${o.reader==="hard"?'<em class="e-rec" style="background:#e6defa;color:#4a2f9e">読み直し</em>':""}${(r.plus?o.check&&o.src!=="rec":o.conf<0.6)?'<em class="e-chk">要確認</em>':""}</div>`).join("");
  [...$("lines").children].forEach((d,k)=>{d.children[1].textContent=r.lines[k].text;d.onmouseenter=()=>{hl=k;draw()};d.onmouseleave=()=>{hl=-1;draw()}});
+ showTables(r);
  $("seals").innerHTML=r.seals.length?r.seals.map(o=>`<div class="seal"><div class="pair"><img src="${o.crop}" title="元の切り抜き"><img src="${o.clean}" title="印影だけ"></div><span class="tag t${sure(o)?2:1}">${sure(o)?"確実":"候補"}${r.plus?" 印影らしさ "+o.p_seal.toFixed(2):" "+o.score.toFixed(2)}</span></div>`).join(""):'<span style="color:#5b6680">見つかりませんでした</span>';draw()}
+const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function tableHtml(t){const rows=[];for(let r=0;r<t.n_rows;r++)rows.push(t.cells.filter(c=>c.r0===r).sort((a,b)=>a.c0-b.c0).map(c=>{const sp=(c.r1-c.r0>1?` rowspan="${c.r1-c.r0}"`:"")+(c.c1-c.c0>1?` colspan="${c.c1-c.c0}"`:"");return `<td${sp}${sp?' class="mg"':""}>${esc(c.text)}</td>`}).join(""));return "<table>"+rows.map(x=>`<tr>${x}</tr>`).join("")+"</table>"}
+function showTables(r){const T=r.tables||[];const ti=r.table_info||{};$("nt").textContent=`${T.length} 個`+(ti.skew?`、傾き ${ti.skew} 度を直して読んだ`:"")+(ti.noisy?"、ごま塩のページとして読んだ":"");$("tables").innerHTML=T.length?T.map((t,k)=>`<div class="tb" data-k="${k}"><div class="th">表 ${k+1}: ${t.n_rows} 行 × ${t.n_cols} 列(セル ${t.cells.length}、うち結合 ${t.cells.filter(c=>c.r1-c.r0>1||c.c1-c.c0>1).length})${t.ruled?'<span class="tg tr">罫線</span>':'<span class="tg tn">線の裏づけなし(参考)</span>'}<button data-csv="${k}">CSV をコピー</button></div>${tableHtml(t)}</div>`).join(""):'<span style="color:#5b6680">見つかりませんでした</span>';
+ [...$("tables").querySelectorAll(".tb")].forEach(d=>{d.onmouseenter=()=>{ht=+d.dataset.k;draw()};d.onmouseleave=()=>{ht=-1;draw()}});[...$("tables").querySelectorAll("button[data-csv]")].forEach(b=>b.onclick=()=>navigator.clipboard.writeText(T[+b.dataset.csv].csv))}
 async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);const t=performance.now();try{const r=await(await fetch("/run?plus="+(plus?1:0),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r,Math.round(performance.now()-t))}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
 $("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
 const d=$("drop");["dragover","dragenter"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.add("over")}));["dragleave","drop"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.remove("over")}));
 addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
-$("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};
+$("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};$("tt").onclick=e=>{showT=!showT;e.target.classList.toggle("on",showT);draw()};
 $("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="専門の確認役: "+(plus?"あり":"なし");last&&go(last)};
 $("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
 fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML=a.map((n,k)=>`<button data-k="${k}">見本 ${k+1}</button>`).join(" ");[...$("samples").children].forEach(b=>b.onclick=async()=>go(await(await fetch("/sample/"+b.dataset.k)).blob()))});
