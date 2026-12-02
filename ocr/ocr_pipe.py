@@ -90,14 +90,69 @@ def tidy(a):
     return out if out.shape[0] >= 6 and out.shape[1] >= 6 else a
 
 
-def crop(g, q):
-    """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。小さすぎる箱は None。白抜き文字(暗い地に明るい字)は白黒を返す。"""
+def _polar(a, pol="median"):
+    """白抜き文字(暗い地に明るい字)なら白黒を返す。pol = "median": 明るさの中央値が 110 未満なら返す(今まで)/ "minority": 2 値に分けて、数の多い方を地とみる(中くらいの濃さの地でも外れない)。"""
+    if pol == "minority": t = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]; return 255 - a if (a <= t).mean() > 0.5 else a
+    return 255 - a if np.median(a) < 110 else a
+
+
+def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+
+
+def _warp(g, q, short_pad):
     q = np.array(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
-    if h < 6 or w < 6: return None
-    pad = 0.08 * h; M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32)); a = cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if h < 6 or w < 6: return None, w, h
+    pad = 0.08 * (min(w, h) if short_pad else h); M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32))
+    return cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), w, h
+
+
+def is_tall(q):
+    """縦に長い枠か(crop が横に倒す枠)。"""
+    q = np.asarray(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1])); return bool(h > 1.6 * w and h > 48)
+
+
+def crop(g, q, pol="median", short_pad=False):
+    """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。小さすぎる箱は None。白抜き文字(暗い地に明るい字)は白黒を返す(決め方は pol)。
+    short_pad: 余白を枠の短い辺から決める(既定は高さから。縦に長い枠では余白が大きくなり、隣の列が入る)。"""
+    a, w, h = _warp(g, q, short_pad)
+    if a is None: return None
     if h > 1.6 * w and h > 48: a = cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE)   # 縦に長い箱は横に倒す
-    if np.median(a) < 110: a = 255 - a
-    a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+    return _finish(_polar(a, pol))
+
+
+def restack(a):
+    """縦組みの列の画像(地が明るい、字が暗い)→ 字ごとに切って横に並べ直した画像。字の大きさ = 列の字の幅とみて、その近くにある「字のすき間」で切る。切れなければ None。"""
+    t = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]; ink = a < t; xs = np.where(ink.any(0))[0]; ys = np.where(ink.any(1))[0]
+    if len(xs) < 3 or len(ys) < 3: return None
+    x0, x1, top, bot = int(xs[0]), int(xs[-1]) + 1, int(ys[0]), int(ys[-1]) + 1; p = x1 - x0; prof = ink[:, x0:x1].sum(1).astype(np.float32); cuts = [top]; y = top
+    if p < 4 or bot - top < 1.6 * p: return None
+    while bot - y > 1.4 * p:
+        cand = np.arange(int(y + 0.65 * p), int(min(bot - 1, y + 1.3 * p)) + 1); y = int(cand[(prof[cand] * 4 + np.abs(cand - (y + p)) / p).argmin()]); cuts.append(y)   # 字の大きさに近く、インクの少ない行で切る
+    cuts.append(bot); bg = int(np.median(a)); cells = []
+    for i in range(len(cuts) - 1):
+        c = a[cuts[i]:cuts[i + 1], x0:x1]
+        if c.shape[0] < 2: continue
+        if c.shape[0] < p: d = p - c.shape[0]; c = cv2.copyMakeBorder(c, d // 2, d - d // 2, 0, 0, cv2.BORDER_CONSTANT, value=bg)   # 句読点などの背の低い字は、上下に余白を足す
+        elif c.shape[0] > p: c = cv2.resize(c, (p, p), interpolation=cv2.INTER_AREA)
+        cells += [c, np.full((p, max(1, p // 12)), bg, np.uint8)]
+    return cv2.copyMakeBorder(np.concatenate(cells, 1), 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=bg) if cells else None
+
+
+def crop_restack(g, q, pol="median"):
+    """縦に長い枠 q を、縦組みの列とみて「字ごとに切って横に並べ直した」行画像(高さ 32)にする。縦に長くない枠、切れない枠は None。"""
+    if not is_tall(q): return None
+    a, w, h = _warp(g, q, True)
+    if a is None: return None
+    st = restack(_polar(a, pol)); return None if st is None else _finish(st)
+
+
+_VF = [(re.compile("(?<=[ァ-ヺ])[Il|](?![A-Za-z0-9])"), "ー"), (re.compile("(?<=[ァ-ヺ])1(?=[ァ-ヺ]|$)"), "ー")]
+
+
+def fix_vertical(s):
+    """縦組みの列を並べ直して読んだ行の直し: 縦組みの長音「ー」は縦の棒なので、カタカナの後ろの I・l・|・1 を「ー」にする。"""
+    for p, r in _VF: s = p.sub(r, s)
+    return s
 
 
 # ---------- 読み取り ----------
@@ -133,16 +188,61 @@ def fix_o0(s):
     return _O4.sub(lambda m: m.group(1) + "0" + m.group(2), _O3.sub(lambda m: m.group(1) + "0" + m.group(2), s))
 
 
-FIXES = {"kana": fix_kana, "o0": fix_o0}   # 読んだ後の直し(名前 → 関数)。どれを使うかは分野ごとの決めごと(domain.py の read.fixes)で選ぶ
+_K2 = "ァ-ヺー"
+_RULES2 = [(re.compile(p), r) for p, r in [
+    (f"(?<=[{_K2}])夕(?![刊方食日暮焼陽立凪飯映闇涼顔景])", "タ"), (f"(?<![今昨明毎朝])夕(?=[{_K2}])", "タ"),                       # デー夕 → データ、夕イミング → タイミング
+    (f"(?<![{_K2}])ー(?=[一-龥つ])", "一"), ("(?<=[にをがはもでとの、])ー$", "一"),                                                # そのーつ → その一つ、対してー切 → 対して一切、行の終わりの「年にー」
+    (f"ヘ(?![{_K2}])", "へ"),                                                                                                      # ステージヘと → ステージへと(後ろがカタカナでない「ヘ」は助詞)
+    (f"(?<=[ぁ-ん])カ(?![{_K2}月所国年条回])", "力"), ("(?<=ン[グドト])カ(?=[をがはも、。」)の強]|$)", "力"), ("(?<=ション)カ(?=[をがはも、。」)の強]|$)", "力"),   # 個のカ → 個の力、マーケティングカを → …力を
+    ("(?<=[0-9])力(?=[年月所国条])", "カ"),                                                                                        # 10力年 → 10カ年
+    (f"(?<![一-龥])工(?=[{_K2}])", "エ"), ("(?<=ゼ)口", "ロ"), ("(?<=窓)ロ", "口"), ("(?<=切り)ロ", "口"), (f"(?<![{_K2}])ニ(?=[つ人])", "二"),
+    ("(?<![A-Za-z0-9])([A-Z]{2,4})0(?![A-Za-z0-9.,%-])", "\\1O"), ("(?<![A-Za-z0-9])C00(?![A-Za-z0-9.,%-])", "COO"),            # CE0 → CEO、C00 → COO(英大文字 2〜4 字 + 0 で終わる語)
+    ("(?<=[0-9]{2})O(?![a-z])", "0"), ("^O(?=[件円名人社個])", "0"),
+    ("(?<=[A-Z])l(?![a-z])", "I"), ("(?<![A-Za-z])l(?=oT)", "I")]]                                                                # Al → AI、loT → IoT
+
+
+def fix_kana2(s):
+    """fix_kana に足す規則(統合報告書で見つかった、そっくりな字の取り違え。管理簿 7-18)。証跡ページでは確かめていないので、既定(audit)では使わない。"""
+    for p, r in _RULES2: s = p.sub(r, s)
+    return s
+
+
+_SEMI = str.maketrans("パピプペポ", "バビブベボ")   # 濁点と半濁点の区別を無くした形(小さい字では ポ/ボ、プ/ブ、パ/バ を取り違えやすい)
+_plain = lambda t: t.translate(_SEMI)
+_KRUN = re.compile("[ァ-ヺー]{3,}")
+
+
+def word_table(words=None):
+    """分野の語(カタカナ語)の一覧 → 「濁点と半濁点の区別を無くした形」から正しい語を引く表。濁点と半濁点だけが違う読み(コーボレート、メンパー)を、この語に直すのに使う(fix_words)。
+    区別を無くすと同じ形になる語が 2 つあるとき(ベース と ペース)は、どちらも直さない。4 字未満の語は使わない。
+    一覧に入れてよいのは、濁点と半濁点を入れ替えた形が別の語(の一部)にならない語だけ(ベース を入れると スペース が スベース になる)。"""
+    seen = {}
+    for w in words or []: seen.setdefault(_plain(w), set()).add(w)
+    return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1 and len(k) >= 4}
+
+
+def fix_words(s, table=None):
+    """カタカナの並びの中で、分野の語と「濁点か半濁点かだけが違う」部分(ハ行)を、その語に直す(table = word_table の表。空なら何もしない)。"""
+    if not table: return s
+    def one(m):
+        t = m.group(0); k = _plain(t); out = list(t)
+        for kw, w in table.items():
+            i = k.find(kw)
+            while i >= 0: out[i:i + len(w)] = w; i = k.find(kw, i + len(kw))
+        return "".join(out)
+    return _KRUN.sub(one, s)
+
+
+FIXES = {"kana": fix_kana, "o0": fix_o0, "kana2": fix_kana2, "words": fix_words}   # 読んだ後の直し(名前 → 関数)。どれを使うかは分野ごとの決めごと(domain.py の read.fixes)で選ぶ
 
 
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
-    def __init__(self, onnx, threads=4, fix=True, pool=None):
+    def __init__(self, onnx, threads=4, fix=True, pool=None, words=None):
         """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。
         fix: 読んだ後の直し。True = 全部(kana → o0 の順。今までと同じ)、False = なし、名前の一覧(例 ["kana"])= その順にかける。"""
         self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
-        self.fixes = [FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
+        tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]   # words: 分野の語(fix に "words" があるときだけ使う)
         self.head = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
 

@@ -23,6 +23,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 #seals{padding:10px 12px;display:flex;gap:12px;flex-wrap:wrap}.seal{border:1px solid #dfe3ec;border-radius:8px;padding:6px;text-align:center;font-size:12px}
 .seal img{width:96px;height:96px;display:block;border:1px solid #eee}.seal .pair{display:flex;gap:4px}.tag{display:inline-block;border-radius:10px;padding:1px 8px;margin-top:4px}
 .t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
+mark{background:#ffd9a8;color:inherit;border-radius:2px;padding:0 1px}#legend mark{margin-left:10px}
 </style></head><body>
 <header><h1>軽量 OCR・押印 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><span id="samples"></span>
 <a href="/rel" style="color:#ffd76a;font-size:13px">関連判定の画面へ →</a><button id="plus" class="on" title="行の確認・抽出漏れの読み足し・2 人目の読み手・読みにくい行の読み直し・押印の向き直しと真偽">専門の確認役: あり</button>
@@ -31,7 +32,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 <div id="msg"></div><div id="bar"></div><div id="note"></div>
 <main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行の枠</button> <button id="ts" class="on">押印の枠</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
 <div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">全文をコピー</button></span></h2>
-<div id="legend">枠の色:<b style="border-color:#2a6ee6"></b>検出した行<b style="border-color:#e08a00"></b>要確認<b style="border-color:#1c9a45"></b>読み足した行<b style="border-color:#999;border-style:dashed"></b>字ではないと判断して落とした枠</div><div id="lines"></div></div>
+<div id="legend">枠の色:<b style="border-color:#2a6ee6"></b>検出した行<b style="border-color:#e08a00"></b>要確認<b style="border-color:#1c9a45"></b>読み足した行<b style="border-color:#999;border-style:dashed"></b>字ではないと判断して落とした枠 <mark>字</mark> 2 人の読みが食い違った字</div><div id="lines"></div></div>
 <div class="card" style="margin-top:12px"><h2>押印の切り出し <small id="ns"></small></h2><div id="seals"></div></div></div></main>
 <script>
 const $=id=>document.getElementById(id);let R=null,hl=-1,showB=true,showS=true,plus=true,last=null;
@@ -41,12 +42,15 @@ function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.wid
   R.lines.forEach((o,k)=>{poly(g,o.box);if(k===hl){g.fillStyle="rgba(255,205,0,.35)";g.fill();g.strokeStyle="#d98a00";g.lineWidth=lw*2}else{g.strokeStyle=o.src==="rec"?"rgba(28,154,69,.95)":(R.plus?o.check:o.conf<0.6)?"rgba(224,138,0,.95)":"rgba(42,110,230,.75)";g.lineWidth=o.src==="rec"?lw*1.6:lw}g.stroke()})}
  if(showS)R.seals.forEach(o=>{g.strokeStyle=sure(o)?"#1c9a45":"#d98a00";g.lineWidth=lw*2.5;g.strokeRect(o.box[0],o.box[1],o.box[2]-o.box[0],o.box[3]-o.box[1])})}
 const sure=o=>R.plus?o.sure:o.level===2;
+function mark(el,o){const t=[...o.text],df=o.diff||[];let p=0;el.textContent="";   // 2 人目の読み手と食い違った字に色を付ける(o.diff = [[始まり, 終わり), …])
+ const put=(a,b,hit)=>{if(b<=a)return;const x=t.slice(a,b).join("");if(hit){const m=document.createElement("mark");m.textContent=x;m.title="2 人目の読み手と食い違った字";el.appendChild(m)}else el.appendChild(document.createTextNode(x))};
+ df.forEach(([a,b])=>{put(p,a,false);put(a,b,true);p=b});put(p,t.length,false)}
 function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の確認","抽出漏れの確認","2 人目の読み"]);$("bar").innerHTML=Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
  const nr=r.lines.filter(o=>o.src==="rec").length,nh=r.lines.filter(o=>o.reader==="hard").length,nc=r.lines.filter(o=>o.check).length;
  $("note").textContent=r.plus?`専門の確認役あり: 向きの判定 = ${r.side?"横倒し":"正立"}${r.up?"・上下逆":""} / 字ではないとして落とした枠 ${r.dropped.length} / 読み足した行 ${nr} / 読みにくい行の専門の読み手が読み直した行 ${nh} / 要確認の行 ${nc}(2 人目の読み手と食い違う、自信 0.9 未満、手書き・外国語と判定、のどれか)`+(r.quality&&r.quality.est_err!=null?` / このページの苦手の目安: ${r.quality.level}(読み誤りの見積もり 約 ${(r.quality.est_err*100).toFixed(0)}%、2 人の読みが食い違った字 ${r.quality.disagree_chars==null?"-":(r.quality.disagree_chars*100).toFixed(0)+"%"})`:"")+(r.profile?` / 決めごと: ${r.profile}`:""):"専門の確認役なし: 検出と読み取り、押印の切り出しだけの結果です";
  $("size").textContent=`${r.w}×${r.h} 画素`;$("nl").textContent=`${r.lines.length} 行`;$("ns").textContent=`${r.seals.length} 個`;
- $("lines").innerHTML=r.lines.map(o=>`<div><i>${o.conf.toFixed(2)}</i><span></span>${o.src==="rec"?'<em class="e-rec">読み足し</em>':""}${o.reader==="hard"?'<em class="e-rec" style="background:#e6defa;color:#4a2f9e">読み直し</em>':""}${(r.plus?o.check&&o.src!=="rec":o.conf<0.6)?'<em class="e-chk">要確認</em>':""}</div>`).join("");
- [...$("lines").children].forEach((d,k)=>{d.children[1].textContent=r.lines[k].text;d.onmouseenter=()=>{hl=k;draw()};d.onmouseleave=()=>{hl=-1;draw()}});
+ $("lines").innerHTML=r.lines.map(o=>`<div><i>${o.conf.toFixed(2)}</i><span></span>${o.src==="rec"?'<em class="e-rec">読み足し</em>':""}${o.reader==="hard"?'<em class="e-rec" style="background:#e6defa;color:#4a2f9e">読み直し</em>':""}${o.vert?'<em class="e-rec" style="background:#dff1f5;color:#17616f">縦書き</em>':""}${(r.plus?o.check&&o.src!=="rec":o.conf<0.6)?'<em class="e-chk">要確認</em>':""}</div>`).join("");
+ [...$("lines").children].forEach((d,k)=>{mark(d.children[1],r.lines[k]);d.onmouseenter=()=>{hl=k;draw()};d.onmouseleave=()=>{hl=-1;draw()}});
  $("seals").innerHTML=r.seals.length?r.seals.map(o=>`<div class="seal"><div class="pair"><img src="${o.crop}" title="元の切り抜き"><img src="${o.clean}" title="印影だけ"></div><span class="tag t${sure(o)?2:1}">${sure(o)?"確実":"候補"}${r.plus?" 印影らしさ "+o.p_seal.toFixed(2):" "+o.score.toFixed(2)}</span></div>`).join(""):'<span style="color:#5b6680">見つかりませんでした</span>';draw()}
 async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);const t=performance.now();try{const r=await(await fetch("/run?plus="+(plus?1:0),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r,Math.round(performance.now()-t))}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
 $("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
