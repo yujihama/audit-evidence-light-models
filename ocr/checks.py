@@ -142,7 +142,7 @@ def page_quality(lines, th=None):
       reread   : 読みにくい行の専門の読み手が読み直した字の割合
       recovered: 行の検出がもらして、後から読み足した字の割合
     level: "ふつう" / "注意" / "苦手"(th = {"scale", "watch", "hard"}。プロファイルの quality)。
-    見積もりの式と基準は、統合報告書 6 社のページと、それを読みにくく加工した版(計 270 ページ)で、実際の誤りと照らして決めた(管理簿 7-16)。
+    見積もりの式と基準は、統合報告書 6 社のページと、それを読みにくく加工した版(計 270 ページ)で、実際の誤りと照らして決めた(管理簿 7-17)。
     限界: 読めた行の中の誤りを見る目安で、行として見つけられなかった字(縦書き、ごく小さい字)は分からない。手書きや、ほかの種類の文書では確かめていない。"""
     th = {**QTH, **(th or {})}; w = [max(len(o["text"]), 1) for o in lines]; n = sum(w); keys = ("est_err", "disagree_chars", "check", "disagree", "low_conf", "reread", "recovered")
     if not n: return {"lines": 0, "chars": 0, **{k: None for k in keys}, "level": "字なし"}

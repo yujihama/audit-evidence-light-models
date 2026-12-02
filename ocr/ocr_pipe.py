@@ -266,7 +266,7 @@ _RULES2 = [(re.compile(p), r) for p, r in [
 
 
 def fix_kana2(s):
-    """fix_kana に足す規則(統合報告書で見つかった、そっくりな字の取り違え。管理簿 7-18)。証跡ページでは確かめていないので、既定(audit)では使わない。"""
+    """fix_kana に足す規則(統合報告書で見つかった、そっくりな字の取り違え。管理簿 7-19)。証跡ページでは確かめていないので、既定(audit)では使わない。"""
     for p, r in _RULES2: s = p.sub(r, s)
     return s
 
