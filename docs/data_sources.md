@@ -71,6 +71,19 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 
 注(g1): 管理簿の 4-2 節は g1 の学習データを「合成のみ、80,000 ステップ」と書いていて、上の表と食い違います。どちらが正しいかは、残っている記録からは決められませんでした。配布を考えるときは、実ページが入っている前提で扱うのが安全です。
 
+### 軽い読み手(g3f_lite_*、g1_lite_*。2026-12-01 追加)
+
+今の読み手 g3f・g1 の網を間引き、g3f・g1 の出力を手本にして学習し直したものです(管理簿 7-16)。正解の文字列も、PP-OCRv5 の読みも使っていません。行の画像として、次のものを使いました。
+
+| 区分 | 中身 |
+|---|---|
+| 公開の実ページ(画像だけ。行の位置は d4 で検出) | u_cord 600、u_sroie 600、u_tern 489(PDF の先頭 2 ページを画像にしたもの)、u_pol 400、u_invjp 400、u_kat 200、u_dln 1,200 の計 3,889 枚。**注意つきの 3 種類(u_ir、u_rvl、u_jdoc)は使っていません。** u_dln(DocLayNet、CDLA-Permissive-1.0)を読み手の学習に使うのは、今回が初めてです |
+| 自作の合成の行・合成ページ | `ocr/ocrsynth.py`、`ocr/detsynth.py`(2,500 ページ) |
+| 書体 | 自由に使える 35 種(下の 5 章)。Windows の書体は使っていません |
+| 語の頻度表 | wordfreq(日本語 9 万語・英語 2.5 万語。`ocr/mk_wordfreq.py`)。今の読み手の合成データと同じ表です |
+
+ただし、手本にした g3f・g1 は上の表のとおり注意つきの 3 種類を含むデータで学習してあるので、軽い読み手もその影響を受け継いでいます。
+
 ## 4. 外部のモデル
 
 | モデル | 使い方 | 入手先 | 利用条件 |
@@ -96,6 +109,8 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 書体の利用条件は、描いた画像を機械学習に使うことについて明記していないものが多く、ここは確認しきれていません。
 
 作り直すときのために、利用条件のはっきりした書体(SIL Open Font License 1.1 または Apache-2.0。Google Fonts の配布物 38 個)の一覧と、それだけで合成の字を描く切り替えを用意しました(`ocr/free_fonts.py`、環境変数 `FONT_DIR`)。読み手の字種 3,532 字(英数字以外)は、この書体で全部描けることを確かめています。今のモデルは Windows の書体で描いた画像で学習したもののままです。
+
+軽い読み手(g3f_lite_*、g1_lite_*)の学習では、Windows の書体の代わりに、自由に使える書体を使いました(`ocr/distill_setup.sh`): IPA ゴシック・明朝、IPAex ゴシック・明朝、Takao ゴシック・明朝、Noto Sans / Serif CJK、Noto Sans / Serif JP、BIZ UD ゴシック・明朝(Google Fonts 版)、Kosugi、Kosugi Maru、Sawarabi Gothic、M PLUS 1p、M PLUS Rounded 1c、Zen Kaku Gothic New、Zen Old Mincho、Shippori Mincho、Klee One、Yuji Syuku(IPA フォントライセンス、SIL Open Font License、Apache-2.0 のいずれか)。欧文は Liberation、DejaVu、FreeFont。
 
 ## 6. 自作の合成データ
 

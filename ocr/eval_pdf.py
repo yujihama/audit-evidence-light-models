@@ -9,7 +9,7 @@
 usage:
   python eval_pdf.py make  PDF_DIR WORK [--pages 20] [--dpi 150]
   python eval_pdf.py degrade WORK OUT KIND          KIND = lowres 粗い解像度 / blur ぼかし / jpeg 強い圧縮 / fax FAX 風 / copy コピーのくり返し風
-  python eval_pdf.py run   WORK NAME [--engine own|pp] [--profile audit|general] [--det-limit 1280] [--only DOC]
+  python eval_pdf.py run   WORK NAME [--engine own|pp] [--profile audit|general] [--det-limit 1280] [--only DOC] [--lite p60]
   python eval_pdf.py score WORK NAME [NAME ...]
     WORK/pages/<文書>_<ページ>.png、WORK/gt.json、WORK/res_NAME.json、WORK/score_NAME.json ができる。
 
@@ -138,7 +138,7 @@ def degrade(work, out, kind):
 
 
 # ---------- run: ページ画像を読む ----------
-def run(work, name, engine="own", profile=None, det_limit=None, only=None):
+def run(work, name, engine="own", profile=None, det_limit=None, only=None, lite=None):
     sys.path.insert(0, HERE); os.chdir(HERE)
     import pin, cv2
     gt = json.load(open(os.path.join(work, "gt.json"), encoding="utf-8"))["pages"]; res = {}; t_all = 0.0; c_all = 0.0
@@ -147,7 +147,8 @@ def run(work, name, engine="own", profile=None, det_limit=None, only=None):
         kw = {}
         if profile is not None: kw["profile"] = profile
         if det_limit is not None: kw["det_limit"] = det_limit
-        ocr = OcrPlus("models/g3f_sp/line_body.onnx", "models/d4/det.onnx", "models/c2/check.onnx", second="models/g1_sp/line_body.onnx", route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, **kw)
+        L1, L2 = (f"models/g3f_lite_{lite}/line_body.onnx", f"models/g1_lite_{lite}/line_body.onnx") if lite else ("models/g3f_sp/line_body.onnx", "models/g1_sp/line_body.onnx")   # lite: 軽い読み手(管理簿 7-16)。p80・p70・p60・p50
+        ocr = OcrPlus(L1, "models/d4/det.onnx", "models/c2/check.onnx", second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, **kw)
         ocr(np.full((800, 600, 3), 255, np.uint8))
     else:   # 比較用: PP-OCRv5 mobile(RapidOCR。管理簿 4-4 節と同じ相手)
         from rapidocr import RapidOCR
@@ -164,7 +165,7 @@ def run(work, name, engine="own", profile=None, det_limit=None, only=None):
             r = eng(img); res[pid] = {"lines": [] if r.boxes is None else [{"box": [[round(float(a), 1) for a in q] for q in b], "text": t_, "conf": round(float(s), 3)} for b, t_, s in zip(r.boxes, r.txts, r.scores)], "info": {}}
         dt = time.time() - t; t_all += dt; c_all += time.process_time() - c; res[pid]["sec"] = round(dt, 3)
         if k % 10 == 0: print(f"  {pid}: {len(res[pid]['lines'])} 行、{dt:.2f} 秒", flush=True)
-    json.dump({"name": name, "engine": engine, "profile": profile, "det_limit": det_limit, "sec_per_page": round(t_all / max(len(res), 1), 3), "cpu_per_page": round(c_all / max(len(res), 1), 3), "pages": res}, open(os.path.join(work, f"res_{name}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"name": name, "engine": engine, "profile": profile, "det_limit": det_limit, "lite": lite, "sec_per_page": round(t_all / max(len(res), 1), 3), "cpu_per_page": round(c_all / max(len(res), 1), 3), "pages": res}, open(os.path.join(work, f"res_{name}.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(f"{name}: {len(res)} ページ、待ち {t_all / max(len(res), 1):.2f} 秒/ページ、CPU {c_all / max(len(res), 1):.2f} 秒/ページ")
 
 
@@ -244,7 +245,7 @@ if __name__ == "__main__":
     a = sys.argv[1:]; cmd = a.pop(0) if a else ""
     if cmd == "make": n = _opt(a, "--pages", 20, int); dpi = _opt(a, "--dpi", 150, int); make(a[0], a[1], n, dpi)
     elif cmd == "degrade": degrade(a[0], a[1], a[2])
-    elif cmd == "run": eng = _opt(a, "--engine", "own"); prof = _opt(a, "--profile"); lim = _opt(a, "--det-limit", None, int); only = _opt(a, "--only"); run(os.path.abspath(a[0]), a[1], eng, prof, lim, only)
+    elif cmd == "run": eng = _opt(a, "--engine", "own"); prof = _opt(a, "--profile"); lim = _opt(a, "--det-limit", None, int); only = _opt(a, "--only"); lite = _opt(a, "--lite"); run(os.path.abspath(a[0]), a[1], eng, prof, lim, only, lite)
     elif cmd == "score":
         for nm in a[1:]: score(a[0], nm)
     else: print(__doc__)
