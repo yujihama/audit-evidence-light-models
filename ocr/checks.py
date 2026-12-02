@@ -72,13 +72,19 @@ def _ratio(a, b):
     return 2.0 * prev[-1] / (len(a) + len(b))
 
 
+try:   # 2 つの読みの似ている度合い。rapidfuzz があれば速い方を使う(値は _ratio と同じ)
+    from rapidfuzz.distance import Indel as _Indel
+    _sim = lambda a, b: 1.0 if a == b else float(_Indel.normalized_similarity(a, b))
+except Exception: _sim = _ratio
+
+
 class Router:
     """専門モデルへの振り分け。v3(読めたかを当てる)が行ごとに「主の読み手が正しく読めた確率」を出し、これが tau 未満の行を h1(読みにくいページ専門の読み手)で読み直す。
     v3 は 行の切り抜き + 主の読み手と 2 人目の読み手のコマごとの読みと自信 を見る(train_ver3.py で学習、export_ver.py で書き出し)。"""
     MAXW = 640   # v3 は行の先頭 640 画素までを見る(学習のときと同じ)
 
-    def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None):
-        so = ort_opts(threads); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, pool=pool); self.tau = tau
+    def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None, fix=True):
+        so = ort_opts(threads); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, fix=fix, pool=pool); self.tau = tau
         pos = {c: i + 1 for i, c in enumerate(chars)}; self.map = np.array([0] + [pos.get(c, len(chars) + 1) for c in chars2], np.int64)   # 2 人目の字種の番号を、主の読み手の番号に直す
 
     def score(self, cs, raw, raw2, t1, t2):
@@ -93,10 +99,56 @@ class Router:
         return p
 
 
+QTH = {"scale": 1.2, "watch": 0.05, "hard": 0.12}   # 目安の基準の既定(プロファイルの quality)
+
+
+def page_quality(lines, th=None):
+    """読み取り結果(OcrPlus の行の一覧)から、そのページがどれだけ苦手そうかの目安を出す。正解は要らない。
+    どれも「行の字数で重みづけした」値。
+      est_err  : 読み誤った字の割合の見積もり = scale ×(1 − 読み取りの自信の平均)。level はこれで決める
+      disagree_chars: 2 人の読み手の読みが、字の単位で食い違った割合(2 人目が読んだ行の中で)
+      check    : 要確認の印が付いた字の割合(食い違い・自信の低さ・手書き・外国語のどれか)
+      disagree : 2 人の読みが 1 字でも食い違った行の、字の割合(行が長い文書では高く出るので、文書どうしを比べるのには向かない)
+      low_conf : 自信が 0.9 未満の行の字の割合
+      reread   : 読みにくい行の専門の読み手が読み直した字の割合
+      recovered: 行の検出がもらして、後から読み足した字の割合
+    level: "ふつう" / "注意" / "苦手"(th = {"scale", "watch", "hard"}。プロファイルの quality)。
+    見積もりの式と基準は、統合報告書 6 社のページと、それを読みにくく加工した版(計 270 ページ)で、実際の誤りと照らして決めた(管理簿 7-16)。
+    限界: 読めた行の中の誤りを見る目安で、行として見つけられなかった字(縦書き、ごく小さい字)は分からない。手書きや、ほかの種類の文書では確かめていない。"""
+    th = {**QTH, **(th or {})}; w = [max(len(o["text"]), 1) for o in lines]; n = sum(w); keys = ("est_err", "disagree_chars", "check", "disagree", "low_conf", "reread", "recovered")
+    if not n: return {"lines": 0, "chars": 0, **{k: None for k in keys}, "level": "字なし"}
+    f = lambda sel, ws=None: round(sum(a for a, o in zip(w, lines) if sel(o)) / max(n if ws is None else ws, 1), 4)
+    n2 = sum(a for a, o in zip(w, lines) if o.get("agree") is not None); n3 = sum(a for a, o in zip(w, lines) if o.get("sim") is not None)
+    q = {"lines": len(lines), "chars": n, "est_err": round(min(1.0, th["scale"] * sum(a * (1 - o["conf"]) for a, o in zip(w, lines)) / n), 4),
+         "disagree_chars": round(sum(a * (1 - o["sim"]) for a, o in zip(w, lines) if o.get("sim") is not None) / n3, 4) if n3 else None,
+         "check": f(lambda o: o["check"]), "disagree": f(lambda o: o.get("agree") is False, n2) if n2 else None,
+         "low_conf": f(lambda o: o["conf"] < 0.9), "reread": f(lambda o: o.get("reader") == "hard"), "recovered": f(lambda o: o.get("src") == "rec")}
+    q["level"] = "苦手" if q["est_err"] >= th["hard"] else "注意" if q["est_err"] >= th["watch"] else "ふつう"; return q
+
+
+def doc_quality(pages, th=None):
+    """ページごとの目安(page_quality の結果の一覧)→ 文書全体の目安(字数で重みづけ)と、苦手・注意のページの数。"""
+    th = {**QTH, **(th or {})}; P = [p for p in pages if p and p.get("chars")]; n = sum(p["chars"] for p in P)
+    if not n: return {"pages": len(pages), "chars": 0, "level": "字なし"}
+    q = {"pages": len(pages), "chars": n}
+    for k in ("est_err", "disagree_chars", "check", "disagree", "low_conf", "reread", "recovered"): v = [(p[k], p["chars"]) for p in P if p.get(k) is not None]; q[k] = round(sum(a * b for a, b in v) / max(sum(b for _, b in v), 1), 4) if v else None
+    q["n_hard"] = sum(p["level"] == "苦手" for p in P); q["n_watch"] = sum(p["level"] == "注意" for p in P); q["level"] = "苦手" if q["est_err"] >= th["hard"] else "注意" if q["est_err"] >= th["watch"] else "ふつう"; return q
+
+
 class OcrPlus:
-    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=0.9, accept=0.6, recover=True, drop_conf=0.7, second=None, flag_conf=0.9, flip=0.9, p_hand=0.5, loose=False, route=None, tau=0.5, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None):
-        """drop: 「字ではない」確率がこれ以上の行を落とす。accept: 抽出漏れの候補は「字(正しい向き)」の確率がこれ以上なら読み足す。"""
-        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.det = LineDet(det_onnx, threads); self.read = LineReader(line_onnx, rt, pool=bp); self.chk = LineChecker(check_onnx, threads); self.drop, self.accept, self.recover, self.drop_conf = drop, accept, recover, drop_conf; self.t = [0.0] * 6; self.second = LineReader(second, rt, pool=bp) if second else None; self.flag_conf = flag_conf; self.flip, self.p_hand = flip, p_hand; self.loose = loose; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par; self.t.append(0.0); self.nroute = [0, 0]; self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, tau, pool=bp) if route and self.second else None   # route = (v3 の ver.onnx, h1 の line_fast.onnx): v3 の点数が tau 未満の行を h1 で読み直す(2 人目の読み手が要る)。second: 2 人目の読み手(別の作りの読み取りモデル)。主の読みと食い違う行・自信が flag_conf 未満の行を「要確認」にする
+    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None):
+        """profile: 分野ごとの決めごと(domain.py。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
+        drop・accept・drop_conf・flag_conf・flip・p_hand・loose・tau・det_limit は、指定しなければプロファイルの値を使う。
+          drop: 「字ではない」確率がこれ以上の行を落とす。accept: 抽出漏れの候補は「字(正しい向き)」の確率がこれ以上なら読み足す。
+        second: 2 人目の読み手(別の作りの読み取りモデル)。主の読みと食い違う行・自信が flag_conf 未満の行を「要確認」にする。
+        route = (v3 の ver.onnx, h1 の line_fast.onnx): v3 の点数が tau 未満の行を h1 で読み直す(2 人目の読み手が要る)。"""
+        import domain as _prof
+        self.profile = P = _prof.load(profile); C = P["check"]; pick = lambda v, k: C[k] if v is None else v; fix = P["read"]["fixes"]
+        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]
+        self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp); self.chk = LineChecker(check_onnx, threads)
+        self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
+        self.second = LineReader(second, rt, fix=fix, pool=bp) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
+        self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, pick(tau, "tau"), pool=bp, fix=fix) if route and self.second else None
 
     def __call__(self, bgr, info=None, seal=None):
         """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。"""
@@ -137,7 +189,7 @@ class OcrPlus:
                 if cc:
                     P2 = self.chk(cc); E2 = self.chk.last; sel = [k for k in range(len(cc)) if P2[k, 0] >= self.accept]
                     if sel:
-                        r3, c3, _ = self.read.run([cc[k] for k in sel]); res = [{"box": [[round(float(v), 1) for v in p] for p in back(C[ok[k]])], "text": r, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "p_ok": None, "reader": "main"} for k, r, c in zip(sel, r3, c3) if r and c >= 0.5]
+                        r3, c3, _ = self.read.run([cc[k] for k in sel]); res = [{"box": [[round(float(v), 1) for v in p] for p in back(C[ok[k]])], "text": r, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None} for k, r, c in zip(sel, r3, c3) if r and c >= 0.5]
             self.t[4] += time.time() - t; return res
 
         if self.second_skip is not None and self.second:   # 2 人目の読み手は、主の読み手の自信が低い行だけに使う(主の読みを待ってから)
@@ -151,6 +203,9 @@ class OcrPlus:
         bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf); good = [k for k in range(len(cs)) if not bad[k]]; rd = [rd0[k] for k in good]; cf = [cf0[k] for k in good]   # 「字ではない」かつ読み取りの自信も低い行だけ落とす
         r2 = [sec[0][k] for k in good] if sec else [None] * len(good); tr = str.maketrans('O○×~□▲【】', '00X-口A[]') if self.loose else {}; same = lambda a, b: b is None or _nz(a).translate(tr) == _nz(b).translate(tr)
         pok = [None] * len(good); who = ["main"] * len(good)
+        mc = [(lambda r: round(float(r[1][r[0] > 0].min()), 3) if (r[0] > 0).any() else 0.0)(raw1[k]) for k in good]   # 主の読み手の、いちばん自信の低い字
+        sm = [None if b is None else round(_sim(_wn(r), _wn(b)), 3) for r, b in zip(rd, r2)]   # 2 人の読みが、字の単位でどれだけ同じか(1 = 全部同じ)
+        differ = (lambda r, b, s_: not same(r, b)) if self.flag_sim is None else (lambda r, b, s_: s_ is not None and s_ < self.flag_sim)   # 食い違いで要確認にする条件: 1 字でも違えば(今まで)/ 似ている度合いが flag_sim 未満なら
         if self.route and good:   # 専門モデルへの振り分け: 読めていなさそうな行だけ、読みにくいページ専門の読み手で読み直す(主と 2 人目の読みが要るので、ここは後)
             t = time.time(); todo = [j for j in range(len(good)) if sec[2][good[j]] is not None]   # 2 人目が読まなかった行(自信が高い行)は振り分けない
             if self.route_skip is not None: todo = [j for j in todo if not (_wn(rd[j]) == _wn(r2[j]) and (lambda r: bool((r[0] > 0).any()) and float(r[1][r[0] > 0].min()) >= self.route_skip)(raw1[good[j]]))]   # 2 人の読みが一致して自信も高い行は、採点を省く
@@ -162,9 +217,10 @@ class OcrPlus:
                 for j, a, b in zip(use, rh, ch):
                     if a: rd[j] = a; cf[j] = b; who[j] = "hard"
             self.t[6] += time.time() - t
-        out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or not same(r, b) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh} for k, r, c, b, po, wh in zip(good, rd, cf, r2, pok, who) if r]
+        out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]   # agree: 2 人目の読みと合ったか(2 人目が読んでいなければ None)。sim: 字の単位で同じ割合
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
         if fseal is not None: info["seals"], info["t_seal"] = fseal.result()
+        info["quality"] = page_quality(out + rec, self.profile["quality"])   # このページがどれだけ苦手そうか(正解なしで分かる目安)
         return out + rec
 
 
@@ -190,14 +246,17 @@ class SealPlus:
     """ページ画像 → 押印の候補(確率 0.2 以上)。sure = True は、確かめるモデルの確率が P_SURE 以上(確実)。False は候補どまり(後ろの段や人が見極める)。
     いまの構成(管理簿 7-9〜7-11 節): 探すモデル s1v4 に長辺 LONG = 1320 で渡し、確かめるモデルは s3d と s3f の平均。oriented() は、ページを正しい向きに回してから探す。
     検証データ C の全 425 ページ(押印 357 個): 確実 95.2%、候補以上 98.3%。余分な候補は 確実 0.04 個/ページ、候補以上 0.25 個/ページ。"""
-    P_SURE = 0.5; LONG = 1320; STRONG = 0.0   # STRONG(印影だけにした結果の濃さの下限)は使っていない。以前は 長辺 880 → 1100、STRONG 0.01 → 0.004、P_SURE 0.3 → 0.5 と変えてきた
+    P_SURE = 0.5; P_CAND = 0.2; LONG = 1320; STRONG = 0.0   # 既定の値(プロファイル audit と同じ)。STRONG(印影だけにした結果の濃さの下限)は使っていない。以前は 長辺 880 → 1100、STRONG 0.01 → 0.004、P_SURE 0.3 → 0.5 と変えてきた
 
-    def __init__(self, s1, s2, s3, threads=4):
+    def __init__(self, s1, s2, s3, threads=4, profile=None):
+        """profile: 分野ごとの決めごと(domain.py)。押印の基準(長辺、確実・候補の確率)をここから取る。"""
         from seal_pipe import SealPipe
+        import domain as _prof
+        S = _prof.load(profile)["seal"]; self.P_SURE, self.P_CAND, self.LONG = S["p_sure"], S["p_cand"], S["long_side"]
         self.pipe = SealPipe(s1, s2, threads, keep=0, long_side=self.LONG, clean=False); self.chk = SealChecker(s3, threads)
 
     def __call__(self, bgr):
-        out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= 0.2]; self.pipe.clean_items(out)   # 0.2〜0.5 は「候補」、0.5 以上は「確実」。印影だけにする s2 は、残った候補だけにかける
+        out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= self.P_CAND]; self.pipe.clean_items(out)   # 0.2〜0.5 は「候補」、0.5 以上は「確実」。印影だけにする s2 は、残った候補だけにかける
         out = [o for o in out if o["strong"] >= self.STRONG]
         for o in out: o["sure"] = bool(o["p_seal"] >= self.P_SURE)
         return out

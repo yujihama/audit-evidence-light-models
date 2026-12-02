@@ -133,16 +133,25 @@ def fix_o0(s):
     return _O4.sub(lambda m: m.group(1) + "0" + m.group(2), _O3.sub(lambda m: m.group(1) + "0" + m.group(2), s))
 
 
+FIXES = {"kana": fix_kana, "o0": fix_o0}   # 読んだ後の直し(名前 → 関数)。どれを使うかは分野ごとの決めごと(domain.py の read.fixes)で選ぶ
+
+
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
     def __init__(self, onnx, threads=4, fix=True, pool=None):
-        """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。"""
+        """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。
+        fix: 読んだ後の直し。True = 全部(kana → o0 の順。今までと同じ)、False = なし、名前の一覧(例 ["kana"])= その順にかける。"""
         self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        self.fixes = [FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
         self.head = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
 
     @property
     def frac(self): return self.nc[0] / max(self.nc[1], 1)   # 字種の判定を計算したコマの割合
+
+    def _fix(self, s):
+        for f in self.fixes: s = f(s)
+        return s
 
     def __call__(self, crops): out, conf, self.raw = self.run(crops); return out, conf
 
@@ -164,7 +173,7 @@ class LineReader:
             T = lg.shape[1]
             for k, i in enumerate(ids):
                 n = min(T, (crops[i].shape[1] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
-                raw_[i] = (row, pm[k][:n]); out[i] = fix_o0(fix_kana("".join(t))) if self.fix else "".join(t); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
+                raw_[i] = (row, pm[k][:n]); out[i] = self._fix("".join(t)); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
         starts = range(0, len(order_), 32)
         if self.pool is not None and len(starts) > 1: list(self.pool.map(one, starts))   # まとまりごとに同時に読む
         else: [one(s) for s in starts]
