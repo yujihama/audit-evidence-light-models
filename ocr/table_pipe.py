@@ -17,7 +17,8 @@ def _peaks(v, th, gap):
 
 
 class TableFinder:
-    def __init__(self, onnx, threads=2, long_side=1024, th_reg=0.5, th_sep=0.3, th_merge=0.25, min_area=400, min_mean=0.0, q=None, mix=None, lines=False, line_len=25, line_cov=0.6, min_lines=2, add_lines=True, grow=True, agree=0.6, grow_r=0.7, keep_cov=0.2, split=True, split_cov=0.25, deskew=True, max_skew=4.0, photo_dark=40, soft=True, noise_th=0.03, partial="c", part_tol=6, th_merge_ruled=None, speck=3, comp=True, comp_span=0.5, comp_sup=0.0, comp_cov=0.2, comp_force=True, th_merge_comp=None, comp_prow=False, model_reg=0.82, model_cols=2, comp_edge=10, part_noisy=0.7, side=0.35, soft_all=False, soft_frac=0.7, join_gap=45, join_al=8, join_reg=0.6, keep_sc=0.8, join_closed=True, photo_ring=True, norm=True, bin_c=12, flat=True, dark_abs=90, norm_model=False, norm_skew=True):
+    def __init__(self, onnx, threads=2, long_side=1024, th_reg=0.5, th_sep=0.3, th_merge=0.25, min_area=400, min_mean=0.0, q=None, mix=None, lines=False, line_len=25, line_cov=0.6, min_lines=2, add_lines=True, grow=True, agree=0.6, grow_r=0.7, keep_cov=0.2, split=True, split_cov=0.25, deskew=True, max_skew=4.0, photo_dark=40, soft=True, noise_th=0.03, partial="c", part_tol=6, th_merge_ruled=None, speck=3, comp=True, comp_span=0.5, comp_sup=0.0, comp_cov=0.2, comp_force=True, th_merge_comp=None, comp_prow=False, model_reg=0.82, model_cols=2, comp_edge=10, part_noisy=0.7, side=0.35, soft_all=False, soft_frac=0.7, join_gap=45, join_al=8, join_reg=0.6, keep_sc=0.8, join_closed=True, photo_ring=True, norm=True, bin_c=12, flat=True, dark_abs=90, norm_model=False, norm_skew=True, noisy_edge=8, noisy_tol=2):
+        self.noisy_edge, self.noisy_tol = noisy_edge, noisy_tol
         self.norm_model, self.norm_skew = norm_model, norm_skew
         self.flat, self.dark_abs = flat, dark_abs
         self.photo_ring, self.norm, self.bin_c = photo_ring, norm, bin_c
@@ -65,6 +66,7 @@ class TableFinder:
                 q = back(*t["box"]); t["quad"] = q.tolist(); t["box"] = [float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())]
                 for c in t["cells"]: q = back(*c[4:8]); c[4:8] = [float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())]; c.append(q.tolist())
         for t in out: t["skew"] = a
+        self.info = {"skew": round(float(a), 1) if abs(a) >= 0.15 else 0.0, "noisy": bool(getattr(self, "_noisy", False))}   # このページをどう読んだか(傾きを直した角度、ごま塩のページとして読んだか)
         return out
 
     def _find(self, g):
@@ -103,8 +105,9 @@ class TableFinder:
             self._ruled = {}; self._force = bool(cid) and self.comp_force
             if self.lines: xs = self._by_lines(xs, x0, y0, bw, bh, 1); ys = self._by_lines(ys, x0, y0, bw, bh, 0)
             eg = self.comp_edge if cid else 4
-            if not ys or ys[0] - y0 > 4: ys = [y0] + ys   # 外枠の区切りが見えないときは、領域の端を使う(行は詰まっているので、端の扱いは列だけ変える)
-            if y0 + bh - 1 - ys[-1] > 4: ys = ys + [y0 + bh - 1]
+            er = self.noisy_edge if cid and self._noisy else 4   # ごま塩のページでは、線のかけらでまとまりの端が上下にもはみ出す
+            if not ys or ys[0] - y0 > er: ys = [y0] + ys   # 外枠の区切りが見えないときは、領域の端を使う(行は詰まっているので、端の扱いは列だけ変える)
+            if y0 + bh - 1 - ys[-1] > er: ys = ys + [y0 + bh - 1]
             if not xs or xs[0] - x0 > eg: xs = [x0] + xs
             if x0 + bw - 1 - xs[-1] > eg: xs = xs + [x0 + bw - 1]
             self._P = P
@@ -161,6 +164,7 @@ class TableFinder:
         ps, qs = (list(xs), ys) if axis == 1 else (list(ys), xs); a0, b0 = (x0, y0) if axis == 1 else (y0, x0); n = sub.shape[1]
         if sub.shape[0] < self.line_len or n < 8: return ps
         cnt = sub.sum(0); anc = np.array([2 * (q - b0) for q in qs], np.float32); add = []; i = 0; tol = min(self.part_tol, 0.3 * float(np.diff(np.sort(anc)).min())) if len(anc) > 1 else self.part_tol   # 行が詰まった表では、届いているかの判定を厳しくする
+        if self._noisy: tol = min(tol, self.noisy_tol)   # ごま塩のページでは、字の並びが線に見えることがあるので、さらに厳しく
         while i < n:
             if cnt[i] < self.line_len: i += 1; continue
             j = i

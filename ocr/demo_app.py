@@ -47,10 +47,10 @@ def run(data, plus):
         OCR.t = [0.0, 0.0, 0.0]; t = time.time(); lines = OCR(img); t_ocr = time.time() - t; SEAL.t = [0.0, 0.0]; t = time.time(); seals = SEAL(img); t_seal = time.time() - t; ms = {"行の検出": OCR.t[0], "切り抜き": OCR.t[1], "読み取り": OCR.t[2]}
     lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
     t = time.time()
-    with TF_LOCK: tables = TP.extract(TF, img, lines, info.get("side", False), info.get("up", False))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
+    with TF_LOCK: tables = TP.extract(TF, img, lines, info.get("side", False), info.get("up", False)); tinfo = dict(getattr(TF, "info", {}))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
     t_tab = time.time() - t
     for tb in tables: tb["csv"] = TP.to_csv(tb)
-    return {"tables": tables, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False),
+    return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False),
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
             "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000), "表の構造": round(t_tab * 1000)}}
 
