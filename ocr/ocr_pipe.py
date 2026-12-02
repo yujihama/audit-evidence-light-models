@@ -50,8 +50,44 @@ class LineDet:
         """up: 探すときの画像を、ふだんの何倍の大きさにするか(2.0 なら、元の画像の 2 倍までは拡大もする。小さい字・縦組みの列を拾い直す 2 回目の検出用)。"""
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
         h, w = g.shape; r = up * min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
-        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; Q, sc = boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y); Q = Q * np.array([w / nw, h / nh], np.float32)
-        return (Q, sc) if return_score else Q
+        if up > 1.0 and nw * nh > 1.15 * self.limit ** 2: Q, sc = self._bands(a)   # 拡大して探すときは、メモリを抑えるために横長の帯に分ける
+        else: Q, sc = self._one(a)
+        Q = Q * np.array([w / nw, h / nh], np.float32); return (Q, sc) if return_score else Q
+
+    def _one(self, a):
+        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
+
+    def _bands(self, a, ov=256):
+        """大きい画像を、上下に重なり(ov 画素)のある横長の帯に分けて探す(1 回に使うメモリを、ふだんの検出と同じくらいに抑える)。
+        横書きの行は帯の境目で切れない(重なりの中で、どちらかの帯に丸ごと入る)。境目で切れた枠(縦に長い列)は、上下の切れ端をつなぐ。"""
+        nh, nw = a.shape; n = 2
+        while True:
+            bh = int(np.ceil((nh + (n - 1) * ov) / n / 32)) * 32
+            if bh * nw <= 1.15 * self.limit ** 2 or bh <= 2 * ov: break
+            n += 1
+        y0s = [int(round(k * (nh - bh) / (n - 1) / 32)) * 32 for k in range(n)]; whole = []; cut = []; S = []
+        for k, y0 in enumerate(y0s):
+            Q, sc = self._one(a[y0:y0 + bh])
+            for q, c in zip(Q, sc):
+                q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9   # 帯の境目までの距離
+                (cut if min(mt, mb) <= 8 else whole).append((q, float(c), k, mt <= 8, mb <= 8, min(mt, mb)))
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
+        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):   # 重なりの中で両方の帯が見つけた枠は、境目から遠い方(切れている心配が無い方)を残す
+            b = bb(q)
+            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
+            B.append((q, b, k)); out.append(q); S.append(c)
+        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()   # 切れた枠でも、隣の帯に丸ごとの枠があれば要らない
+        for i, (q, c, k, top, bot, _) in enumerate(cut):
+            if i in used: continue
+            b = list(bb(q)); k1 = k
+            for j, (q2, c2, k2, top2, bot2, _) in enumerate(cut):   # 下で切れた枠と、次の帯の上で切れた枠をつなぐ(横の重なりが半分以上)
+                if j in used or j == i or k2 != k1 + 1 or not (bot and top2): continue
+                b2 = bb(q2)
+                if min(b[2], b2[2]) - max(b[0], b2[0]) >= 0.5 * min(b[2] - b[0], b2[2] - b2[0]): b = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]; used.add(j); k1 = k2; bot = bot2
+            used.add(i)
+            if k1 == k and b[3] - b[1] < ov - 16: continue   # つなぐ相手が無い、背の低い切れ端: 本物の行なら隣の帯に丸ごと入っているはずなので、捨てる
+            out.append(np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], np.float32)); S.append(c)
+        return (np.stack(out).astype(np.float32), np.array(S, np.float32)) if out else (np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32))
 
 
 def merge_scales(Q1, Q2):
