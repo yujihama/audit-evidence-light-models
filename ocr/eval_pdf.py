@@ -160,7 +160,7 @@ def run(work, name, engine="own", profile=None, det_limit=None, only=None, lite=
         if only and v["doc"] != only: continue
         img = cv2.imread(os.path.join(work, "pages", pid + ".png")); t = time.time(); c = time.process_time()
         if engine == "own":
-            info = {}; lines = ocr(img, info); res[pid] = {"lines": [{kk: o[kk] for kk in ("box", "text", "conf", "check", "agree", "sim", "min_conf", "diff", "vert", "p_ok", "reader", "src", "kind", "script") if kk in o} for o in lines], "info": {kk: info[kk] for kk in ("side", "up", "quality", "vertical") if kk in info}}
+            info = {}; lines = ocr(img, info); res[pid] = {"lines": [{kk: o[kk] for kk in ("box", "text", "conf", "check", "agree", "sim", "min_conf", "diff", "vert", "p_ok", "reader", "src", "kind", "script") if kk in o} for o in lines], "info": {kk: info[kk] for kk in ("side", "up", "quality", "vertical", "second_det") if kk in info}}
         else:
             r = eng(img); res[pid] = {"lines": [] if r.boxes is None else [{"box": [[round(float(a), 1) for a in q] for q in b], "text": t_, "conf": round(float(s), 3)} for b, t_, s in zip(r.boxes, r.txts, r.scores)], "info": {}}
         dt = time.time() - t; t_all += dt; c_all += time.process_time() - c; res[pid]["sec"] = round(dt, 3)

@@ -119,6 +119,31 @@ def merge_scales(Q1, Q2):
     return np.concatenate([Q1[keep1], Q2[sorted(add)]]).astype(np.float32) if add else Q1
 
 
+def _two_rows(g, q, lo=0.02, hi=0.08, part=0.14):
+    """枠の中に、字の行が上下に 2 段あるか(行と行の間に、横いっぱいの空きがあるか)。下線や、隣の行の切れ端(背が低い)は数えない。"""
+    x0, y0 = np.floor(q.min(0)).astype(int); x1, y1 = np.ceil(q.max(0)).astype(int); a = g[max(y0, 0):y1, max(x0, 0):x1]
+    if a.shape[0] < 12 or a.shape[1] < 12: return False
+    d = np.abs(a.astype(np.int16) - int(np.median(a))); row = (d > max(25.0, 0.5 * float(np.percentile(d, 98)))).mean(1); H = len(row); emp = row <= lo; y = int(0.2 * H)   # 行ごとの「字の画素の割合」
+    while y < int(0.8 * H):
+        if not emp[y]: y += 1; continue
+        e = y
+        while e < H and emp[e]: e += 1
+        if e < H and e - y >= 2 and row[:y].max(initial=0) >= hi and row[e:].max(initial=0) >= hi and min(int((row[:y] > lo).sum()), int((row[e:] > lo).sum())) >= max(5, part * H): return True
+        y = e
+    return False
+
+
+def need_second(g, Q):
+    """2 回目の検出(2 倍の大きさ)が要りそうなページか。ふだんの大きさで見つけた枠 Q から決める(detect.two_scale = "auto" のとき使う)。→ 理由("vertical" / "stuck")か None
+      vertical: 縦に長い枠がある(縦組みの列。ふだんの大きさでは列が切れ切れになりやすい。2 回目の効果の 9 割がこれ)
+      stuck   : 行が 2 段くっついた枠がある(小さい字の行。枠の中を見て、行と行の間の空きを探す)
+    どちらも無いページは、2 回目で変わる語がほとんど無い(統合報告書 120 ページで、良くなった 503 語のうち 8 語)。決め方と実測は管理簿 7-21 節。"""
+    if len(Q) == 0: return None
+    w = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); h = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
+    if ((h > 1.6 * w) & (h > 48)).any(): return "vertical"   # merge_scales の「縦に長い枠」と同じ決め方
+    return "stuck" if any(_two_rows(g, q) for q in Q[(h >= 24) & (w > 1.5 * h)]) else None
+
+
 class PPDet:
     """比較用: PP-OCRv5 の検出(rapidocr)。"""
     def __init__(self, threads=4, limit=1280):
