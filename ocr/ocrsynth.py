@@ -22,6 +22,9 @@ if os.name != "nt":   # Linux(Colab など): apt で入れた日本語フォン�
     import subprocess
     _fc = lambda lang: sorted({l.strip().rstrip(":") for l in subprocess.run(["fc-list", f":lang={lang}", "file"], capture_output=True, text=True).stdout.splitlines() if l.strip()})
     FD = ""; _jp = _fc("ja"); JP_FONTS = [(f, 0) for f in _jp if not any(k in f for k in ("ume-pgs", "ume-tgs", "Sousyo"))]; LAT_FONTS = [f for f in _fc("en") if f not in _jp and any(k in f for k in ("Liberation", "DejaVu", "Free")) and "Oblique" not in f and "Italic" not in f]
+if os.environ.get("FONT_DIR"):   # 利用条件のはっきりした書体だけで描く(再配布できるモデルを作り直すとき。free_fonts.py get DIR で取りに行く。docs/release_checklist.md)
+    import free_fonts
+    FD = ""; JP_FONTS, LAT_FONTS, _hand = free_fonts.listing(os.environ["FONT_DIR"]); assert JP_FONTS and LAT_FONTS, "FONT_DIR に書体がありません(python free_fonts.py get DIR)"
 KEEP = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-/.,:¥()#_%+*=@&~年月日円"; OTHER = "□"; CHARS = KEEP + OTHER; C2I = {c: i + 1 for i, c in enumerate(CHARS)}   # 0 は CTC の空白 / 背景
 KANA = [chr(c) for c in range(0x3041, 0x3094)] + [chr(c) for c in range(0x30A1, 0x30F7)] + ["ー"]
 KANJI1 = []

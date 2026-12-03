@@ -4,7 +4,8 @@
   なし: 検出 d4 + 読み取り g3f と、押印 s1v4 + s2 だけ(ocr_pipe.OcrPipe / seal_pipe.SealPipe)。
   使っている部品の一覧と成績は model_registry.md(7 章)。
   関連判定の画面(/rel): 自由な文のクエリから、関連する文書とページを推定する(rel_demo.py。クエリを分けるモデル qsplit → 関連判定 r2。対象は検証データ C の 425 ページ)。
-usage: python demo_app.py [PORT=8765]   → ブラウザで http://localhost:8765 を開き、ページ画像(JPG / PNG)を入れる。画像は外部に送らない。"""
+  分野ごとの決めごと(domain.py のプロファイル)は 2 つ目の引数か環境変数 OCR_PROFILE で選ぶ(既定 audit = 証跡向け。general = 証跡以外の業務文書向け)。画面には、ページごとの「苦手の目安」も出す。
+usage: python demo_app.py [PORT=8765] [PROFILE=audit]   → ブラウザで http://localhost:8765 を開き、ページ画像(JPG / PNG)を入れる。画像は外部に送らない。"""
 import base64, glob, json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); os.chdir(HERE); sys.path.insert(0, HERE)
@@ -14,10 +15,14 @@ from ocr_pipe import OcrPipe
 from seal_pipe import SealPipe
 from checks import OcrPlus, SealPlus
 import urllib.parse
+import domain
+PROF = domain.use_match(sys.argv[2] if len(sys.argv) > 2 else None)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
 import rel_demo as RD
-L, D = "models/g3f_sp/line_body.onnx", "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
+LITE = os.environ.get("LITE", "")   # 軽い読み手(生徒)を使うとき: LITE=p70 のように、models/g3f_lite_<名前>・models/g1_lite_<名前> の名前を書く(管理簿 7-16)。空なら今までどおり
+L, D = (f"models/g3f_lite_{LITE}/line_body.onnx" if LITE else "models/g3f_sp/line_body.onnx"), "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
+L2 = f"models/g1_lite_{LITE}/line_body.onnx" if LITE else "models/g1_sp/line_body.onnx"
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
-OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second="models/g1_sp/line_body.onnx", route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
+OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, profile=PROF); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4, profile=PROF)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
 _w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); OCRP(_w); SEALP(_w)   # 初回だけ遅いので先に 1 回動かす
 
@@ -42,7 +47,7 @@ def run(data, plus):
     else:
         OCR.t = [0.0, 0.0, 0.0]; t = time.time(); lines = OCR(img); t_ocr = time.time() - t; SEAL.t = [0.0, 0.0]; t = time.time(); seals = SEAL(img); t_seal = time.time() - t; ms = {"行の検出": OCR.t[0], "切り抜き": OCR.t[1], "読み取り": OCR.t[2]}
     lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
-    return {"w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False),
+    return {"w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": PROF["name"],
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
             "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000)}}
 
