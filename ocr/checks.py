@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)   # 行のまとまりを同時に読むためのスレッド(下の _POOL の中から使うので、別に持つ)
 _POOL = ThreadPoolExecutor(8)   # 並列に動かす段のためのスレッド(onnxruntime は計算中に他のスレッドを止めない)
 import numpy as np, cv2, onnxruntime as ort
-from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, merge_scales, need_second, order, ort_opts
+from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, merge_scales, need_second, order, ort_opts, second_local
 
 
 def _nz(s):
@@ -174,8 +174,8 @@ class OcrPlus:
         import domain as _prof
         self.profile = P = _prof.load(profile); C = P["check"]; pick = lambda v, k: C[k] if v is None else v; fix = P["read"]["fixes"]; kw = P["read"].get("kana_words") or None
         self.pol = P["read"].get("polarity", "median"); self.vertical = P["read"].get("vertical", "rotate"); self.two_scale = P["detect"].get("two_scale", False)   # 白抜きの決め方、縦に長い枠の読み方(ocr_pipe.crop / crop_restack)、行を 2 つの大きさで探すか(ocr_pipe.merge_scales。"auto" なら要りそうなページだけ = ocr_pipe.need_second)
-        if self.two_scale not in (False, True, "auto"): raise ValueError(f'detect.two_scale は false / true / "auto" のどれか: {self.two_scale!r}')
-        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]
+        if self.two_scale not in (False, True, "auto", "local"): raise ValueError(f'detect.two_scale は false / true / "auto" / "local" のどれか: {self.two_scale!r}')
+        rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]; self.t2 = 0.0   # t2: 2 回目の行検出にかかった時間(判定を含む)
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
         self.second = LineReader(second, rt, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
@@ -187,9 +187,16 @@ class OcrPlus:
         if seal is not None and "seals" not in info: t = time.time(); info["seals"] = seal(bgr); info["t_seal"] = time.time() - t   # 行が 1 本も無いページは、向きを変えずに探す
         return out
 
+    def _second(self, g, Q):
+        """2 回目の行検出(2 倍の大きさ)。→ (理由, 枠) か None(しなかった)。two_scale: true いつもページ全体 / "auto" 要りそうなページだけ全体 / "local" 縦に長い枠・くっついた枠のまわりだけ"""
+        t = time.time()
+        if self.two_scale == "local": Q2 = second_local(self.det, g, Q); out = None if Q2 is None else ("always", self.det(g, up=2.0)) if isinstance(Q2, str) else ("local", Q2)
+        else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0)) if why else None
+        self.t2 += time.time() - t; return out
+
     def _run(self, bgr, info, seal=None):
         """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g); why = ("always" if self.two_scale is True else need_second(g, Q)) if self.two_scale else None; Q = merge_scales(Q, self.det(g, up=2.0)) if why else Q; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
+        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
         if len(Q) == 0: return []
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])

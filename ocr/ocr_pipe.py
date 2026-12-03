@@ -56,6 +56,14 @@ class LineDet:
         else: Q, sc = self._one(a)
         Q = Q * np.array([w / nw, h / nh], np.float32); return (Q, sc) if return_score else Q
 
+    def local(self, g, rects, up=2.0):
+        """ページの一部(rects = [(x0, y0, x1, y1)]、元の画像の画素)だけを、up 倍の大きさで探す(detect.two_scale = "local" の 2 回目)。→ 範囲ごとの枠 [[N, 4, 2], …](元の画像の画素)"""
+        H, W = g.shape; r = up * min(1.0, self.limit / max(H, W)); out = []
+        for x0, y0, x1, y1 in rects:
+            c = g[y0:y1, x0:x1]; h, w = c.shape; nw, nh = max(96, int(round(w * r / 32)) * 32), max(96, int(round(h * r / 32)) * 32); a = cv2.resize(c, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
+            Q, _ = self._bands(a) if nw * nh > 1.15 * self.limit ** 2 else self._one(a); out.append(Q * np.array([w / nw, h / nh], np.float32) + np.array([x0, y0], np.float32))
+        return out
+
     def _one(self, a):
         o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
 
@@ -142,6 +150,34 @@ def need_second(g, Q):
     w = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); h = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
     if ((h > 1.6 * w) & (h > 48)).any(): return "vertical"   # merge_scales の「縦に長い枠」と同じ決め方
     return "stuck" if any(_two_rows(g, q) for q in Q[(h >= 24) & (w > 1.5 * h)]) else None
+
+
+def second_local(det, g, Q, mx=64, max_frac=0.5):
+    """2 回目の検出を、ページ全体ではなく、要る場所のまわりだけでやる(detect.two_scale = "local")。ふだんの大きさで見つけた枠 Q から場所を決める。
+    → 2 倍の大きさで見つけた枠 [N, 4, 2](merge_scales の Q2 に渡す)。場所が無ければ None、場所がページの max_frac を超えたら "full"(全体を探す方が速い)
+      縦に長い枠 → その枠の幅(左右に mx 画素の余白)で、ページの上から下までの帯を探す(同じ列の続きや同じ並びの別の列は、ふだんの大きさでは切れ切れになっていることが多い)。
+                   帯からは、元の縦に長い枠と同じ横の位置にある、縦に長い枠だけを使う(帯の端で切れた横書きの行や、縦に並んだ短い語が、1 つの枠に見えることがあるため)
+      行がくっついていそうな枠(中に字の行が 2 段ある枠か、そのページの枠の高さの中央値の 1.5 倍以上・72 画素未満の横長の枠。それより大きい字は、2 倍にすると検出が崩れるので探し直さない)→ その枠と、まわりに高さの半分の余白を探す。
+                   元の枠の中に中心がある枠だけを使う(まわりの行は、端で切れているので使わない)。大きい字の見出しも入るが、中が 1 段なら merge_scales が差し替えない"""
+    if len(Q) == 0: return None
+    H, W = g.shape; w = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); h = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); V = []; S = []
+    for q in Q[(h > 1.6 * w) & (h > 48)]:
+        r = [max(0, int(q[:, 0].min() - mx)), 0, min(W, int(np.ceil(q[:, 0].max() + mx))), H, [(q[:, 0].min(), q[:, 0].max())]]
+        for o in V:   # 横の位置が重なる帯は、1 本にまとめる
+            if min(r[2], o[2]) - max(r[0], o[0]) > 0: o[0], o[2] = min(r[0], o[0]), max(r[2], o[2]); o[4] += r[4]; break
+        else: V.append(r)
+    c = (h >= 24) & (w > 1.5 * h); big = 1.5 * float(np.median(h))
+    for q, hh in zip(Q[c], h[c]):
+        if big <= hh < 72 or _two_rows(g, q): m = max(16.0, 0.5 * hh); b = (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); S.append(([max(0, int(b[0] - m)), max(0, int(b[1] - m)), min(W, int(np.ceil(b[2] + m))), min(H, int(np.ceil(b[3] + m)))], b))
+    if not V and not S: return None
+    R = [r[:4] for r in V] + [r for r, _ in S]
+    if sum((r[2] - r[0]) * (r[3] - r[1]) for r in R) > max_frac * g.size: return "full"
+    L = det.local(g, R); out = []
+    for (_, _, _, _, X), Q2 in zip(V, L[:len(V)]):
+        w2 = np.linalg.norm(Q2[:, 1] - Q2[:, 0], axis=1); h2 = np.linalg.norm(Q2[:, 3] - Q2[:, 0], axis=1); cx = Q2[:, :, 0].mean(1); ok = (h2 > 1.6 * w2) & (h2 > 48) & np.any([(cx >= a) & (cx <= b) for a, b in X], 0); out.append(Q2[ok])
+    for (_, b), Q2 in zip(S, L[len(V):]):
+        cx, cy = Q2[:, :, 0].mean(1), Q2[:, :, 1].mean(1); out.append(Q2[(cx >= b[0]) & (cx <= b[2]) & (cy >= b[1]) & (cy <= b[3])])
+    return np.concatenate(out).astype(np.float32)
 
 
 class PPDet:

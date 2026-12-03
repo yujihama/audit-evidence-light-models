@@ -165,8 +165,9 @@ def run(work, name, engine="own", profile=None, det_limit=None, only=None, lite=
             r = eng(img); res[pid] = {"lines": [] if r.boxes is None else [{"box": [[round(float(a), 1) for a in q] for q in b], "text": t_, "conf": round(float(s), 3)} for b, t_, s in zip(r.boxes, r.txts, r.scores)], "info": {}}
         dt = time.time() - t; t_all += dt; c_all += time.process_time() - c; res[pid]["sec"] = round(dt, 3)
         if k % 10 == 0: print(f"  {pid}: {len(res[pid]['lines'])} 行、{dt:.2f} 秒", flush=True)
-    json.dump({"name": name, "engine": engine, "profile": profile, "det_limit": det_limit, "lite": lite, "sec_per_page": round(t_all / max(len(res), 1), 3), "cpu_per_page": round(c_all / max(len(res), 1), 3), "pages": res}, open(os.path.join(work, f"res_{name}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"name": name, "engine": engine, "profile": profile, "det_limit": det_limit, "lite": lite, "sec_per_page": round(t_all / max(len(res), 1), 3), "sec_second_det": round(ocr.t2 / max(len(res), 1), 3) if engine == "own" else None, "cpu_per_page": round(c_all / max(len(res), 1), 3), "pages": res}, open(os.path.join(work, f"res_{name}.json"), "w", encoding="utf-8"), ensure_ascii=False)
     print(f"{name}: {len(res)} ページ、待ち {t_all / max(len(res), 1):.2f} 秒/ページ、CPU {c_all / max(len(res), 1):.2f} 秒/ページ")
+    if engine == "own" and ocr.two_scale: print(f"  うち 2 回目の行検出 {ocr.t2 / max(len(res), 1):.2f} 秒/ページ")
 
 
 # ---------- score: 採点 ----------
