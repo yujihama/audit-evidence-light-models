@@ -8,3 +8,7 @@ rapidfuzz
 # onnx
 # pillow
 # diffusers
+
+# 文字入りの PDF で採点する場合だけ(ocr/eval_pdf.py。rapidocr は PP-OCRv5 mobile と比べるときだけ)
+# pymupdf
+# rapidocr

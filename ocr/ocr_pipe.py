@@ -7,9 +7,11 @@ import numpy as np, cv2, onnxruntime as ort
 
 
 def ort_opts(threads):
-    """onnxruntime のセッション設定。計算の合間にスレッドが空回りして待つ動き(既定で有効)を止める。止めると CPU の使用量が大きく減る(待ち時間はほぼ変わらない)。ORT_SPIN=1 で今までどおり。"""
+    """onnxruntime のセッション設定。計算の合間にスレッドが空回りして待つ動き(既定で有効)を止める。止めると CPU の使用量が大きく減る(待ち時間はほぼ変わらない)。ORT_SPIN=1 で今までどおり。
+    計算に使ったメモリは毎回返す(メモリ 8GB の PC でも動くように。OCR_LOWMEM=0 で、取っておく動きに戻る。速いがメモリを 2 倍以上使う)。"""
     so = ort.SessionOptions(); so.intra_op_num_threads = threads
     if os.environ.get("ORT_SPIN", "0") != "1": so.add_session_config_entry("session.intra_op.allow_spinning", "0"); so.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    if os.environ.get("OCR_LOWMEM", "1") != "0": so.enable_cpu_mem_arena = False   # メモリを抑える(標準): 計算に使ったメモリを、次の計算のために取っておかずに毎回返す(全部のモデル)。読みは変わらない。取っておく動き(OCR_LOWMEM=0)に比べて最大メモリが半分以下になり、時間は 1〜3 割増える(管理簿 7-20)
     return so
 
 
@@ -46,11 +48,136 @@ class LineDet:
         so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
-    def __call__(self, g, return_score=False):
+    def __call__(self, g, return_score=False, up=1.0):
+        """up: 探すときの画像を、ふだんの何倍の大きさにするか(2.0 なら、元の画像の 2 倍までは拡大もする。小さい字・縦組みの列を拾い直す 2 回目の検出用)。"""
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
-        h, w = g.shape; r = min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
-        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; Q, sc = boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y); Q = Q * np.array([w / nw, h / nh], np.float32)
-        return (Q, sc) if return_score else Q
+        h, w = g.shape; r = up * min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
+        if up > 1.0 and nw * nh > 1.15 * self.limit ** 2: Q, sc = self._bands(a)   # 拡大して探すときは、メモリを抑えるために横長の帯に分ける
+        else: Q, sc = self._one(a)
+        Q = Q * np.array([w / nw, h / nh], np.float32); return (Q, sc) if return_score else Q
+
+    def local(self, g, rects, up=2.0):
+        """ページの一部(rects = [(x0, y0, x1, y1)]、元の画像の画素)だけを、up 倍の大きさで探す(detect.two_scale = "local" の 2 回目)。→ 範囲ごとの枠 [[N, 4, 2], …](元の画像の画素)"""
+        H, W = g.shape; r = up * min(1.0, self.limit / max(H, W)); out = []
+        for x0, y0, x1, y1 in rects:
+            c = g[y0:y1, x0:x1]; h, w = c.shape; nw, nh = max(96, int(round(w * r / 32)) * 32), max(96, int(round(h * r / 32)) * 32); a = cv2.resize(c, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
+            Q, _ = self._bands(a) if nw * nh > 1.15 * self.limit ** 2 else self._one(a); out.append(Q * np.array([w / nw, h / nh], np.float32) + np.array([x0, y0], np.float32))
+        return out
+
+    def _one(self, a):
+        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
+
+    def _bands(self, a, ov=256):
+        """大きい画像を、上下に重なり(ov 画素)のある横長の帯に分けて探す(1 回に使うメモリを、ふだんの検出と同じくらいに抑える)。
+        横書きの行は帯の境目で切れない(重なりの中で、どちらかの帯に丸ごと入る)。境目で切れた枠(縦に長い列)は、上下の切れ端をつなぐ。"""
+        nh, nw = a.shape; n = 2
+        while True:
+            bh = int(np.ceil((nh + (n - 1) * ov) / n / 32)) * 32
+            if bh * nw <= 1.15 * self.limit ** 2 or bh <= 2 * ov: break
+            n += 1
+        y0s = [int(round(k * (nh - bh) / (n - 1) / 32)) * 32 for k in range(n)]; whole = []; cut = []; S = []
+        for k, y0 in enumerate(y0s):
+            Q, sc = self._one(a[y0:y0 + bh])
+            for q, c in zip(Q, sc):
+                q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9   # 帯の境目までの距離
+                (cut if min(mt, mb) <= 8 else whole).append((q, float(c), k, mt <= 8, mb <= 8, min(mt, mb)))
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
+        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):   # 重なりの中で両方の帯が見つけた枠は、境目から遠い方(切れている心配が無い方)を残す
+            b = bb(q)
+            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
+            B.append((q, b, k)); out.append(q); S.append(c)
+        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()   # 切れた枠でも、隣の帯に丸ごとの枠があれば要らない
+        for i, (q, c, k, top, bot, _) in enumerate(cut):
+            if i in used: continue
+            b = list(bb(q)); k1 = k
+            for j, (q2, c2, k2, top2, bot2, _) in enumerate(cut):   # 下で切れた枠と、次の帯の上で切れた枠をつなぐ(横の重なりが半分以上)
+                if j in used or j == i or k2 != k1 + 1 or not (bot and top2): continue
+                b2 = bb(q2)
+                if min(b[2], b2[2]) - max(b[0], b2[0]) >= 0.5 * min(b[2] - b[0], b2[2] - b2[0]): b = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]; used.add(j); k1 = k2; bot = bot2
+            used.add(i)
+            if k1 == k and b[3] - b[1] < ov - 16: continue   # つなぐ相手が無い、背の低い切れ端: 本物の行なら隣の帯に丸ごと入っているはずなので、捨てる
+            out.append(np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], np.float32)); S.append(c)
+        return (np.stack(out).astype(np.float32), np.array(S, np.float32)) if out else (np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32))
+
+
+def merge_scales(Q1, Q2):
+    """行の枠を 2 つの大きさで探した結果をまとめる。Q1 = ふだんの大きさ(基本)、Q2 = 2 倍の大きさで探した枠。→ まとめた枠 [N, 4, 2]。
+    ふつうの字は Q1 のまま使い(Q2 の枠に替えると、枠の取り方の違いで読みが変わる)、Q1 が苦手な 3 つの場合だけ Q2 から取る:
+      (1) 行がくっついた枠: Q1 の枠の中に、Q2 の枠が縦に 2 段以上あるとき、Q2 の枠に差し替える(小さい字)
+      (2) 縦組みの列: Q2 が見つけた縦に長い枠は、その中に中心がある Q1 の枠(列の切れ端)と差し替える
+      (3) Q1 に無い枠: どの Q1 の枠とも重ならない Q2 の枠を足す"""
+    if len(Q1) == 0: return Q2
+    if len(Q2) == 0: return Q1
+    bb = lambda Q: np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1); ctr = lambda B: np.stack([(B[:, 0] + B[:, 2]) / 2, (B[:, 1] + B[:, 3]) / 2], 1)
+    B1, B2 = bb(Q1), bb(Q2); c1, c2 = ctr(B1), ctr(B2); h2 = B2[:, 3] - B2[:, 1]; side = lambda Q: (np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1), np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)); (w1, hh1), (w2, hh2) = side(Q1), side(Q2)
+    ins = lambda c, B: (c[None, :, 0] >= B[:, None, 0]) & (c[None, :, 0] <= B[:, None, 2]) & (c[None, :, 1] >= B[:, None, 1]) & (c[None, :, 1] <= B[:, None, 3])   # [枠, 点]
+    in1 = ins(c2, B1); keep1 = np.ones(len(Q1), bool); add = set()
+    for i in range(len(Q1)):   # (1)
+        F = np.where(in1[i])[0]
+        if len(F) < 2: continue
+        hm = float(np.median(h2[F])); rows = 1 + int((np.diff(np.sort(c2[F, 1])) > 0.6 * hm).sum())
+        if rows >= 2 and (B1[i, 3] - B1[i, 1]) >= 1.6 * hm and float((B2[F, 2] - B2[F, 0]).sum()) / max(B1[i, 2] - B1[i, 0], 1.0) / rows >= 0.5: keep1[i] = False; add.update(F.tolist())
+    in2 = ins(c1, B2)
+    for j in np.where((hh2 > 1.6 * w2) & (hh2 > 48))[0]:   # (2)
+        I = np.where(in2[j])[0]
+        if len(I) and (w1[I] > 2.0 * w2[j]).any(): continue   # 横に長い Q1 の枠と重なるときは触らない
+        if len(I) == 1 and hh1[I[0]] >= 0.9 * hh2[j]: continue   # Q1 も同じ列を見つけている
+        if len(I) or not in1[:, j].any(): keep1[I] = False; add.add(int(j))
+    for j in np.where(~in1.any(0) & ~in2.any(1))[0]: add.add(int(j))   # (3)
+    return np.concatenate([Q1[keep1], Q2[sorted(add)]]).astype(np.float32) if add else Q1
+
+
+def _two_rows(g, q, lo=0.02, hi=0.08, part=0.14):
+    """枠の中に、字の行が上下に 2 段あるか(行と行の間に、横いっぱいの空きがあるか)。下線や、隣の行の切れ端(背が低い)は数えない。"""
+    x0, y0 = np.floor(q.min(0)).astype(int); x1, y1 = np.ceil(q.max(0)).astype(int); a = g[max(y0, 0):y1, max(x0, 0):x1]
+    if a.shape[0] < 12 or a.shape[1] < 12: return False
+    d = np.abs(a.astype(np.int16) - int(np.median(a))); row = (d > max(25.0, 0.5 * float(np.percentile(d, 98)))).mean(1); H = len(row); emp = row <= lo; y = int(0.2 * H)   # 行ごとの「字の画素の割合」
+    while y < int(0.8 * H):
+        if not emp[y]: y += 1; continue
+        e = y
+        while e < H and emp[e]: e += 1
+        if e < H and e - y >= 2 and row[:y].max(initial=0) >= hi and row[e:].max(initial=0) >= hi and min(int((row[:y] > lo).sum()), int((row[e:] > lo).sum())) >= max(5, part * H): return True
+        y = e
+    return False
+
+
+def need_second(g, Q):
+    """2 回目の検出(2 倍の大きさ)が要りそうなページか。ふだんの大きさで見つけた枠 Q から決める(detect.two_scale = "auto" のとき使う)。→ 理由("vertical" / "stuck")か None
+      vertical: 縦に長い枠がある(縦組みの列。ふだんの大きさでは列が切れ切れになりやすい。2 回目の効果の 9 割がこれ)
+      stuck   : 行が 2 段くっついた枠がある(小さい字の行。枠の中を見て、行と行の間の空きを探す)
+    どちらも無いページは、2 回目で変わる語がほとんど無い(統合報告書 120 ページで、良くなった 503 語のうち 8 語)。決め方と実測は管理簿 7-21 節。"""
+    if len(Q) == 0: return None
+    w = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); h = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
+    if ((h > 1.6 * w) & (h > 48)).any(): return "vertical"   # merge_scales の「縦に長い枠」と同じ決め方
+    return "stuck" if any(_two_rows(g, q) for q in Q[(h >= 24) & (w > 1.5 * h)]) else None
+
+
+def second_local(det, g, Q, mx=64, max_frac=0.5):
+    """2 回目の検出を、ページ全体ではなく、要る場所のまわりだけでやる(detect.two_scale = "local")。ふだんの大きさで見つけた枠 Q から場所を決める。
+    → 2 倍の大きさで見つけた枠 [N, 4, 2](merge_scales の Q2 に渡す)。場所が無ければ None、場所がページの max_frac を超えたら "full"(全体を探す方が速い)
+      縦に長い枠 → その枠の幅(左右に mx 画素の余白)で、ページの上から下までの帯を探す(同じ列の続きや同じ並びの別の列は、ふだんの大きさでは切れ切れになっていることが多い)。
+                   帯からは、元の縦に長い枠と同じ横の位置にある、縦に長い枠だけを使う(帯の端で切れた横書きの行や、縦に並んだ短い語が、1 つの枠に見えることがあるため)
+      行がくっついていそうな枠(中に字の行が 2 段ある枠か、そのページの枠の高さの中央値の 1.5 倍以上・72 画素未満の横長の枠。それより大きい字は、2 倍にすると検出が崩れるので探し直さない)→ その枠と、まわりに高さの半分の余白を探す。
+                   元の枠の中に中心がある枠だけを使う(まわりの行は、端で切れているので使わない)。大きい字の見出しも入るが、中が 1 段なら merge_scales が差し替えない"""
+    if len(Q) == 0: return None
+    H, W = g.shape; w = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); h = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); V = []; S = []
+    for q in Q[(h > 1.6 * w) & (h > 48)]:
+        r = [max(0, int(q[:, 0].min() - mx)), 0, min(W, int(np.ceil(q[:, 0].max() + mx))), H, [(q[:, 0].min(), q[:, 0].max())]]
+        for o in V:   # 横の位置が重なる帯は、1 本にまとめる
+            if min(r[2], o[2]) - max(r[0], o[0]) > 0: o[0], o[2] = min(r[0], o[0]), max(r[2], o[2]); o[4] += r[4]; break
+        else: V.append(r)
+    c = (h >= 24) & (w > 1.5 * h); big = 1.5 * float(np.median(h))
+    for q, hh in zip(Q[c], h[c]):
+        if big <= hh < 72 or _two_rows(g, q): m = max(16.0, 0.5 * hh); b = (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); S.append(([max(0, int(b[0] - m)), max(0, int(b[1] - m)), min(W, int(np.ceil(b[2] + m))), min(H, int(np.ceil(b[3] + m)))], b))
+    if not V and not S: return None
+    R = [r[:4] for r in V] + [r for r, _ in S]
+    if sum((r[2] - r[0]) * (r[3] - r[1]) for r in R) > max_frac * g.size: return "full"
+    L = det.local(g, R); out = []
+    for (_, _, _, _, X), Q2 in zip(V, L[:len(V)]):
+        w2 = np.linalg.norm(Q2[:, 1] - Q2[:, 0], axis=1); h2 = np.linalg.norm(Q2[:, 3] - Q2[:, 0], axis=1); cx = Q2[:, :, 0].mean(1); ok = (h2 > 1.6 * w2) & (h2 > 48) & np.any([(cx >= a) & (cx <= b) for a, b in X], 0); out.append(Q2[ok])
+    for (_, b), Q2 in zip(S, L[len(V):]):
+        cx, cy = Q2[:, :, 0].mean(1), Q2[:, :, 1].mean(1); out.append(Q2[(cx >= b[0]) & (cx <= b[2]) & (cy >= b[1]) & (cy <= b[3])])
+    return np.concatenate(out).astype(np.float32)
 
 
 class PPDet:
@@ -90,14 +217,69 @@ def tidy(a):
     return out if out.shape[0] >= 6 and out.shape[1] >= 6 else a
 
 
-def crop(g, q):
-    """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。小さすぎる箱は None。白抜き文字(暗い地に明るい字)は白黒を返す。"""
+def _polar(a, pol="median"):
+    """白抜き文字(暗い地に明るい字)なら白黒を返す。pol = "median": 明るさの中央値が 110 未満なら返す(今まで)/ "minority": 2 値に分けて、数の多い方を地とみる(中くらいの濃さの地でも外れない)。"""
+    if pol == "minority": t = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]; return 255 - a if (a <= t).mean() > 0.5 else a
+    return 255 - a if np.median(a) < 110 else a
+
+
+def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+
+
+def _warp(g, q, short_pad):
     q = np.array(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
-    if h < 6 or w < 6: return None
-    pad = 0.08 * h; M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32)); a = cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if h < 6 or w < 6: return None, w, h
+    pad = 0.08 * (min(w, h) if short_pad else h); M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32))
+    return cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), w, h
+
+
+def is_tall(q):
+    """縦に長い枠か(crop が横に倒す枠)。"""
+    q = np.asarray(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1])); return bool(h > 1.6 * w and h > 48)
+
+
+def crop(g, q, pol="median", short_pad=False):
+    """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。小さすぎる箱は None。白抜き文字(暗い地に明るい字)は白黒を返す(決め方は pol)。
+    short_pad: 余白を枠の短い辺から決める(既定は高さから。縦に長い枠では余白が大きくなり、隣の列が入る)。"""
+    a, w, h = _warp(g, q, short_pad)
+    if a is None: return None
     if h > 1.6 * w and h > 48: a = cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE)   # 縦に長い箱は横に倒す
-    if np.median(a) < 110: a = 255 - a
-    a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+    return _finish(_polar(a, pol))
+
+
+def restack(a):
+    """縦組みの列の画像(地が明るい、字が暗い)→ 字ごとに切って横に並べ直した画像。字の大きさ = 列の字の幅とみて、その近くにある「字のすき間」で切る。切れなければ None。"""
+    t = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]; ink = a < t; xs = np.where(ink.any(0))[0]; ys = np.where(ink.any(1))[0]
+    if len(xs) < 3 or len(ys) < 3: return None
+    x0, x1, top, bot = int(xs[0]), int(xs[-1]) + 1, int(ys[0]), int(ys[-1]) + 1; p = x1 - x0; prof = ink[:, x0:x1].sum(1).astype(np.float32); cuts = [top]; y = top
+    if p < 4 or bot - top < 1.6 * p: return None
+    while bot - y > 1.4 * p:
+        cand = np.arange(int(y + 0.65 * p), int(min(bot - 1, y + 1.3 * p)) + 1); y = int(cand[(prof[cand] * 4 + np.abs(cand - (y + p)) / p).argmin()]); cuts.append(y)   # 字の大きさに近く、インクの少ない行で切る
+    cuts.append(bot); bg = int(np.median(a)); cells = []
+    for i in range(len(cuts) - 1):
+        c = a[cuts[i]:cuts[i + 1], x0:x1]
+        if c.shape[0] < 2: continue
+        if c.shape[0] < p: d = p - c.shape[0]; c = cv2.copyMakeBorder(c, d // 2, d - d // 2, 0, 0, cv2.BORDER_CONSTANT, value=bg)   # 句読点などの背の低い字は、上下に余白を足す
+        elif c.shape[0] > p: c = cv2.resize(c, (p, p), interpolation=cv2.INTER_AREA)
+        cells += [c, np.full((p, max(1, p // 12)), bg, np.uint8)]
+    return cv2.copyMakeBorder(np.concatenate(cells, 1), 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=bg) if cells else None
+
+
+def crop_restack(g, q, pol="median"):
+    """縦に長い枠 q を、縦組みの列とみて「字ごとに切って横に並べ直した」行画像(高さ 32)にする。縦に長くない枠、切れない枠は None。"""
+    if not is_tall(q): return None
+    a, w, h = _warp(g, q, True)
+    if a is None: return None
+    st = restack(_polar(a, pol)); return None if st is None else _finish(st)
+
+
+_VF = [(re.compile("(?<=[ァ-ヺ])[Il|](?![A-Za-z0-9])"), "ー"), (re.compile("(?<=[ァ-ヺ])1(?=[ァ-ヺ]|$)"), "ー")]
+
+
+def fix_vertical(s):
+    """縦組みの列を並べ直して読んだ行の直し: 縦組みの長音「ー」は縦の棒なので、カタカナの後ろの I・l・|・1 を「ー」にする。"""
+    for p, r in _VF: s = p.sub(r, s)
+    return s
 
 
 # ---------- 読み取り ----------
@@ -133,16 +315,71 @@ def fix_o0(s):
     return _O4.sub(lambda m: m.group(1) + "0" + m.group(2), _O3.sub(lambda m: m.group(1) + "0" + m.group(2), s))
 
 
+_K2 = "ァ-ヺー"
+_RULES2 = [(re.compile(p), r) for p, r in [
+    (f"(?<=[{_K2}])夕(?![刊方食日暮焼陽立凪飯映闇涼顔景])", "タ"), (f"(?<![今昨明毎朝])夕(?=[{_K2}])", "タ"),                       # デー夕 → データ、夕イミング → タイミング
+    (f"(?<![{_K2}])ー(?=[一-龥つ])", "一"), ("(?<=[にをがはもでとの、])ー$", "一"),                                                # そのーつ → その一つ、対してー切 → 対して一切、行の終わりの「年にー」
+    (f"ヘ(?![{_K2}])", "へ"),                                                                                                      # ステージヘと → ステージへと(後ろがカタカナでない「ヘ」は助詞)
+    (f"(?<=[ぁ-ん])カ(?![{_K2}月所国年条回])", "力"), ("(?<=ン[グドト])カ(?=[をがはも、。」)の強]|$)", "力"), ("(?<=ション)カ(?=[をがはも、。」)の強]|$)", "力"),   # 個のカ → 個の力、マーケティングカを → …力を
+    ("(?<=[0-9])力(?=[年月所国条])", "カ"),                                                                                        # 10力年 → 10カ年
+    (f"(?<![一-龥])工(?=[{_K2}])", "エ"), ("(?<=ゼ)口", "ロ"), ("(?<=窓)ロ", "口"), ("(?<=切り)ロ", "口"), (f"(?<![{_K2}])ニ(?=[つ人])", "二"),
+    ("(?<![A-Za-z0-9])([A-Z]{2,4})0(?![A-Za-z0-9.,%-])", "\\1O"), ("(?<![A-Za-z0-9])C00(?![A-Za-z0-9.,%-])", "COO"),            # CE0 → CEO、C00 → COO(英大文字 2〜4 字 + 0 で終わる語)
+    ("(?<=[0-9]{2})O(?![a-z])", "0"), ("^O(?=[件円名人社個])", "0"),
+    ("(?<=[A-Z])l(?![a-z])", "I"), ("(?<![A-Za-z])l(?=oT)", "I")]]                                                                # Al → AI、loT → IoT
+
+
+def fix_kana2(s):
+    """fix_kana に足す規則(統合報告書で見つかった、そっくりな字の取り違え。管理簿 7-19)。証跡ページでは確かめていないので、既定(audit)では使わない。"""
+    for p, r in _RULES2: s = p.sub(r, s)
+    return s
+
+
+_SEMI = str.maketrans("パピプペポ", "バビブベボ")   # 濁点と半濁点の区別を無くした形(小さい字では ポ/ボ、プ/ブ、パ/バ を取り違えやすい)
+_plain = lambda t: t.translate(_SEMI)
+_KRUN = re.compile("[ァ-ヺー]{3,}")
+
+
+def word_table(words=None):
+    """分野の語(カタカナ語)の一覧 → 「濁点と半濁点の区別を無くした形」から正しい語を引く表。濁点と半濁点だけが違う読み(コーボレート、メンパー)を、この語に直すのに使う(fix_words)。
+    区別を無くすと同じ形になる語が 2 つあるとき(ベース と ペース)は、どちらも直さない。4 字未満の語は使わない。
+    一覧に入れてよいのは、濁点と半濁点を入れ替えた形が別の語(の一部)にならない語だけ(ベース を入れると スペース が スベース になる)。"""
+    seen = {}
+    for w in words or []: seen.setdefault(_plain(w), set()).add(w)
+    return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1 and len(k) >= 4}
+
+
+def fix_words(s, table=None):
+    """カタカナの並びの中で、分野の語と「濁点か半濁点かだけが違う」部分(ハ行)を、その語に直す(table = word_table の表。空なら何もしない)。"""
+    if not table: return s
+    def one(m):
+        t = m.group(0); k = _plain(t); out = list(t)
+        for kw, w in table.items():
+            i = k.find(kw)
+            while i >= 0: out[i:i + len(w)] = w; i = k.find(kw, i + len(kw))
+        return "".join(out)
+    return _KRUN.sub(one, s)
+
+
+FIXES = {"kana": fix_kana, "o0": fix_o0, "kana2": fix_kana2, "words": fix_words}   # 読んだ後の直し(名前 → 関数)。どれを使うかは分野ごとの決めごと(domain.py の read.fixes)で選ぶ
+
+
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
-    def __init__(self, onnx, threads=4, fix=True, pool=None):
-        """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。"""
+    def __init__(self, onnx, threads=4, fix=True, pool=None, words=None):
+        """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。
+        fix: 読んだ後の直し。True = 全部(kana → o0 の順。今までと同じ)、False = なし、名前の一覧(例 ["kana"])= その順にかける。"""
         self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]   # words: 分野の語(fix に "words" があるときだけ使う)
         self.head = None; self.nc = [0, 0]
-        if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]: h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), "line_head.npz")); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(h["tau"]))   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
+        if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
+            md = self.sess.get_modelmeta().custom_metadata_map; h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), md.get("head", "line_head.npz"))); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(md.get("tau", h["tau"])))   # 軽い読み手(生徒)は最後の層を先生と共有する。その置き場所と、門番のしきい値は ONNX の付帯情報にある
 
     @property
     def frac(self): return self.nc[0] / max(self.nc[1], 1)   # 字種の判定を計算したコマの割合
+
+    def _fix(self, s):
+        for f in self.fixes: s = f(s)
+        return s
 
     def __call__(self, crops): out, conf, self.raw = self.run(crops); return out, conf
 
@@ -164,7 +401,7 @@ class LineReader:
             T = lg.shape[1]
             for k, i in enumerate(ids):
                 n = min(T, (crops[i].shape[1] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
-                raw_[i] = (row, pm[k][:n]); out[i] = fix_o0(fix_kana("".join(t))) if self.fix else "".join(t); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
+                raw_[i] = (row, pm[k][:n]); out[i] = self._fix("".join(t)); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
         starts = range(0, len(order_), 32)
         if self.pool is not None and len(starts) > 1: list(self.pool.map(one, starts))   # まとまりごとに同時に読む
         else: [one(s) for s in starts]

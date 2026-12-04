@@ -11,3 +11,5 @@ ocr/ver/
 ocr/fix/
 data/
 venv/
+ocr/wordfreq.json
+ocr/fast/
