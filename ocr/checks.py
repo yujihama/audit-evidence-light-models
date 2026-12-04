@@ -196,7 +196,7 @@ class OcrPlus:
 
     def _run(self, bgr, info, seal=None):
         """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
+        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=float(os.environ.get("OCR_UP1", 1.0))); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
         if len(Q) == 0: return []
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
