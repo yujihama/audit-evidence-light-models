@@ -112,7 +112,7 @@ class Router:
     v3 は 行の切り抜き + 主の読み手と 2 人目の読み手のコマごとの読みと自信 を見る(train_ver3.py で学習、export_ver.py で書き出し)。"""
     MAXW = 640   # v3 は行の先頭 640 画素までを見る(学習のときと同じ)
 
-    def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None, fix=True, words=None):
+    def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None, fix=False, words=None):
         so = ort_opts(threads); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, fix=fix, pool=pool, words=words); self.tau = tau
         pos = {c: i + 1 for i, c in enumerate(chars)}; self.map = np.array([0] + [pos.get(c, len(chars) + 1) for c in chars2], np.int64)   # 2 人目の字種の番号を、主の読み手の番号に直す
 
@@ -167,6 +167,8 @@ def doc_quality(pages, th=None):
 class OcrPlus:
     def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None):
         """profile: 分野ごとの決めごと(domain.py。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
+          プロファイルが detect.model・read.models でモデルを決めているときは、line_onnx・det_onnx・second・route[1] より、そちらを使う(general がそう。audit は決めていないので、渡したものを使う)。
+          渡した読み手を必ず使いたいとき(軽い読み手の試しなど)は、profile に domain.without_models(プロファイル) を渡す。
         drop・accept・drop_conf・flag_conf・flip・p_hand・loose・tau・det_limit は、指定しなければプロファイルの値を使う。
           drop: 「字ではない」確率がこれ以上の行を落とす。accept: 抽出漏れの候補は「字(正しい向き)」の確率がこれ以上なら読み足す。
         second: 2 人目の読み手(別の作りの読み取りモデル)。主の読みと食い違う行・自信が flag_conf 未満の行を「要確認」にする。
@@ -175,6 +177,13 @@ class OcrPlus:
         self.profile = P = _prof.load(profile); C = P["check"]; pick = lambda v, k: C[k] if v is None else v; fix = P["read"]["fixes"]; kw = P["read"].get("kana_words") or None
         self.pol = P["read"].get("polarity", "median"); self.vertical = P["read"].get("vertical", "rotate"); self.two_scale = P["detect"].get("two_scale", False)   # 白抜きの決め方、縦に長い枠の読み方(ocr_pipe.crop / crop_restack)、行を 2 つの大きさで探すか(ocr_pipe.merge_scales。"auto" なら要りそうなページだけ = ocr_pipe.need_second)
         if self.two_scale not in (False, True, "auto", "local"): raise ValueError(f'detect.two_scale は false / true / "auto" / "local" のどれか: {self.two_scale!r}')
+        self.up = float(P["detect"].get("up") or 1.0); here = os.path.dirname(os.path.abspath(__file__)); rm = P["read"].get("models") or {}; mp = lambda q: q if os.path.isabs(q) else os.path.join(here, q)   # プロファイルがモデルを決めているとき(detect.model、read.models)は、呼び出し側が渡したものより優先する(分野ごとに、決めごととモデルの組を 1 か所で選ぶため)。パスは ocr/ から
+        if not 0.5 <= self.up <= 4.0: raise ValueError(f"detect.up は 0.5〜4.0: {self.up!r}")
+        if P["detect"].get("model"): det_onnx = mp(P["detect"]["model"])
+        if rm.get("main"): line_onnx = mp(rm["main"])
+        if rm.get("second") and second: second = mp(rm["second"])                      # 2 人目・読み直しは、呼び出し側が使うと言ったときだけ(使う / 使わないは今までどおり引数で決まる)
+        if rm.get("hard") and route: route = (route[0], mp(rm["hard"]))
+        self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None}   # 実際に使うモデル(確かめ用)
         rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]; self.t2 = 0.0   # t2: 2 回目の行検出にかかった時間(判定を含む)
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
@@ -196,7 +205,7 @@ class OcrPlus:
 
     def _run(self, bgr, info, seal=None):
         """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=float(os.environ.get("OCR_UP1", 1.0))); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
+        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
         if len(Q) == 0: return []
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])

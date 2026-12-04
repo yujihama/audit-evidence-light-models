@@ -1,8 +1,10 @@
 """分野ごとの決めごと(プロファイル)を、モデルや本体のコードから切り離して持つ。
   決めごと = 読んだ後の直しの規則、行を探すときの画像の大きさ、要確認・押印の基準の数値、日付・金額・会社名の書き方、苦手の目安の基準。
   profiles/NAME.json に書く。"base" を書くと、その設定に差分だけを重ねる。
-    audit   : 内部監査の証跡ページ向け(既定。今までの動きと同じ)
-    general : 証跡以外の日本語の業務文書向け(統合報告書での実測で選んだ値。管理簿 7-17 節)
+    audit   : 内部監査の証跡ページ向け(既定)。2026-12-05 から、読んだ後の直しの規則と、照合の決めごと(和暦・税込の倍率・会社の種類の語)は使わない(管理簿 7-26 節)
+    audit_prev : ひとつ前の audit(読んだ後の直し 2 つ + 照合の決めごと)。比べるとき・戻すとき用
+    general : 証跡以外の日本語の業務文書向け(統合報告書での実測で選んだ値。管理簿 7-17 節、7-25 節)。行検出と読み手のモデル・検出の倍率も、このプロファイルが決める。読んだ後の直しと、照合の決めごとの上書きは持たない(照合は audit と同じ = 使わない)
+    general_prev : ひとつ前の general(今までのモデルで 2 回検出 + 読んだ後の直し 4 つ + 広げた照合の決めごと)。比べるとき・戻すとき用
 
   import domain
   p = domain.load("general")            # 名前、JSON ファイルのパス、dict のどれでも。None なら環境変数 OCR_PROFILE、無ければ audit
@@ -39,6 +41,11 @@ def load(p=None):
     out = {}
     for c in chain: out = _merge(out, c)
     out.pop("base", None); out["_full"] = True; return out
+
+
+def without_models(p=None):
+    """読み手をプロファイルで決めない形にした決めごと(read.models を空にする)。軽い読み手など、呼び出し側が渡した読み手を使いたいときに OcrPlus(profile=…) へ渡す。行検出(detect.model・detect.up)はそのまま。"""
+    out = copy.deepcopy(load(p)); out["read"]["models"] = {}; return out
 
 
 def use_match(p=None):

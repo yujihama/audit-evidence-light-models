@@ -8,7 +8,7 @@ import wordeval as W
 from ocr_pipe import read_page, LineReader, LineDet
 name, line, det = sys.argv[1:4]; limit = int(sys.argv[4]) if len(sys.argv) > 4 else 1280; th = float(sys.argv[5]) if len(sys.argv) > 5 else 0.3; boxes = {}; os.makedirs("results_w", exist_ok=True)
 for f in glob.glob("c_box.*.json"): boxes.update({int(k): v for k, v in json.load(open(f, encoding="utf-8")).items()})
-rd = LineReader(line, fix=os.environ.get("FIX", "1") == "1"); D = None if det == "ppbox" else LineDet(det, limit=limit, th=th); res = {}; t = [0.0, 0.0, 0.0]; nl = 0; pages = sorted(boxes) if os.environ.get("ALL", "1") == "1" else [i for i in sorted(W.WORDS) if os.environ["ALL"] == "0" or W.is_wdev(i)]   # ALL=1 全ページ、0 正解のあるページ、dev 開発用の半分だけ
+rd = LineReader(line, fix=os.environ.get("FIX", "0") == "1"); D = None if det == "ppbox" else LineDet(det, limit=limit, th=th); res = {}; t = [0.0, 0.0, 0.0]; nl = 0; pages = sorted(boxes) if os.environ.get("ALL", "1") == "1" else [i for i in sorted(W.WORDS) if os.environ["ALL"] == "0" or W.is_wdev(i)]   # ALL=1 全ページ、0 正解のあるページ、dev 開発用の半分だけ
 for i in pages:
     g = cv2.imread(f"cpages/{i:04d}.jpg", cv2.IMREAD_GRAYSCALE); t0 = time.time(); Q = np.array(boxes[i]["boxes"], np.float32).reshape(-1, 4, 2) if D is None else D(g); t[0] += time.time() - t0; res[i] = read_page(g, Q, rd, t); nl += len(Q)
 json.dump(res, open(f"results_w/{name}.json", "w", encoding="utf-8"), ensure_ascii=False); n = len(pages)

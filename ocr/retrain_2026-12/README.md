@@ -1,7 +1,7 @@
 # OCR(general)の作り直し: 成果物とまとめ(2026-12-04)
 
 精度を保ったまま速くするために、行検出と読み手を学習し直した結果の一式です。
-**既定の設定(profiles/、モデルの既定の組み合わせ)は変えていません。** ここのモデルは、下の「動かし方」のように指定したときだけ使われます。
+この記録を書いた時点では既定の設定は変えていませんでした。その後、`general` の既定をこの構成に切り替えました(下の「動かし方」)。`audit`(既定)は変えていません。
 
 ## 決めた構成(120 ページで決定 → 見ていない 60 ページで 1 回だけ採点)
 - 行検出: 作り直した行検出 `ocr/models/d5c_8k/det.onnx` を、ページを 1.5 倍にして 1 回だけかける(今は等倍と 2 倍の 2 回)。
@@ -29,21 +29,16 @@
 
 120 ページ(調整用)での値: 今の設定 語 91.76 / もれ 0.56 / 縦 85.70、決めた構成 語 92.01 / もれ 0.48 / 縦 91.22。
 
-## 動かし方(試し)
-1 回目の検出の倍率は、試し用の環境変数 `OCR_UP1`(`ocr/checks.py`。既定 1.0 = 今と同じ動き)で指定する。モデルは `OcrPlus` の引数で渡す。
+## 動かし方
+2026-12-04 から、この構成が `general` の既定になった(`ocr/profiles/general.json`。行検出の倍率とモデルは、プロファイルの `detect.up`・`detect.model`・`read.models` が決める。管理簿 7-25)。試し用の環境変数 `OCR_UP1` は無くした。
 
-```python
-import os; os.environ["OCR_UP1"] = "1.5"
-from checks import OcrPlus
-M = "models"
-ocr = OcrPlus(f"{M}/g3f_ctx_p100_r1/line_body.onnx", f"{M}/d5c_8k/det.onnx", f"{M}/c2/check.onnx",
-              second=f"{M}/g1_ctx_p60_r1/line_body.onnx", route=(f"{M}/v3/ver.onnx", f"{M}/h1_ctx_p100_r1/line_body.onnx"),
-              threads=4, read_threads=2, batch_par=True, par=True, route_skip=0.99,
-              profile="retrain_2026-12/eval/g_one_nofix.json")   # general をもとに、検出 1 回・規則なし
-lines = ocr(img)
+```
+cd ocr
+python demo_app.py 8765 general                                               # 簡易アプリ
+python page_pool.py 出力フォルダ 入力… --workers 3 --profile general           # まとめて読む(ページを並べて読む)
 ```
 
-このブランチの中身だけで、採点のときと同じ読みになることを 16 ページで確かめてある(全ページ一致)。
+ひとつ前の構成(今までのモデルで 2 回検出 + 読んだ後の直し 4 つ)は `general_prev`。
 
 ## 学習に使ったもの
 - 文: e-Gov の法令の文をもとに、手元の文書生成 LLM(Qwen2.5-7B-Instruct)で「伏せて埋める」「参考にして書く」で作った 56,615 文。元の文との重なりは 4 つの基準で外した(`law_filter.py`)。**ウィキペディアの文は使っていない。**
@@ -59,6 +54,7 @@ lines = ocr(img)
 
 ## このフォルダの中身
 - `eval/`: 採点と速さ計測の記録(`runS.txt` 速さ、`runR2_r1.txt` 120 ページ、`runH_r1.txt` 60 ページ、`runR3_r2.txt` 追加学習、`runD_d5c_8k.txt` 行検出、`train_r1.txt`・`train_r2.txt` 学習の記録)、設定(`g_one_nofix.json`、`g_one.json`)。
+- `eval/runS2_general_default.txt`: `general` の既定を切り替えた後の確かめ(ひとつ前との速さの比べ、採点のときの読みとの一致)。そのときのスクリプトは `scripts/` の `runS2.sh`・`pool_eval.py`・`same.py`・`aud.py`。
 - `scripts/`: 採点・計測・学習の起動に使ったスクリプトの控え(作業場所の場所が書き込まれているので、そのままでは動かない。手順の記録として)。
 
 採点は、ほかの試しの変更も入った作業コピーで行った。このブランチには、今回の作り直しに要るものだけを入れている。

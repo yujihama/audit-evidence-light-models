@@ -8,11 +8,12 @@ SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务�
 nz = lambda s: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
 
 
-# 書き方の決めごと(分野ごとに変わるもの)。既定は今までと同じ(証跡向け)。ocr/domain.py の use_match() が、プロファイルの match の中身で差し替える。
-CONV = {"eras": [["令和", "R", 2018, None, None]],   # 和暦 [名前, 略号, 西暦から引く数, 始まりの年, 終わりの年]。年の範囲が None なら、どの年にも当てはめる
-        "gannen": False,                             # 1 年目を「元年」とも書くか
-        "tax_multipliers": [1.1],                    # 金額を照らすときに、税込の金額も探す倍率
-        "corp_words": ["株式会社", "有限会社", "(株)"]}   # 名前を照らす前に取り除く、会社の種類の語
+# 書き方の決めごと(分野ごとに変わるもの)。既定は「使わない」(2026-12-05 から。和暦の書き方を作らない・税込の金額を探さない・会社の種類の語を取り除かない)。
+# 使うときは、プロファイルの match に書く(ocr/domain.py の use_match() が差し替える)。ひとつ前の証跡向けの値は ocr/profiles/audit_prev.json にある。
+CONV = {"eras": [],              # 和暦 [名前, 略号, 西暦から引く数, 始まりの年, 終わりの年]。年の範囲が None なら、どの年にも当てはめる。例: ["令和", "R", 2018, None, None]
+        "gannen": False,         # 1 年目を「元年」とも書くか
+        "tax_multipliers": [],   # 金額を照らすときに、税込の金額も探す倍率。例: [1.1]
+        "corp_words": []}        # 名前を照らす前に取り除く、会社の種類の語。例: ["株式会社", "有限会社", "(株)"]
 _CORP = None
 
 
@@ -61,7 +62,8 @@ def _avar(k):
 
 def strip_corp(v, paren=False):
     """会社の種類の語を取り除く。paren=True なら、かっこ書きも取り除く。"""
-    return re.sub(_CORP + (r"|\(.*?\)" if paren else ""), "", v) if _CORP or paren else v
+    pat = "|".join(x for x in (_CORP, r"\(.*?\)" if paren else "") if x)   # 会社の語が空のときは、かっこ書きだけを取り除く(空の候補を混ぜると、かっこ書きが残ってしまう)
+    return re.sub(pat, "", v) if pat else v
 
 
 set_conventions()

@@ -365,9 +365,9 @@ FIXES = {"kana": fix_kana, "o0": fix_o0, "kana2": fix_kana2, "words": fix_words}
 
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。line.onnx(確率の元を返す)と line_fast.onnx(字種の番号と自信を返す。速い)のどちらでも動く。"""
-    def __init__(self, onnx, threads=4, fix=True, pool=None, words=None):
+    def __init__(self, onnx, threads=4, fix=False, pool=None, words=None):
         """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。
-        fix: 読んだ後の直し。True = 全部(kana → o0 の順。今までと同じ)、False = なし、名前の一覧(例 ["kana"])= その順にかける。"""
+        fix: 読んだ後の直し(規則)。False = なし(既定。2026-12-05 から。モデルが読んだ字をそのまま返す)、True = kana → o0 の順(2026-12-05 までの既定)、名前の一覧(例 ["kana"])= その順にかける。"""
         self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]   # words: 分野の語(fix に "words" があるときだけ使う)
         self.head = None; self.nc = [0, 0]
