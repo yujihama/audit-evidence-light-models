@@ -4,8 +4,9 @@ usage: python teach_prep.py   → teach/prep.pkl = {(プール名, ファイル�
 import glob, json, os, pickle
 import numpy as np, cv2
 R = os.environ.get("DATA_ROOT", "../data"); out = {}; nb = nt = nv = 0
+EXCL = set(filter(None, os.environ.get("EXCLUDE_POOLS", "").split(",")))   # 学習から外す出どころ(例: EXCLUDE_POOLS=u_ir,u_rvl,u_jdoc。利用条件が不明・継承つきのものを外して作り直すとき。docs/release_checklist.md)
 for f in sorted(glob.glob("teach/u_*.json")):
-    if f.endswith(".m.json"): continue
+    if f.endswith(".m.json") or os.path.basename(f).split(".")[0] in EXCL: continue
     name = os.path.basename(f).split(".")[0]; mob = json.load(open(f[:-5] + ".m.json", encoding="utf-8")) if os.path.exists(f[:-5] + ".m.json") else {}
     for fn, v in json.load(open(f, encoding="utf-8")).items():
         g = cv2.imdecode(np.fromfile(f"{R}/{name}/{fn}", np.uint8), cv2.IMREAD_GRAYSCALE); Q = np.array(v["boxes"], np.float32).reshape(-1, 4, 2); T = Q.copy()
@@ -27,4 +28,4 @@ for f in sorted(glob.glob("teach/u_*.json")):
             if (m[2] + m[3]) * h > 0.6 * L: m[2] = m[3] = 0.3 * L / h
             T[k] = [q[0] + m[2] * h * u + m[0] * h * w, q[1] - m[3] * h * u + m[0] * h * w, q[2] - m[3] * h * u - m[1] * h * w, q[3] + m[2] * h * u - m[1] * h * w]
         out[(name, fn)] = {"q": T, "s": np.array(v["scores"], np.float32), "t": v["txts"], "raw": Q, "wh": v["wh"], "tm": mob[fn]["txts"] if fn in mob and len(mob[fn]["txts"]) == len(v["txts"]) else None}
-pickle.dump(out, open("teach/prep.pkl", "wb")); print("ページ", len(out), "箱", nb, "うちインクを測って詰めた", nt, "縦長の箱", nv, "プール", sorted({k[0] for k in out}))
+pickle.dump(out, open("teach/prep.pkl", "wb")); print("ページ", len(out), "箱", nb, "うちインクを測って詰めた", nt, "縦長の箱", nv, "プール", sorted({k[0] for k in out}), "外した出どころ", sorted(EXCL))

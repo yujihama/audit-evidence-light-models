@@ -8,7 +8,63 @@ SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务�
 nz = lambda s: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
 
 
-def _dvar(y, mo, d): return {f"{y}/{mo:02d}/{d:02d}", f"{y}/{mo}/{d}", f"{y}年{mo}月{d}日", f"{y}年{mo:02d}月{d:02d}日", f"{y}.{mo:02d}.{d:02d}", f"{y}-{mo:02d}-{d:02d}", f"R{y - 2018}.{mo}.{d}", f"令和{y - 2018}年{mo}月{d}日"}
+# 書き方の決めごと(分野ごとに変わるもの)。既定は今までと同じ(証跡向け)。ocr/domain.py の use_match() が、プロファイルの match の中身で差し替える。
+CONV = {"eras": [["令和", "R", 2018, None, None]],   # 和暦 [名前, 略号, 西暦から引く数, 始まりの年, 終わりの年]。年の範囲が None なら、どの年にも当てはめる
+        "gannen": False,                             # 1 年目を「元年」とも書くか
+        "tax_multipliers": [1.1],                    # 金額を照らすときに、税込の金額も探す倍率
+        "corp_words": ["株式会社", "有限会社", "(株)"]}   # 名前を照らす前に取り除く、会社の種類の語
+_CORP = None
+
+
+def set_conventions(c=None):
+    """書き方の決めごとを差し替える(c に無い項目は今のまま)。"""
+    global _CORP
+    if c: CONV.update({k: c[k] for k in CONV if k in c})
+    _CORP = "|".join(re.escape(w) for w in sorted(CONV["corp_words"], key=len, reverse=True)); return CONV
+
+
+def _eras(y):
+    """西暦 y → [(名前, 略号, その元号での年)]"""
+    return [(n, a, y - base) for n, a, base, first, last in CONV["eras"] if (first is None or y >= first) and (last is None or y <= last)]
+
+
+def era_base(v):
+    """文字列 v に和暦の名前(または「略号 + 数字」の書き出し)があれば、西暦にするために足す数。無ければ None。"""
+    for n, a, base, _, _ in CONV["eras"]:
+        if n in v or re.match(re.escape(a) + r"\d", v): return base
+    return None
+
+
+def _dvar(y, mo, d):
+    s = {f"{y}/{mo:02d}/{d:02d}", f"{y}/{mo}/{d}", f"{y}年{mo}月{d}日", f"{y}年{mo:02d}月{d:02d}日", f"{y}.{mo:02d}.{d:02d}", f"{y}-{mo:02d}-{d:02d}"}
+    for n, a, k in _eras(y):
+        s |= {f"{a}{k}.{mo}.{d}", f"{n}{k}年{mo}月{d}日"}
+        if k == 1 and CONV["gannen"]: s.add(f"{n}元年{mo}月{d}日")
+    return s
+
+
+def _mvar(y, mo):
+    """年月だけの日付の表記。"""
+    s = {f"{y}/{mo:02d}/", f"{y}/{mo}/", f"{y}年{mo}月", f"{y}年{mo:02d}月", f"{y}.{mo:02d}.", f"{y}-{mo:02d}-"}
+    for n, a, k in _eras(y):
+        s.add(f"{n}{k}年{mo}月")
+        if k == 1 and CONV["gannen"]: s.add(f"{n}元年{mo}月")
+    return s
+
+
+def _avar(k):
+    """金額 k の表記(桁区切りあり・なし、税込)。"""
+    s = {f"{k:,}", str(k)}
+    for m in CONV["tax_multipliers"]: s |= {f"{round(k * m):,}", str(round(k * m))}
+    return s
+
+
+def strip_corp(v, paren=False):
+    """会社の種類の語を取り除く。paren=True なら、かっこ書きも取り除く。"""
+    return re.sub(_CORP + (r"|\(.*?\)" if paren else ""), "", v) if _CORP or paren else v
+
+
+set_conventions()
 
 
 def fields(unit, q):
@@ -22,11 +78,11 @@ def fields(unit, q):
         m = re.fullmatch(r"(\d{4})[/年.\-](\d{1,2})[/月.\-](\d{1,2})日?", v)
         if m: y, mo, d = map(int, m.groups()); out.append(("date", v, _dvar(y, mo, d))); continue
         m = re.fullmatch(r"(\d{4})[/年.\-](\d{1,2})月?(?:度|分)?", v)
-        if m and 1 <= int(m.group(2)) <= 12: y, mo = map(int, m.groups()); out.append(("date", v, {f"{y}/{mo:02d}/", f"{y}/{mo}/", f"{y}年{mo}月", f"{y}年{mo:02d}月", f"{y}.{mo:02d}.", f"{y}-{mo:02d}-", f"令和{y - 2018}年{mo}月"})); continue
+        if m and 1 <= int(m.group(2)) <= 12: y, mo = map(int, m.groups()); out.append(("date", v, _mvar(y, mo))); continue
         m = re.fullmatch(r"[¥\\]?([\d,]{3,})円?", v)
-        if m and ("円" in v or "," in v or "¥" in v): k = int(m.group(1).replace(",", "")); out.append(("amt", v, {f"{k:,}", str(k), f"{round(k * 1.1):,}", str(round(k * 1.1))})); continue
+        if m and ("円" in v or "," in v or "¥" in v): k = int(m.group(1).replace(",", "")); out.append(("amt", v, _avar(k))); continue
         if re.fullmatch(r"[A-Z0-9#][A-Z0-9\-_/.#]{1,}", v) and re.search(r"\d", v): out.append(("id", v, {v})); continue
-        v2 = re.sub(r"株式会社|有限会社|\(株\)|\(.*?\)", "", v)
+        v2 = strip_corp(v, paren=True)
         if len(v2) >= 2 or n == 0: out.append(("name", v2, {v2} if v2 else set()))
         if n:   # 値の中に埋もれた日付も項目にする
             for y, mo, d in re.findall(r"(\d{4})[/年.\-](\d{1,2})[/月.\-](\d{1,2})", v): out.append(("date", f"{int(y)}/{int(mo):02d}/{int(d):02d}", _dvar(int(y), int(mo), int(d))))
