@@ -1,6 +1,6 @@
 """自由な文のクエリを、「照合に使う語」に分ける(CPU、onnxruntime)。分けるのは学習したモデル(train_qsplit.py)で、文の区切り方についての手書きの規則は使わない。
   モデルが出すのは、語の位置と種類(id 番号 / date 日付 / amt 金額 / name 固有の語 / doc 文書の名前)。
-  そのあと、種類ごとに「ページの文字と照らすときの表記」を作る(日付なら 2025/06/23・2025年6月23日・令和7年6月23日 など、金額なら桁区切りあり・なし・税込)。これは語を分けた後の表記のそろえ方で、関連判定 r2 が今まで使ってきたものと同じ。
+  そのあと、種類ごとに「ページの文字と照らすときの表記」を作る(日付なら 2025/06/23・2025年6月23日 など、金額なら桁区切りあり・なし。和暦・税込の金額は、プロファイルの match に書いたときだけ。既定の audit は 2026-12-05 から書いていない)。これは語を分けた後の表記のそろえ方で、関連判定 r2 が今まで使ってきたものと同じ。
 usage(単体): python qsplit.py QSPLIT.onnx "文" ["文" ...]"""
 import os, re, sys, unicodedata
 import numpy as np, onnxruntime as ort
@@ -27,6 +27,7 @@ def variants(t, v):
     if t == "date":
         base = R.era_base(v); n = [int(x) for x in re.findall(r"\d+", v.replace("元年", "1年") if R.CONV["gannen"] else v)]   # 和暦の一覧は書き方の決めごと(relcore.CONV)から
         if n and base is not None: n[0] += base
+        elif re.match(r"[^\d]+\d{1,2}年|[A-Z]\d{1,2}\.", v): return ("date", v, {v})   # 「令和7年6月23日」「R7.6.23」のように年の前に字がある日付で、その和暦の決めごとが無いとき: 西暦に直さず、書いてあるとおりの形だけを探す(直そうとすると 2007 年や 7 月 6 日と取り違える)
         elif len(n) == 3 and n[0] < 100: n[0] += 2000
         if len(n) >= 3 and 1 <= n[1] <= 12 and 1 <= n[2] <= 31: y, mo, d = n[:3]; return ("date", f"{y}/{mo:02d}/{d:02d}", R._dvar(y, mo, d))
         if len(n) == 2 and n[0] >= 1900 and 1 <= n[1] <= 12: y, mo = n; return ("date", f"{y}/{mo:02d}", R._mvar(y, mo))
