@@ -28,7 +28,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 .t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
 mark{background:#ffd9a8;color:inherit;border-radius:2px;padding:0 1px}#legend mark{margin-left:10px}
 </style></head><body>
-<header><h1>軽量 OCR・押印・表 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数のページ画像を選ぶと、まとめて読みます(サーバを OCR_WORKERS=3 などで起動していれば、その数だけ同時に読みます)">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><span id="samples"></span>
+<header><h1>軽量 OCR・押印・表 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数のページ画像を選ぶと、まとめて読みます(サーバを OCR_WORKERS=3 などで起動していれば、その数だけ同時に読みます。1 ページだけ読むときは、今までどおり 1 ページずつ)">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><span id="samples"></span><span id="prof" style="font-size:12px;color:#c9d2e8"></span>
 <a href="/rel" style="color:#ffd76a;font-size:13px">関連判定の画面へ →</a><button id="plus" class="on" title="行の確認・抽出漏れの読み足し・2 人目の読み手・読みにくい行の読み直し・押印の向き直しと真偽">専門の確認役: あり</button>
 <span style="margin-left:auto;font-size:12px;color:#c9d2e8">この PC の CPU だけで処理します。画像は外に送りません</span></header>
 <div id="drop">ここにページ画像(JPG・PNG)をドロップ。またはスクリーンショットをコピーして Ctrl+V</div>
@@ -65,7 +65,7 @@ function showTables(r){const T=r.tables||[];const ti=r.table_info||{};$("nt").te
 async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);const t=performance.now();try{const r=await(await fetch("/run?plus="+(plus?1:0),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r,Math.round(performance.now()-t))}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
 async function many(fs){const B=$("batch");B.innerHTML="";const t0=performance.now(),res=[];let done=0;$("msg").textContent=`${fs.length} ページを読んでいます…`;   // まとめて読む: 選んだページを全部サーバに送り、読めた順に一覧のボタンにする
  await Promise.all(fs.map(async(f,k)=>{const b=document.createElement("button");b.textContent=`${k+1}. ${f.name} …`;B.appendChild(b);const t=performance.now();
-  try{const r=await(await fetch("/run?plus=1",{method:"POST",body:f})).json();if(r.error){b.textContent=`${k+1}. ${f.name}: ${r.error}`;return}
+  try{const r=await(await fetch("/run?plus=1&pool=1",{method:"POST",body:f})).json();if(r.error){b.textContent=`${k+1}. ${f.name}: ${r.error}`;return}
    const ms=Math.round(performance.now()-t);res[k]={name:f.name,r};done++;b.textContent=`${k+1}. ${f.name}(${r.lines.length} 行)`;b.onclick=()=>{last=f;$("img").src=URL.createObjectURL(f);show(r,ms)};$("msg").textContent=`${done} / ${fs.length} ページを読みました…`;if(done===1)b.onclick()}
   catch(e){b.textContent=`${k+1}. ${f.name}: サーバに届きませんでした`}}));
  const T=(performance.now()-t0)/1000,w=res.find(x=>x)?.r.workers||0;$("msg").textContent=`${done} ページを ${T.toFixed(1)} 秒で読みました(${(T/Math.max(done,1)).toFixed(2)} 秒/ページ。${w?"同時に "+w+" ページずつ":"1 ページずつ"})。上のボタンでページを切り替えられます`;
@@ -77,5 +77,6 @@ addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventL
 $("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};$("tt").onclick=e=>{showT=!showT;e.target.classList.toggle("on",showT);draw()};
 $("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="専門の確認役: "+(plus?"あり":"なし");last&&go(last)};
 $("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
+fetch("/info").then(r=>r.json()).then(i=>{$("prof").textContent=`決めごと: ${i.profile}`+(i.lite?`(軽い読み手 ${i.lite})`:"")+(i.workers?` / まとめて読むときは同時に ${i.workers} ページ`:"");$("prof").title="使っているモデル: "+Object.entries(i.models).map(([k,v])=>k+" = "+v).join("、")}).catch(()=>{});
 fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML=a.map((n,k)=>`<button data-k="${k}">見本 ${k+1}</button>`).join(" ");[...$("samples").children].forEach(b=>b.onclick=async()=>go(await(await fetch("/sample/"+b.dataset.k)).blob()))});
 </script></body></html>

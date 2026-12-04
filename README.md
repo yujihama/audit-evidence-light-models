@@ -111,7 +111,7 @@ python eval_pdf.py score work gen                           # 採点(字の大�
   ```
   cd ocr
   python page_pool.py 出力フォルダ 入力(画像・PDF・フォルダ)… --workers 3 --profile general    # ページごとに .json(枠・文字・自信・要確認)と .txt を書く
-  OCR_WORKERS=3 python demo_app.py 8765 general                                              # 簡易アプリ: 画面の「まとめて読む」で入れた複数のページを同時に読む
+  python demo_app.py 8765 general 3                                                          # 簡易アプリ: 画面の「まとめて読む」で入れた複数のページを同時に 3 ページずつ読む(環境変数 OCR_WORKERS=3 でも同じ)。1 ページだけ読むときは、今までどおり 4 スレッドで読む
   ```
 
   部品として使うときは `from page_pool import PagePool`(使い方は `ocr/page_pool.py` の冒頭)。`--workers` を付けなければ、CPU のコア数と 3 の小さい方です(メモリ 8GB の PC で `general` が収まる数)。
