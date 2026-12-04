@@ -185,7 +185,7 @@ if __name__ == "__main__":
     while len(gs) < 2000:
         t = ctx_text(rng, CTX_VAL); ts = swap_text(rng, t, _SW) if t else None; a, l = S.line_sample_v3(rng, text=ts) if ts else (None, S.OTHER)
         if l != S.OTHER and a.shape[1] <= MAXW and len(S.to_label(t)) == len(l): gs.append((a, S.to_label(t)))
-    va["文の行(そっくりな字を入れ替え)"] = ([a for a, _ in gs], [l for _, l in gs]); va["ページの行(汚さない)"] = ([r[2] for r in HARD_VAL if r[1] == "clean"][:3000], [r[3] for r in HARD_VAL if r[1] == "clean"][:3000]); va["ページの行(汚した)"] = ([r[2] for r in HARD_VAL if r[1] != "clean"][:4000], [r[3] for r in HARD_VAL if r[1] != "clean"][:4000]); P = json.load(open("profiles/general.json", encoding="utf-8")); tb = word_table(P["read"]["kana_words"]); fixes = [FIXES["kana"], FIXES["o0"], FIXES["kana2"], lambda s: FIXES["words"](s, tb)]
+    va["文の行(そっくりな字を入れ替え)"] = ([a for a, _ in gs], [l for _, l in gs]); va["ページの行(汚さない)"] = ([r[2] for r in HARD_VAL if r[1] == "clean"][:3000], [r[3] for r in HARD_VAL if r[1] == "clean"][:3000]); va["ページの行(汚した)"] = ([r[2] for r in HARD_VAL if r[1] != "clean"][:4000], [r[3] for r in HARD_VAL if r[1] != "clean"][:4000]); P = json.load(open("profiles/general_prev.json", encoding="utf-8")); tb = word_table(P["read"]["kana_words"])   # 規則ありで比べるときの語の一覧は、ひとつ前の決めごとにある; fixes = [FIXES["kana"], FIXES["o0"], FIXES["kana2"], lambda s: FIXES["words"](s, tb)]
     def fixed(s):
         for f in fixes: s = f(s)
         return s
