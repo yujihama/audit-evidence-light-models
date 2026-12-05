@@ -9,6 +9,8 @@
       返るもの: {"lines": 行の一覧(OcrPlus と同じ), "info": 向き・苦手の目安・押印など, "w", "h", "sec": 読むのにかかった秒, "t": 段ごとの秒}。
   まとめ読みの道具として:
       python page_pool.py OUT_DIR 入力… [--workers 3] [--profile general] [--dpi 150] [--seal] [--lite p60]
+      --profile auto: ページごとに、小さい字のかたまりの割合と、ノイズ検知モデルの見積もりで audit か general を選んで読む(auto_profile.py。管理簿 7-27 節・7-28 節)。どちらで読んだかは、結果の info["route"](.json では "route")に入る。
+        プロセスごとに audit 用と general 用の読み取りを両方持つ(読んでいないときのメモリが、プロセス 1 つあたり約 0.17 GB。読むときに増える量は、選ばれた決めごとのもの)。
       入力 = 画像(JPG・PNG など)、PDF、フォルダ(中の画像と PDF)。ページごとに OUT_DIR/<名前>.json(行の枠・文字・自信・要確認)と <名前>.txt(読んだ文)を書く。
   workers を指定しなければ、CPU のコア数と 3 の小さい方(メモリ 8 GB の PC で general が収まる数)。メモリに余裕があれば 4 以上にしてよい。"""
 import itertools, json, os, sys, threading, time
@@ -24,7 +26,9 @@ def default_workers(): return max(1, min(os.cpu_count() or 1, 3))
 def build(profile=None, lite="", seal=False, threads=1):
     """1 プロセスぶんの読み取り(と押印)。モデルの組み合わせは簡易アプリ(demo_app.py)と同じ(general では、プロファイルが決めた行検出・読み手に置き換わる)。threads=1 では段の並列・束の並列を使わない(プロセスを並べるので要らない)。"""
     from checks import OcrPlus, SealPlus
-    import domain
+    import domain, auto_profile
+    if auto_profile.is_auto(profile):   # ページごとに audit / general を選ぶ(押印の決めごとは、どちらも同じなので audit のもの)
+        return auto_profile.AutoPlus(lambda p: build(p, lite, False, threads)[0], threads=threads), (build("audit", lite, True, threads)[1] if seal else None)
     pr = domain.without_models(profile) if lite else profile   # 軽い読み手を指定したときは、プロファイルが決めた読み手ではなく、そちらを使う
     L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"; many = threads > 1
     ocr = OcrPlus(L, "models/d4/det.onnx", "models/c2/check.onnx", threads=threads, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=max(1, threads // 2), par=many, batch_par=many, route_skip=0.99, profile=pr)
@@ -54,9 +58,9 @@ def _worker(cfg, qi, qo):
     while True:
         job = qi.get()
         if job is None: break
-        k, item = job
+        k, item, kw = job
         try:
-            img = load(item); ocr.t = [0.0] * 7; info = {}; t = time.time(); lines = ocr(img, info, seal=seal) if seal else ocr(img, info)
+            img = load(item); ocr.t = [0.0] * 7; info = {}; t = time.time(); lines = ocr(img, info, seal=seal, **kw) if seal else ocr(img, info, **kw)
             qo.put((k, {"lines": lines, "info": info, "w": img.shape[1], "h": img.shape[0], "sec": time.time() - t, "t": list(ocr.t)}, None))
         except Exception as e: qo.put((k, None, repr(e)))
 
@@ -85,11 +89,11 @@ class PagePool:
             with self.lock: f = self.fut.pop(k, None)
             if f is not None: f.set_exception(RuntimeError(err)) if err else f.set_result(r)
 
-    def submit(self, item):
-        """1 ページを頼む → Future(result() で結果。読めなければ例外)"""
+    def submit(self, item, **kw):
+        """1 ページを頼む → Future(result() で結果。読めなければ例外)。kw は読み取りにそのまま渡す(profile="auto" のときの force="audit" など)"""
         f = Future(); k = next(self.k)
         with self.lock: self.fut[k] = f
-        self.qi.put((k, item)); return f
+        self.qi.put((k, item, kw)); return f
 
     def map(self, items):
         """ページの一覧を読み、入れた順に結果を返す(読めなかったページは {"error": 理由})"""
@@ -143,13 +147,13 @@ if __name__ == "__main__":
 
     workers = opt("--workers", None, int); profile = opt("--profile", None); dpi = opt("--dpi", 150, int); seal = opt("--seal", False, flag=True); lite = opt("--lite", "")
     if len(a) < 2: sys.exit(__doc__)
-    out = a[0]; os.makedirs(out, exist_ok=True); items = expand(a[1:], dpi); t0 = time.time(); pool = PagePool(workers, profile, lite, seal); t1 = time.time(); n_ok = 0; tot = 0.0
+    out = a[0]; os.makedirs(out, exist_ok=True); items = expand(a[1:], dpi); t0 = time.time(); pool = PagePool(workers, profile, lite, seal); t1 = time.time(); n_ok = 0; tot = 0.0; picked = {}
     print(f"{len(items)} ページを、同時に {pool.n} ページずつ読みます(準備 {t1 - t0:.1f} 秒)", flush=True)
     for (name, _), r in zip(items, pool.map([i for _, i in items])):
         if "error" in r: print(name, "読めませんでした:", r["error"], flush=True); continue
-        lines = reading_order(r["lines"]); info = r["info"]; n_ok += 1; tot += r["sec"]
+        lines = reading_order(r["lines"]); info = r["info"]; n_ok += 1; tot += r["sec"]; picked[(info.get("route") or {}).get("picked")] = picked.get((info.get("route") or {}).get("picked"), 0) + 1
         seals = [{k: o[k] for k in ("box", "score", "level", "p_seal", "sure") if k in o} for o in info.get("seals", [])]
-        json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals}), open(os.path.join(out, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
+        json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals, "route": info.get("route")}), open(os.path.join(out, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
         open(os.path.join(out, name + ".txt"), "w", encoding="utf-8").write("\n".join(o["text"] for o in lines) + "\n")
     T = time.time() - t1; pool.close()
-    print(f"{n_ok} / {len(items)} ページを読みました: {T:.1f} 秒 = {T / max(n_ok, 1):.2f} 秒/ページ({3600 * n_ok / max(T, 1e-9):.0f} ページ/時)。1 ページの待ちの平均 {tot / max(n_ok, 1):.2f} 秒", flush=True)
+    print(f"{n_ok} / {len(items)} ページを読みました: {T:.1f} 秒 = {T / max(n_ok, 1):.2f} 秒/ページ({3600 * n_ok / max(T, 1e-9):.0f} ページ/時)。1 ページの待ちの平均 {tot / max(n_ok, 1):.2f} 秒" + ("。振り分け: " + "、".join(f"{k} {v} ページ" for k, v in sorted(picked.items()) if k) if any(picked) else ""), flush=True)
