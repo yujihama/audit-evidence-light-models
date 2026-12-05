@@ -6,6 +6,9 @@
   表の構造: t2(表の領域・行と列の区切りの地図)+ 画像の罫線での確かめ・ページの傾き直し → OCR の行をセルに入れる(table_pipe.py)。
   関連判定の画面(/rel): 自由な文のクエリから、関連する文書とページを推定する(rel_demo.py。クエリを分けるモデル qsplit → 関連判定 r2。対象は検証データ C の 425 ページ)。
   分野ごとの決めごと(domain.py のプロファイル)は 2 つ目の引数か環境変数 OCR_PROFILE で選ぶ(既定 audit = 証跡向け。general = 証跡以外の業務文書向け)。画面には、ページごとの「苦手の目安」も出す。
+    auto を渡すと、ページごとに audit か general を選んで読む(auto_profile.py。小さい字のかたまりの割合が 0.2 以上なら general。管理簿 7-27 節)。画面に、どちらで読んだかと、測った割合を出す。
+    画面の「決めごと」のボタンで、選ばずに audit か general で読み直して比べられる。audit 用と general 用の読み取りを両方持つ(読んでいないときのメモリが、並べて読むプロセス 1 つあたり約 0.17 GB。読むときに増える量は、選ばれた決めごとのもの)。
+    audit・general に固定して起動したときも、測った割合と「自動ならどちらか」は画面に出す(読むのは固定した方)。
   ページを並べて読む(3 つ目の引数か環境変数 OCR_WORKERS=3 など): 読み取りと押印を、その数のプロセスにも持たせる(page_pool.py)。画面の「まとめて読む」で入れた複数のページだけ、そちらで同時に読む。読みは 1 ページずつのときと同じ。メモリはプロセス 1 つあたり general で約 1 GB。0(既定)= 今までどおり 1 ページずつ。
     1 ページだけ読むとき(画像を選ぶ・見本・ドロップ・貼り付け)は、並べて読む設定でも、今までどおりこのプロセスの 4 スレッドで読む(1 スレッドのプロセスに回すと、1 ページの待ちが 3 倍ほどに延びるため)。
 usage: python demo_app.py [PORT=8765] [PROFILE=audit] [WORKERS=0]   → ブラウザで http://localhost:8765 を開き、ページ画像(JPG / PNG)を入れる。画像は外部に送らない。"""
@@ -19,7 +22,11 @@ from seal_pipe import SealPipe
 from checks import OcrPlus, SealPlus
 import urllib.parse
 import domain
-PROF = domain.use_match(sys.argv[2] if len(sys.argv) > 2 else None)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
+import auto_profile as AP
+_arg = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("OCR_PROFILE"); AUTO = AP.is_auto(_arg)   # auto: ページごとに audit / general を選ぶ
+if AUTO: os.environ["OCR_PROFILE"] = "audit"   # 押印・苦手の目安・関連判定の書き方は、audit と general で同じなので、audit のものを使う
+PROF = domain.use_match("audit" if AUTO else _arg)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
+PNAME = "auto" if AUTO else PROF["name"]
 import rel_demo as RD
 import threading
 import table_pipe as TP
@@ -28,15 +35,16 @@ L, D = (f"models/g3f_lite_{LITE}/line_body.onnx" if LITE else "models/g3f_sp/lin
 L2 = f"models/g1_lite_{LITE}/line_body.onnx" if LITE else "models/g1_sp/line_body.onnx"
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
 WORKERS = int(sys.argv[3] if len(sys.argv) > 3 else os.environ.get("OCR_WORKERS", 0)); LOCK = threading.Lock()   # WORKERS > 0: 「まとめて読む」のページを、別のプロセス WORKERS 個で同時に読む(page_pool.py)
-PROFP = domain.without_models(PROF) if LITE else PROF   # LITE を指定したときは、プロファイルが決めた読み手(read.models)ではなく、指定の軽い読み手を使う
+_prof = lambda p: domain.without_models(p) if LITE else p   # LITE を指定したときは、プロファイルが決めた読み手(read.models)ではなく、指定の軽い読み手を使う
 OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); PP = None
 if WORKERS > 0:
     from page_pool import PagePool
-    PP = PagePool(WORKERS, PROF, LITE, seal=True)
-OCRP = OcrPlus(L, D, "models/c2/check.onnx", threads=4, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, profile=PROFP); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4, profile=PROF)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
+    PP = PagePool(WORKERS, "auto" if AUTO else PROF, LITE, seal=True)
+_mk = lambda p: OcrPlus(L, D, "models/c2/check.onnx", threads=4, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, profile=_prof(p))
+OCRP = AP.AutoPlus(_mk) if AUTO else _mk(PROF); SEALP = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4, profile=PROF)   # 2 人の読みが一致し、自信の最小が 0.99 以上の行は振り分けの採点を省く(管理簿 7-15)
 TF = TP.TableFinder("models/t2/t2.onnx", threads=2, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True); TF_LOCK = threading.Lock()   # 表の構造 t2 + 罫線のまとまりで表を分ける読み方(管理簿 7-23、7-24)
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
-_w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); OCRP(_w); SEALP(_w); TF(_w)   # 初回だけ遅いので先に 1 回動かす
+_w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); [OCRP(_w, force=n) for n in AP.NAMES] if AUTO else OCRP(_w); SEALP(_w); TF(_w)   # 初回だけ遅いので先に 1 回動かす
 
 
 from concurrent.futures import ThreadPoolExecutor
@@ -49,27 +57,31 @@ def timed(f, *a): t = time.time(); r = f(*a); return r, time.time() - t
 def png64(a): return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", a)[1].tobytes()).decode()
 
 
-def run(data, plus, pool=False):
-    """pool: 「まとめて読む」からの依頼(並べて読むプロセスがあれば、そちらで読む)。1 ページだけの依頼は、このプロセスの 4 スレッドで読む。"""
+def run(data, plus, pool=False, force=None):
+    """pool: 「まとめて読む」からの依頼(並べて読むプロセスがあれば、そちらで読む)。1 ページだけの依頼は、このプロセスの 4 スレッドで読む。
+    force: auto で起動したときだけ効く。"audit" か "general" を渡すと、選ばずにその決めごとで読む。"""
     t0 = time.time(); img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像として読めませんでした(JPG・PNG に対応。PDF は画像にしてから入れてください)"}
-    t_dec = time.time() - t0; info = {}; pooled = bool(plus and PP and pool)
+    t_dec = time.time() - t0; info = {}; pooled = bool(plus and PP and pool); kw = {"force": force} if AUTO and force in AP.NAMES else {}
     if pooled:
-        t = time.time(); r = PP.submit(img).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
+        t = time.time(); r = PP.submit(img, **kw).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
         ms = {"行の検出": T[0], "切り抜き": T[1], "行の確認": T[2], "読み取り": T[3], "抽出漏れの確認": T[4], "2 人目の読み": T[5], "振り分けと読み直し": T[6]}
     elif plus:
       with LOCK:   # 同時に届いた依頼は 1 ページずつ順に読む(読み取りの部品は 1 つなので)
-        OCRP.t = [0.0] * 7; SEALP.pipe.t = [0.0, 0.0]; t = time.time(); lines = OCRP(img, info, seal=SEALP); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印は、OCR の途中でページの向きが決まった時点から並行して探す(上下逆・横倒しのページは正しい向きにしてから)
+        OCRP.t = [0.0] * 7; SEALP.pipe.t = [0.0, 0.0]; t = time.time(); lines = OCRP(img, info, seal=SEALP, **kw); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印は、OCR の途中でページの向きが決まった時点から並行して探す(上下逆・横倒しのページは正しい向きにしてから)
         ms = {"行の検出": OCRP.t[0], "切り抜き": OCRP.t[1], "行の確認": OCRP.t[2], "読み取り": OCRP.t[3], "抽出漏れの確認": OCRP.t[4], "2 人目の読み": OCRP.t[5], "振り分けと読み直し": OCRP.t[6]}
     else:
       with LOCK:
         OCR.t = [0.0, 0.0, 0.0]; t = time.time(); lines = OCR(img); t_ocr = time.time() - t; SEAL.t = [0.0, 0.0]; t = time.time(); seals = SEAL(img); t_seal = time.time() - t; ms = {"行の検出": OCR.t[0], "切り抜き": OCR.t[1], "読み取り": OCR.t[2]}
     lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
+    route = info.get("route") if AUTO else None   # どちらの決めごとで読んだか(auto のとき)
+    if plus and not AUTO: t = time.time(); name, v = AP.choose(img); route = {"mode": "fixed", "picked": PROF["name"], "by_size": name, "small_share": round(v, 4), "threshold": AP.SHARE, "sec": round(time.time() - t, 4)}   # 固定で起動したときも、測った割合と「自動ならどちらか」は出す
+    if route and route["mode"] != "fixed": ms = {"振り分けの判定": route["sec"], **ms}
     t = time.time()
     with TF_LOCK: tables = TP.extract(TF, img, lines, info.get("side", False), info.get("up", False)); tinfo = dict(getattr(TF, "info", {}))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
     t_tab = time.time() - t
     for tb in tables: tb["csv"] = TP.to_csv(tb)
-    return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": PROF["name"], "workers": WORKERS if pooled else 0,
+    return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": route["picked"] if route else PROF["name"], "route": route, "workers": WORKERS if pooled else 0,
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
             "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000), "表の構造": round(t_tab * 1000)}}
 
@@ -88,7 +100,7 @@ class H(BaseHTTPRequestHandler):
             b = RD.image(int(self.path.rsplit("/", 1)[1])); self.send(b, "image/jpeg") if b else self.send(b"", "text/plain", 404)
         elif self.path.startswith("/page/"):
             f = os.path.join(HERE, "cpages", "%04d.jpg" % int(self.path.rsplit("/", 1)[1])); self.send(open(f, "rb").read(), "image/jpeg") if os.path.exists(f) else self.send(b"", "text/plain", 404)
-        elif self.path == "/info": self.send(json.dumps({"profile": PROF["name"], "workers": WORKERS, "lite": LITE, "models": {k: v and os.path.relpath(v, HERE).replace("\\", "/") for k, v in OCRP.models.items()}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
+        elif self.path == "/info": self.send(json.dumps({"profile": PNAME, "auto": AUTO, "threshold": AP.SHARE, "workers": WORKERS, "lite": LITE, "models": {k: v and os.path.relpath(v, HERE).replace("\\", "/") for k, v in OCRP.models.items()}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
         elif self.path == "/samples": self.send(json.dumps([os.path.basename(f) for f in SAMPLES]).encode(), "application/json")
         elif self.path.startswith("/sample/"):
             k = int(self.path.rsplit("/", 1)[1]); self.send(open(SAMPLES[k], "rb").read(), "image/jpeg") if 0 <= k < len(SAMPLES) else self.send(b"", "text/plain", 404)
@@ -114,7 +126,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(out, ensure_ascii=False).encode(), "application/json")
         if not self.path.startswith("/run"): return self.send(b"", "text/plain", 404)
         if n > 40 * 2 ** 20: return self.send(json.dumps({"error": "40 MB を超える画像は扱えません"}).encode(), "application/json")
-        try: out = run(self.rfile.read(n), "plus=0" not in self.path, "pool=1" in self.path)
+        try: out = run(self.rfile.read(n), "plus=0" not in self.path, "pool=1" in self.path, (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("profile") or [None])[0])
         except Exception as e: out = {"error": f"処理中にエラーが起きました: {e}"}
         self.send(json.dumps(out, ensure_ascii=False).encode(), "application/json")
 
