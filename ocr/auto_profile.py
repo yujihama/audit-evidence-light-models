@@ -94,5 +94,7 @@ class AutoPlus:
 if __name__ == "__main__":
     a = sys.argv[1:]; mode = a[a.index("--mode") + 1] if "--mode" in a else "size"; files = [f for f in a if f not in ("--mode", mode)]; A = AutoPlus(mode=mode)
     for f in files:
-        info = {}; lines = A(cv2.imread(f), info); r = info["route"]
+        img = cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR)   # 日本語のパスでも読めるように、ファイルを読んでから画像にする
+        if img is None: print(f"{f}: 画像として読めませんでした"); continue
+        info = {}; lines = A(img, info); r = info["route"]
         print(f"{f}: {r['picked']} で読んだ(小さい字のかたまり {r['small_share']:.3f}、" + (f"決めるのに {r['sec'] * 1000:.0f} ミリ秒、読むのに {info['sec']} 秒" if mode == "size" else f"自信のある字 audit {r['sure_each'][0]} / general {r['sure_each'][1]}、{r['sec_each'][0]} 秒 + {r['sec_each'][1]} 秒") + f")、行 {len(lines)}")
