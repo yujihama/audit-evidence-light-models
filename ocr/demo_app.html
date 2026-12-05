@@ -42,7 +42,8 @@ mark{background:#ffd9a8;color:inherit;border-radius:2px;padding:0 1px}#legend ma
 <script>
 const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,plus=true,last=null,force="",INFO={};
 const pct=v=>(v*100).toFixed(0)+"%";
-function routeText(q){if(!q)return "";const s=`小さい字のかたまりの割合 ${pct(q.small_share)}(基準 ${pct(q.threshold)}。以上なら general、未満なら audit)`;   // どちらの決めごとで読んだかの説明
+function routeText(q){if(!q)return "";   // どちらの決めごとで読んだかの説明
+ const s=q.why==="noisy"?`ごま塩の点が多いページです(黒い画素のうち孤立した点の割合 ${pct(q.noise)}。基準 ${pct(q.noise_threshold)} 以上)。点が小さい字に数えられるので、小さい字のかたまりの割合(${pct(q.small_share)})は使わず、audit を選びます`:`小さい字のかたまりの割合 ${pct(q.small_share)}(基準 ${pct(q.threshold)}。以上なら general、未満なら audit)。ごま塩の点の割合 ${pct(q.noise)}(基準 ${pct(q.noise_threshold)} 未満)`;
  if(q.mode==="auto")return `<b>振り分け: ${q.picked} で読みました。</b> ${s}`;
  if(q.mode==="forced")return `<b>${q.picked} に指定して読みました。</b> 自動で選ぶなら ${q.by_size} です。${s}`;
  if(q.mode==="both")return `<b>振り分け: ${q.picked} で読みました。</b> 両方で読み、自信をもって読めた字が多い方を取りました(audit ${q.sure_each[0]} 字 / general ${q.sure_each[1]} 字)`;
@@ -59,7 +60,7 @@ function mark(el,o){const t=[...o.text],df=o.diff||[];let p=0;el.textContent="";
  df.forEach(([a,b])=>{put(p,a,false);put(a,b,true);p=b});put(p,t.length,false)}
 function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の確認","抽出漏れの確認","2 人目の読み"]),q=r.route;
  $("route").style.display=q?"block":"none";$("route").className=q?"rt-"+q.picked:"";$("route").innerHTML=routeText(q);
- $("bar").innerHTML=(q?`<div class="tile rt rt-${q.picked}"><b>${q.picked}</b><span>${q.mode==="auto"||q.mode==="both"?"自動で選んだ決めごと":q.mode==="forced"?"指定した決めごと":"決めごと(固定)"}</span></div><div class="tile"><b>${pct(q.small_share)}</b><span>小さい字のかたまり</span></div>`:"")+Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
+ $("bar").innerHTML=(q?`<div class="tile rt rt-${q.picked}"><b>${q.picked}</b><span>${q.mode==="auto"||q.mode==="both"?"自動で選んだ決めごと":q.mode==="forced"?"指定した決めごと":"決めごと(固定)"}</span></div><div class="tile"><b>${pct(q.small_share)}</b><span>小さい字のかたまり</span></div><div class="tile"${q.why==="noisy"?' style="background:#fff1dc;border-color:#e0a04a"':""}><b>${pct(q.noise)}</b><span>ごま塩の点</span></div>`:"")+Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
  const nr=r.lines.filter(o=>o.src==="rec").length,nh=r.lines.filter(o=>o.reader==="hard").length,nc=r.lines.filter(o=>o.check).length;
  $("note").textContent=r.plus?`専門の確認役あり: 向きの判定 = ${r.side?"横倒し":"正立"}${r.up?"・上下逆":""} / 字ではないとして落とした枠 ${r.dropped.length} / 読み足した行 ${nr} / 読みにくい行の専門の読み手が読み直した行 ${nh} / 要確認の行 ${nc}(2 人目の読み手と食い違う、自信 0.9 未満、手書き・外国語と判定、のどれか)`+(r.quality&&r.quality.est_err!=null?` / このページの苦手の目安: ${r.quality.level}(読み誤りの見積もり 約 ${(r.quality.est_err*100).toFixed(0)}%、2 人の読みが食い違った字 ${r.quality.disagree_chars==null?"-":(r.quality.disagree_chars*100).toFixed(0)+"%"})`:""):"専門の確認役なし: 検出と読み取り、押印の切り出しだけの結果です";
  $("size").textContent=`${r.w}×${r.h} 画素`;$("nl").textContent=`${r.lines.length} 行`;$("ns").textContent=`${r.seals.length} 個`;
@@ -89,6 +90,6 @@ $("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.t
 $("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
 const FL={"":"決めごと: 自動で選ぶ",audit:"決めごと: audit で読む",general:"決めごと: general で読む"};
 $("force").onclick=e=>{force=force===""?"audit":force==="audit"?"general":"";e.target.textContent=FL[force];e.target.classList.toggle("on",force!=="");last&&go(last)};
-fetch("/info").then(r=>r.json()).then(i=>{INFO=i;if(i.auto){$("force").style.display="";$("force").textContent=FL[""]}$("prof").textContent=(i.auto?`ページごとに audit か general を選びます(小さい字のかたまりが ${pct(i.threshold)} 以上なら general)`:`決めごと: ${i.profile}(固定)`)+(i.lite?`(軽い読み手 ${i.lite})`:"")+(i.workers?` / まとめて読むときは同時に ${i.workers} ページ`:"");$("prof").title="使っているモデル: "+Object.entries(i.models).map(([k,v])=>k+" = "+v).join("、")}).catch(()=>{});
+fetch("/info").then(r=>r.json()).then(i=>{INFO=i;if(i.auto){$("force").style.display="";$("force").textContent=FL[""]}$("prof").textContent=(i.auto?`ページごとに audit か general を選びます(小さい字のかたまりが ${pct(i.threshold)} 以上なら general。ごま塩の点が多いページは audit)`:`決めごと: ${i.profile}(固定)`)+(i.lite?`(軽い読み手 ${i.lite})`:"")+(i.workers?` / まとめて読むときは同時に ${i.workers} ページ`:"");$("prof").title="使っているモデル: "+Object.entries(i.models).map(([k,v])=>k+" = "+v).join("、")}).catch(()=>{});
 fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML=a.map((n,k)=>`<button data-k="${k}">見本 ${k+1}</button>`).join(" ");[...$("samples").children].forEach(b=>b.onclick=async()=>go(await(await fetch("/sample/"+b.dataset.k)).blob()))});
 </script></body></html>
