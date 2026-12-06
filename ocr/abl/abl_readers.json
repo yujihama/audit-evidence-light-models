@@ -1,0 +1,1 @@
+{"name": "abl_readers", "read": {"models": {"main": "models/g3f_ctx_p100_r1/line_body.onnx", "hard": "models/h1_ctx_p100_r1/line_body.onnx", "second": "models/g1_ctx_p60_r1/line_body.onnx"}}}
