@@ -146,6 +146,7 @@ def run(work, name, engine="own", profile=None, det_limit=None, only=None, lite=
         from checks import OcrPlus
         kw = {}
         if profile is not None: kw["profile"] = profile
+        if lite: import domain; kw["profile"] = domain.without_models(profile)   # 軽い読み手を試すときは、プロファイルが決めた読み手ではなく、そちらを使う
         if det_limit is not None: kw["det_limit"] = det_limit
         L1, L2 = (f"models/g3f_lite_{lite}/line_body.onnx", f"models/g1_lite_{lite}/line_body.onnx") if lite else ("models/g3f_sp/line_body.onnx", "models/g1_sp/line_body.onnx")   # lite: 軽い読み手(管理簿 7-16)。p80・p70・p60・p50
         ocr = OcrPlus(L1, "models/d4/det.onnx", "models/c2/check.onnx", second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=2, batch_par=True, route_skip=0.99, **kw)

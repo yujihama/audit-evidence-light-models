@@ -1,0 +1,1 @@
+{"name": "abl_detect", "detect": {"limit": 2560, "model": "models/d5c_8k/det.onnx", "up": 1.5}}
