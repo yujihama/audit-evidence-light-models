@@ -13,7 +13,7 @@
         プロセスごとに audit 用と general 用の読み取りを両方持つ(読んでいないときのメモリが、プロセス 1 つあたり約 0.17 GB。読むときに増える量は、選ばれた決めごとのもの)。
       入力 = 画像(JPG・PNG など)、PDF、フォルダ(中の画像と PDF)。ページごとに OUT_DIR/<名前>.json(行の枠・文字・自信・要確認)と <名前>.txt(読んだ文)を書く。
   workers を指定しなければ、CPU のコア数と 3 の小さい方(メモリ 8 GB の PC で general が収まる数)。メモリに余裕があれば 4 以上にしてよい。"""
-import itertools, json, os, sys, threading, time
+import collections, itertools, json, os, sys, threading, time
 import multiprocessing as mp
 from concurrent.futures import Future
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +35,9 @@ def build(profile=None, lite="", seal=False, threads=1):
     return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=threads, profile=profile) if seal else None)
 
 
+_PDF = [None, None, None]
+
+
 def load(item):
     """入れられたもの → 画像の配列(BGR)"""
     import cv2, numpy as np
@@ -43,7 +46,11 @@ def load(item):
     elif isinstance(item, str): img = cv2.imdecode(np.fromfile(item, np.uint8), cv2.IMREAD_COLOR)   # 日本語のパスでも読めるように、ファイルを読んでから画像にする
     else:
         import pymupdf
-        f, k, dpi = item; pm = pymupdf.open(f)[k].get_pixmap(dpi=dpi, alpha=False); img = np.ascontiguousarray(np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1])
+        f, k, dpi = item; mt = os.path.getmtime(f)
+        if _PDF[0] != f or _PDF[1] != mt:
+            if _PDF[2] is not None: _PDF[2].close()
+            _PDF[0], _PDF[1], _PDF[2] = f, mt, pymupdf.open(f)
+        pm = _PDF[2][k].get_pixmap(dpi=dpi, alpha=False); img = np.ascontiguousarray(np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1])
     if img is None: raise ValueError("画像として読めませんでした")
     return img
 
@@ -51,8 +58,13 @@ def load(item):
 def _worker(cfg, qi, qo):
     try:
         os.chdir(HERE); sys.path.insert(0, HERE)
-        import pin, numpy as np
-        ocr, seal = build(**cfg); w = np.full((800, 600, 3), 255, np.uint8); ocr(w, {}, seal=seal) if seal else ocr(w)   # 初回だけ遅いので先に 1 回動かす
+        import pin, cv2, numpy as np
+        ocr, seal = build(**cfg); w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3)   # 初回だけ遅いので先に 1 回動かす
+        if hasattr(ocr, "pipes"):
+            for nm in ocr.names: ocr(w, {}, force=nm)
+            if seal: seal(w)
+        else:
+            ocr(w, {}, seal=seal) if seal else ocr(w)
         qo.put(("ready", os.getpid(), None))
     except Exception as e: qo.put(("ready", os.getpid(), repr(e))); return
     while True:
@@ -97,13 +109,25 @@ class PagePool:
 
     def map(self, items):
         """ページの一覧を読み、入れた順に結果を返す(読めなかったページは {"error": 理由})"""
-        for f in [self.submit(i) for i in items]:
+        it = iter(items); win = max(self.n * 2, self.n + 2); q = collections.deque()
+        for _ in range(win):
+            try: q.append(self.submit(next(it)))
+            except StopIteration: break
+        while q:
+            f = q.popleft()
+            try: nxt = next(it)
+            except StopIteration: nxt = None
+            else: q.append(self.submit(nxt))
             try: yield f.result()
             except Exception as e: yield {"error": str(e)}
 
     def close(self):
+        if getattr(self, "_closed", False): return
+        self._closed = True
         for _ in self.ps: self.qi.put(None)
-        for p in self.ps: p.join(timeout=10)
+        for p in self.ps:
+            p.join(timeout=10)
+            if p.is_alive(): p.terminate()
         self.qo.put(None)
         if getattr(self, "th", None): self.th.join(timeout=5)
 
@@ -153,7 +177,9 @@ if __name__ == "__main__":
         if "error" in r: print(name, "読めませんでした:", r["error"], flush=True); continue
         lines = reading_order(r["lines"]); info = r["info"]; n_ok += 1; tot += r["sec"]; picked[(info.get("route") or {}).get("picked")] = picked.get((info.get("route") or {}).get("picked"), 0) + 1
         seals = [{k: o[k] for k in ("box", "score", "level", "p_seal", "sure") if k in o} for o in info.get("seals", [])]
-        json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals, "route": info.get("route")}), open(os.path.join(out, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
-        open(os.path.join(out, name + ".txt"), "w", encoding="utf-8").write("\n".join(o["text"] for o in lines) + "\n")
+        with open(os.path.join(out, name + ".json"), "w", encoding="utf-8") as fj:
+            json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals, "route": info.get("route")}), fj, ensure_ascii=False)
+        with open(os.path.join(out, name + ".txt"), "w", encoding="utf-8") as ft:
+            ft.write("\n".join(o["text"] for o in lines) + "\n")
     T = time.time() - t1; pool.close()
     print(f"{n_ok} / {len(items)} ページを読みました: {T:.1f} 秒 = {T / max(n_ok, 1):.2f} 秒/ページ({3600 * n_ok / max(T, 1e-9):.0f} ページ/時)。1 ページの待ちの平均 {tot / max(n_ok, 1):.2f} 秒" + ("。振り分け: " + "、".join(f"{k} {v} ページ" for k, v in sorted(picked.items()) if k) if any(picked) else ""), flush=True)

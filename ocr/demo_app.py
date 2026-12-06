@@ -57,29 +57,61 @@ def timed(f, *a): t = time.time(); r = f(*a); return r, time.time() - t
 def png64(a): return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", a)[1].tobytes()).decode()
 
 
+def _rot_pts(pts, k, W, H):
+    pts = np.array(pts, np.float32).reshape(-1, 2)
+    for _ in range(k % 4): pts = np.stack([pts[:, 1], W - 1 - pts[:, 0]], 1); W, H = H, W
+    return pts
+
+
+def _finish_tables(tables, g_tab, shape, lines, side, up):
+    k = (1 if side else 0) + (2 if up else 0); H, W = shape; h2, w2 = g_tab.shape[:2]
+    back = lambda q: _rot_pts(q, (4 - k) % 4, w2, h2).round(1).tolist()
+    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    ol = sorted(({"box": _rot_pts(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (min(p[1] for p in o["box"]), min(p[0] for p in o["box"])))
+    grids = TP.assign(tables, ol); out = []
+    for t, gr in zip(tables, grids):
+        cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
+        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
+    return out
+
+
 def run(data, plus, pool=False, force=None):
     """pool: 「まとめて読む」からの依頼(並べて読むプロセスがあれば、そちらで読む)。1 ページだけの依頼は、このプロセスの 4 スレッドで読む。
     force: auto で起動したときだけ効く。"audit" か "general" を渡すと、選ばずにその決めごとで読む。"""
     t0 = time.time(); img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像として読めませんでした(JPG・PNG に対応。PDF は画像にしてから入れてください)"}
     t_dec = time.time() - t0; info = {}; pooled = bool(plus and PP and pool); kw = {"force": force} if AUTO and force in AP.NAMES else {}
+    f_choose = POOL.submit(timed, AP.choose, img) if (plus and not AUTO) else None
+    tab_state = [None, None]
     if pooled:
-        t = time.time(); r = PP.submit(img, **kw).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
+        t = time.time(); r = PP.submit(data, **kw).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
         ms = {"行の検出": T[0], "切り抜き": T[1], "行の確認": T[2], "読み取り": T[3], "抽出漏れの確認": T[4], "2 人目の読み": T[5], "振り分けと読み直し": T[6]}
     elif plus:
+      def _on_orient(side, up):
+          def _tf_job():
+              t1 = time.time()
+              with TF_LOCK: res = TF.oriented(img, side, up); ti = dict(getattr(TF, "info", {}))
+              return res[0], res[1], ti, time.time() - t1
+          tab_state[1] = (bool(side), bool(up)); tab_state[0] = POOL.submit(_tf_job)
       with LOCK:   # 同時に届いた依頼は 1 ページずつ順に読む(読み取りの部品は 1 つなので)
-        OCRP.t = [0.0] * 7; SEALP.pipe.t = [0.0, 0.0]; t = time.time(); lines = OCRP(img, info, seal=SEALP, **kw); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印は、OCR の途中でページの向きが決まった時点から並行して探す(上下逆・横倒しのページは正しい向きにしてから)
+        OCRP.t = [0.0] * 7; SEALP.pipe.t = [0.0, 0.0]; t = time.time(); lines = OCRP(img, info, seal=SEALP, on_orient=_on_orient, **kw); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印と表は、OCR の途中でページの向きが決まった時点から並行して探す
         ms = {"行の検出": OCRP.t[0], "切り抜き": OCRP.t[1], "行の確認": OCRP.t[2], "読み取り": OCRP.t[3], "抽出漏れの確認": OCRP.t[4], "2 人目の読み": OCRP.t[5], "振り分けと読み直し": OCRP.t[6]}
     else:
       with LOCK:
         OCR.t = [0.0, 0.0, 0.0]; t = time.time(); lines = OCR(img); t_ocr = time.time() - t; SEAL.t = [0.0, 0.0]; t = time.time(); seals = SEAL(img); t_seal = time.time() - t; ms = {"行の検出": OCR.t[0], "切り抜き": OCR.t[1], "読み取り": OCR.t[2]}
     lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
     route = info.get("route") if AUTO else None   # どちらの決めごとで読んだか(auto のとき)
-    if plus and not AUTO: t = time.time(); name, m = AP.choose(img); route = dict(m, mode="fixed", picked=PROF["name"], by_size=name, threshold=AP.SHARE, noise_threshold=AP.NOISE, junk_threshold=AP.JUNK, sec=round(time.time() - t, 4))   # 固定で起動したときも、測った割合と「自動ならどちらか」は出す
+    if f_choose is not None: (name, m), dt_c = f_choose.result(); route = dict(m, mode="fixed", picked=PROF["name"], by_size=name, threshold=AP.SHARE, noise_threshold=AP.NOISE, junk_threshold=AP.JUNK, sec=round(dt_c, 4))   # 固定で起動したときも、測った割合と「自動ならどちらか」は出す
     if route and route["mode"] != "fixed": ms = {"振り分けの判定": route["sec"], **ms}
-    t = time.time()
-    with TF_LOCK: tables = TP.extract(TF, img, lines, info.get("side", False), info.get("up", False)); tinfo = dict(getattr(TF, "info", {}))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
-    t_tab = time.time() - t
+    side, up = info.get("side", False), info.get("up", False)
+    if tab_state[0] is not None and tab_state[1] == (bool(side), bool(up)):
+        tables_raw, g_tab, tinfo, t_tab = tab_state[0].result()
+        t_a = time.time(); tables = _finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up); t_tab += time.time() - t_a
+    else:
+        if tab_state[0] is not None: tab_state[0].result()
+        t = time.time()
+        with TF_LOCK: tables = TP.extract(TF, img, lines, side, up); tinfo = dict(getattr(TF, "info", {}))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
+        t_tab = time.time() - t
     for tb in tables: tb["csv"] = TP.to_csv(tb)
     return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": route["picked"] if route else PROF["name"], "route": route, "workers": WORKERS if pooled else 0,
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],

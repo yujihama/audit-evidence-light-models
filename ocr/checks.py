@@ -19,19 +19,33 @@ def _nz(s):
 
 class LineChecker:
     def __init__(self, onnx, threads=4):
-        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
+        so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
 
     def __call__(self, crops):
         """行の切り抜き(高さ 32)の一覧 → 確率 [N, 3](字・正しい向き / 字・上下逆 / 字ではない)"""
-        out = np.zeros((len(crops), 3), np.float32); ex = np.zeros((len(crops), 4), np.float32); ex[:, 1] = 1.0; o = np.argsort([c.shape[1] for c in crops], kind="stable")   # ex = [手書きの確率, 日本語, 英数字, その他の言語]
-        for s in range(0, len(o), 64):
-            ids = o[s:s + 64]; w = (max(crops[i].shape[1] for i in ids) + 15) // 16 * 16; x = np.ones((len(ids), 1, 32, w), np.float32)
-            for k, i in enumerate(ids): x[k, 0, :, :crops[i].shape[1]] = crops[i].astype(np.float32) / 255.0
+        n = len(crops)
+        if not n: self.last = np.zeros((0, 4), np.float32); return np.zeros((0, 3), np.float32)
+        out = np.zeros((n, 3), np.float32); ex = np.zeros((n, 4), np.float32); ex[:, 1] = 1.0
+        widths = [c.shape[1] for c in crops]; o = np.argsort(widths, kind="stable"); inv255 = np.float32(1.0 / 255.0)   # ex = [手書きの確率, 日本語, 英数字, その他の言語]
+        idx = 0
+        while idx < n:
+            s = idx; w_cur = (widths[o[idx]] + 15) // 16 * 16; idx += 1
+            while idx < n and (idx - s) < 64:
+                nw = (widths[o[idx]] + 15) // 16 * 16
+                if (idx - s + 1) * nw > 16384: break
+                w_cur = nw; idx += 1
+            ids = o[s:idx]; w = w_cur; x = np.ones((len(ids), 1, 32, w), np.float32)
+            for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             lg = self.sess.run(None, {"image": x})[0]
             for k, i in enumerate(ids):
-                z = lg[k, :, :max(1, (crops[i].shape[1] + 3) // 4)].mean(1); sm = lambda v: np.exp(v - v.max()) / np.exp(v - v.max()).sum()
-                if len(z) == 3: out[i] = sm(z)
-                else: kd, od, sc = sm(z[:3]), sm(z[3:5]), sm(z[5:8]); out[i] = [(1 - kd[2]) * od[0], (1 - kd[2]) * od[1], kd[2]]; ex[i] = [kd[1] / max(1 - kd[2], 1e-6), sc[0], sc[1], sc[2]]
+                z = lg[k, :, :max(1, (widths[i] + 3) // 4)].mean(1)
+                if len(z) == 3:
+                    e = np.exp(z - z.max()); out[i] = e / e.sum()
+                else:
+                    e0 = np.exp(z[:3] - z[:3].max()); kd = e0 / e0.sum()
+                    e1 = np.exp(z[3:5] - z[3:5].max()); od = e1 / e1.sum()
+                    e2 = np.exp(z[5:8] - z[5:8].max()); sc = e2 / e2.sum()
+                    out[i] = [(1 - kd[2]) * od[0], (1 - kd[2]) * od[1], kd[2]]; ex[i] = [kd[1] / max(1 - kd[2], 1e-6), sc[0], sc[1], sc[2]]
         self.last = ex; return out
 
 
@@ -113,17 +127,17 @@ class Router:
     MAXW = 640   # v3 は行の先頭 640 画素までを見る(学習のときと同じ)
 
     def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None, fix=False, words=None):
-        so = ort_opts(threads); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, fix=fix, pool=pool, words=words); self.tau = tau
+        so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, fix=fix, pool=pool, words=words); self.tau = tau
         pos = {c: i + 1 for i, c in enumerate(chars)}; self.map = np.array([0] + [pos.get(c, len(chars) + 1) for c in chars2], np.int64)   # 2 人目の字種の番号を、主の読み手の番号に直す
 
     def score(self, cs, raw, raw2, t1, t2):
         """cs: 行の切り抜き、raw / raw2: 主・2 人目の(字種の番号, 自信)(コマごと)、t1 / t2: 主・2 人目の読み → 正しく読めた確率 [N]"""
-        p = np.zeros(len(cs), np.float32); o = np.argsort([c.shape[1] for c in cs], kind="stable")
+        p = np.zeros(len(cs), np.float32); o = np.argsort([c.shape[1] for c in cs], kind="stable"); inv255 = np.float32(1.0 / 255.0)
         for s in range(0, len(o), 64):
             ids = o[s:s + 64]; W = (min(max(cs[i].shape[1] for i in ids), self.MAXW) + 15) // 16 * 16; T = W // 2; B = len(ids); x = np.ones((B, 1, 32, W), np.float32); idx = np.zeros((B, T), np.int64); cf = np.zeros((B, T), np.float32); mk = np.zeros((B, T), np.float32); i2 = np.zeros((B, T), np.int64); c2 = np.zeros((B, T), np.float32); ex = np.zeros((B, 2), np.float32)
             for k, i in enumerate(ids):
-                a = cs[i][:, :W]; x[k, 0, :, :a.shape[1]] = a.astype(np.float32) / 255.0; n = min(T, len(raw[i][0])); idx[k, :n] = raw[i][0][:n]; cf[k, :n] = np.round(raw[i][1][:n] * 255) / 255.0; mk[k, :n] = 1
-                b = np.repeat(self.map[raw2[i][0]], 2)[:T]; i2[k, :len(b)] = b; c2[k, :len(b)] = np.round(np.repeat(raw2[i][1], 2)[:T] * 255) / 255.0; u, v = _wn(t1[i]), _wn(t2[i]); ex[k] = [float(u == v), _ratio(u, v)]   # 2 人目は 4 画素に 1 コマなので、2 倍に引き伸ばして主のコマに合わせる
+                a = cs[i][:, :W]; np.multiply(a, inv255, out=x[k, 0, :, :a.shape[1]], casting="unsafe"); n = min(T, len(raw[i][0])); idx[k, :n] = raw[i][0][:n]; cf[k, :n] = np.round(raw[i][1][:n] * 255) / 255.0; mk[k, :n] = 1
+                b = np.repeat(self.map[raw2[i][0]], 2)[:T]; i2[k, :len(b)] = b; c2[k, :len(b)] = np.round(np.repeat(raw2[i][1], 2)[:T] * 255) / 255.0; u, v = _wn(t1[i]), _wn(t2[i]); ex[k] = [float(u == v), _sim(u, v)]   # 2 人目は 4 画素に 1 コマなので、2 倍に引き伸ばして主のコマに合わせる
             p[ids] = self.sess.run(None, {"image": x, "idx": idx, "conf": cf, "mask": mk, "idx2": i2, "conf2": c2, "ex": ex})[0]
         return p
 
@@ -164,8 +178,11 @@ def doc_quality(pages, th=None):
     q["n_hard"] = sum(p["level"] == "苦手" for p in P); q["n_watch"] = sum(p["level"] == "注意" for p in P); q["level"] = "苦手" if q["est_err"] >= th["hard"] else "注意" if q["est_err"] >= th["watch"] else "ふつう"; return q
 
 
+_HOMOGLYPHS = frozenset("Oo0Il1|ー一カ力口ロタ夕")
+
+
 class OcrPlus:
-    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None):
+    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None, smart_skip=None):
         """profile: 分野ごとの決めごと(domain.py。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
           プロファイルが detect.model・read.models でモデルを決めているときは、line_onnx・det_onnx・second・route[1] より、そちらを使う(general がそう。audit は決めていないので、渡したものを使う)。
           渡した読み手を必ず使いたいとき(軽い読み手の試しなど)は、profile に domain.without_models(プロファイル) を渡す。
@@ -185,14 +202,20 @@ class OcrPlus:
         if rm.get("hard") and route: route = (route[0], mp(rm["hard"]))
         self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None}   # 実際に使うモデル(確かめ用)
         rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]; self.t2 = 0.0   # t2: 2 回目の行検出にかかった時間(判定を含む)
+        if smart_skip is None:
+            env_ss = os.environ.get("OCR_SMART_SKIP", "")
+            self.smart_skip = tuple(float(x) for x in env_ss.split(",")) if "," in env_ss else (False if env_ss == "0" else (0.999, 7.0))
+        else:
+            self.smart_skip = smart_skip
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
         self.second = LineReader(second, rt, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
         self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, pick(tau, "tau"), pool=bp, fix=fix, words=kw) if route and self.second else None
 
-    def __call__(self, bgr, info=None, seal=None):
-        """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。"""
-        info = {} if info is None else info; out = self._run(bgr, info, seal)
+    def __call__(self, bgr, info=None, seal=None, on_orient=None):
+        """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。
+        on_orient: (side, up) -> None を渡すと、向きが決まった時点で呼ばれる(表の先行起動用)。"""
+        info = {} if info is None else info; out = self._run(bgr, info, seal, on_orient=on_orient)
         if seal is not None and "seals" not in info: t = time.time(); info["seals"] = seal(bgr); info["t_seal"] = time.time() - t   # 行が 1 本も無いページは、向きを変えずに探す
         return out
 
@@ -203,39 +226,61 @@ class OcrPlus:
         else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0)) if why else None
         self.t2 += time.time() - t; return out
 
-    def _run(self, bgr, info, seal=None):
-        """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info = {} if info is None else info; info.update(side=False, up=False, dropped=[], second_det=why)   # second_det: 2 回目の検出をした理由(しなかったら None)
-        if len(Q) == 0: return []
+    def _select_second(self, cs, P, EX, rd0, cf0, raw1, margins):
+        """2 人目の読み手 g1 と振り分け v3 をかける行の番号を返す。"""
+        bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf)
+        if self.second_skip is not None:
+            need = [k for k in range(len(cs)) if not bad[k] and (not (raw1[k][0] > 0).any() or float(raw1[k][1][raw1[k][0] > 0].min()) < self.second_skip)]
+            self.nsec[0] += len(need); self.nsec[1] += len(cs); return bad, need
+        if self.smart_skip:
+            conf_th, margin_th = self.smart_skip if isinstance(self.smart_skip, tuple) else (0.995, 5.5)
+            need = []
+            for k in range(len(cs)):
+                if bad[k]: continue
+                r = raw1[k][0]; nb = r > 0
+                if (not nb.any() or cf0[k] < self.flag_conf or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5
+                        or float(raw1[k][1][nb].min()) < conf_th or float(margins[k]) < margin_th
+                        or not _HOMOGLYPHS.isdisjoint(rd0[k])):
+                    need.append(k)
+            self.nsec[0] += len(need); self.nsec[1] += len(cs); return bad, need
+        need = [k for k in range(len(cs)) if not bad[k]]
+        return bad, need
+
+    def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False):
+        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info.update(side=False, up=False, dropped=[], second_det=why)
+        if len(Q) == 0: return None
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
         back = (lambda q: np.stack([W0 - 1 - q[:, 1], q[:, 0]], 1)) if side else (lambda q: q)
         sp = self.vertical == "restack"; cr = [crop(G, q, self.pol, sp) for q in R]; keep = [k for k, c in enumerate(cr) if c is not None]; cs = [cr[k] for k in keep]; self.t[1] += time.time() - t
-        if not cs: return []
-        t = time.time(); P = self.chk(cs); wt = np.array([c.shape[1] for c in cs], np.float32); up = float((P[:, 1] * wt).sum()) > float((P[:, 0] * wt).sum())   # 向きは行の多数決(幅で重みづけ)
+        if not cs: return None
+        t = time.time(); P = self.chk(cs); wt = np.array([c.shape[1] for c in cs], np.float32); up = float((P[:, 1] * wt).sum()) > float((P[:, 0] * wt).sum())
         EX = self.chk.last
         if up: cs = [np.ascontiguousarray(c[::-1, ::-1]) for c in cs]; P = P[:, [1, 0, 2]]
         nflip = 0; fl = [False] * len(cs)
-        if self.flip <= 1.0 and len(cs) >= 2:   # 向きの違う行が混じるページ: 縦に近い行どうしの多数決で、行ごとに向きを決める
+        if self.flip <= 1.0 and len(cs) >= 2:
             cy = np.array([R[keep[k]][:, 1].mean() for k in range(len(cs))], np.float32); hh = float(np.median([np.linalg.norm(R[keep[k]][3] - R[keep[k]][0]) for k in range(len(cs))])); d = (P[:, 1] - P[:, 0]) * np.sqrt(wt); Wm = np.exp(-0.5 * ((cy[:, None] - cy[None]) / (4.0 * max(hh, 8.0))) ** 2); vote = Wm @ d
             for k in np.where((vote > 0) & (P[:, 0] < self.flip))[0]: cs[k] = np.ascontiguousarray(cs[k][::-1, ::-1]); P[k] = P[k, [1, 0, 2]]; EX[k] = EX[k]; fl[k] = True; nflip += 1
         info["line_flips"] = nflip; vert = [False] * len(cs)
-        if sp:   # 縦に長い枠: 縦組みの列かもしれないので、「横に倒した版」と「字ごとに切って横に並べ直した版」を両方読み、自信の高い方を使う
+        if sp:
             tall = [(k, a) for k, a in ((k, crop_restack(G, R[keep[k]], self.pol)) for k in range(len(cs)) if is_tall(R[keep[k]])) if a is not None]
             if tall:
                 alt = [np.ascontiguousarray(a[::-1, ::-1]) if (up != fl[k]) else a for k, a in tall]; c0 = self.read.run([cs[k] for k, _ in tall])[1]; c1 = self.read.run(alt)[1]
                 for (k, _), a, x0, x1 in zip(tall, alt, c0, c1):
                     if x1 > x0: cs[k] = a; vert[k] = True
             info["vertical"] = [len(tall), int(sum(vert))]
-        self.t[2] += time.time() - t; info.update(side=bool(side), up=bool(up)); fseal = _POOL.submit(seal.oriented, bgr, bool(side), bool(up)) if seal is not None else None
+        self.t[2] += time.time() - t; info.update(side=bool(side), up=bool(up))
+        fseal = _POOL.submit(seal.oriented, bgr, bool(side), bool(up)) if seal is not None else None
+        if on_orient is not None: on_orient(bool(side), bool(up))
 
-        def f_main(): t = time.time(); r = self.read.run(cs); self.t[3] += time.time() - t; return r
+        want_margin = bool(self.smart_skip and self.second and self.second_skip is None)
+        def f_main(): t = time.time(); r = self.read.run(cs, return_margin=want_margin); self.t[3] += time.time() - t; return r
 
         def f_second():
             if not self.second: return None
             t = time.time(); r = self.second.run(cs); self.t[5] += time.time() - t; return r
 
-        def f_recover():   # 抽出漏れの確認: どの行の箱にも入っていないインクを探し、字だと確かめられたものを読み足す
+        def f_recover():
             if not self.recover: return []
             t = time.time(); C = find_residual(G, R[keep]); res = []
             if len(C):
@@ -246,15 +291,32 @@ class OcrPlus:
                         r3, c3, _ = self.read.run([cc[k] for k in sel]); res = [{"box": [[round(float(v), 1) for v in p] for p in back(C[ok[k]])], "text": r, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None, "diff": None, "vert": False} for k, r, c in zip(sel, r3, c3) if r and c >= 0.5]
             self.t[4] += time.time() - t; return res
 
-        if self.second_skip is not None and self.second:   # 2 人目の読み手は、主の読み手の自信が低い行だけに使う(主の読みを待ってから)
-            if self.par: fm, fr = _POOL.submit(f_main), _POOL.submit(f_recover); (rd0, cf0, raw1), rec = fm.result(), fr.result()
-            else: (rd0, cf0, raw1), rec = f_main(), f_recover()
-            need = [k for k in range(len(cs)) if not (raw1[k][0] > 0).any() or float(raw1[k][1][raw1[k][0] > 0].min()) < self.second_skip]; self.nsec[0] += len(need); self.nsec[1] += len(cs)
-            t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t; sec = (list(rd0), list(cf0), [None] * len(cs))
+        run_sec_par = bool(self.second and not defer_second and self.second_skip is None and not self.smart_skip)
+        if self.par:
+            if run_sec_par:
+                fm, fs_, fr = _POOL.submit(f_main), _POOL.submit(f_second), _POOL.submit(f_recover)
+                mres, sec, rec = fm.result(), fs_.result(), fr.result()
+            else:
+                fm, fr = _POOL.submit(f_main), _POOL.submit(f_recover)
+                mres, rec = fm.result(), fr.result(); sec = None
+        else:
+            mres = f_main(); sec = f_second() if run_sec_par else None; rec = f_recover()
+        if want_margin: rd0, cf0, raw1, margins = mres
+        else: rd0, cf0, raw1 = mres; margins = None
+        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, sec=sec, rec=rec, fseal=fseal, side=bool(side), up=bool(up))
+
+    def _run_stage2(self, st, info):
+        if st is None: return []
+        Q, keep, P, EX, cs, vert = st["Q"], st["keep"], st["P"], st["EX"], st["cs"], st["vert"]
+        rd0, cf0, raw1, margins, sec, rec, fseal = st["rd0"], st["cf0"], st["raw1"], st["margins"], st["sec"], st["rec"], st["fseal"]
+        if sec is None and self.second:
+            bad, need = self._select_second(cs, P, EX, rd0, cf0, raw1, margins)
+            t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t
+            sec = (list(rd0), list(cf0), [None] * len(cs))
             for j, k in enumerate(need): sec[0][k] = r[0][j]; sec[1][k] = r[1][j]; sec[2][k] = r[2][j]
-        elif self.par: fs = [_POOL.submit(f) for f in (f_main, f_second, f_recover)]; (rd0, cf0, raw1), sec, rec = [f.result() for f in fs]   # 3 つは互いの結果を待たないので同時に動かす
-        else: (rd0, cf0, raw1), sec, rec = f_main(), f_second(), f_recover()
-        bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf); good = [k for k in range(len(cs)) if not bad[k]]; vf = lambda k, s_: fix_vertical(s_) if vert[k] and s_ else s_; rd = [vf(k, rd0[k]) for k in good]; cf = [cf0[k] for k in good]   # 「字ではない」かつ読み取りの自信も低い行だけ落とす
+        else:
+            bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf)
+        good = [k for k in range(len(cs)) if not bad[k]]; vf = lambda k, s_: fix_vertical(s_) if vert[k] and s_ else s_; rd = [vf(k, rd0[k]) for k in good]; cf = [cf0[k] for k in good]   # 「字ではない」かつ読み取りの自信も低い行だけ落とす
         r2 = [vf(k, sec[0][k]) for k in good] if sec else [None] * len(good); tr = str.maketrans('O○×~□▲【】', '00X-口A[]') if self.loose else {}; same = lambda a, b: b is None or _nz(a).translate(tr) == _nz(b).translate(tr)
         pok = [None] * len(good); who = ["main"] * len(good)
         mc = [(lambda r: round(float(r[1][r[0] > 0].min()), 3) if (r[0] > 0).any() else 0.0)(raw1[k]) for k in good]   # 主の読み手の、いちばん自信の低い字
@@ -273,9 +335,15 @@ class OcrPlus:
             self.t[6] += time.time() - t
         out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]   # agree: 2 人目の読みと合ったか(2 人目が読んでいなければ None)。sim: 字の単位で同じ割合。diff: 2 人目と食い違う字の位置。vert: 縦組みの列として読んだ行
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
-        if fseal is not None: info["seals"], info["t_seal"] = fseal.result()
+        if fseal is not None and "seals" not in info: info["seals"], info["t_seal"] = fseal.result()
         info["quality"] = page_quality(out + rec, self.profile["quality"])   # このページがどれだけ苦手そうか(正解なしで分かる目安)
         return out + rec
+
+    def _run(self, bgr, info, seal=None, on_orient=None):
+        """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
+        info = {} if info is None else info
+        st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False)
+        return self._run_stage2(st, info)
 
 
 class SealChecker:
@@ -283,7 +351,7 @@ class SealChecker:
     def __init__(self, onnx, threads=4):
         """onnx: モデルのファイル。一覧で渡すと、それぞれの確率の平均を使う(2 つの目で見る)。"""
         self.more = [SealChecker(f, threads) for f in onnx[1:]] if isinstance(onnx, (list, tuple)) else []; onnx = onnx[0] if isinstance(onnx, (list, tuple)) else onnx
-        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128   # モデルが求める入力の大きさ(s3b〜s3d は 128、s3e は 160)
+        so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128   # モデルが求める入力の大きさ(s3b〜s3d は 128、s3e は 160)
 
     def __call__(self, items):
         if not items: return items

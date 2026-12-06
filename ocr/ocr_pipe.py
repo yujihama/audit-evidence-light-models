@@ -2,16 +2,38 @@
   行の検出 = 自作の検出モデル(det.onnx)。読み取り = 自作の行モデル(line_fast.onnx と、同じ場所の chars.txt)。PP-OCRv5 などの外部の OCR 部品は使わない。
 usage(単体): python ocr_pipe.py LINE.onnx DET.onnx IMAGE [IMAGE ...]   → 読んだ行を表示し、IMAGE と同じ場所に *.ocr.json を書く
   DET.onnx の代わりに pp と書くと、検出だけ PP-OCRv5(rapidocr が必要)を使う(比較用)。"""
-import json, os, re, sys, time
+import json, math, os, re, sys, time
 import numpy as np, cv2, onnxruntime as ort
 
 
-def ort_opts(threads):
+_ENV_ALLOC = False
+
+
+def _ensure_env_arena():
+    global _ENV_ALLOC
+    if _ENV_ALLOC: return
+    _ENV_ALLOC = True
+    try:
+        mi = ort.OrtMemoryInfo("Cpu", ort.OrtAllocatorType.ORT_ARENA_ALLOCATOR, 0, ort.OrtMemType.DEFAULT)
+        cfg = ort.OrtArenaCfg({"arena_extend_strategy": 0, "initial_chunk_size_bytes": 1024 * 1024, "max_power_of_two_extend_bytes": 32 * 1024 * 1024, "max_dead_bytes_per_chunk": 8 * 1024 * 1024})
+        ort.create_and_register_allocator(mi, cfg)
+    except Exception:
+        pass
+
+
+def ort_opts(threads, arena=None):
     """onnxruntime のセッション設定。計算の合間にスレッドが空回りして待つ動き(既定で有効)を止める。止めると CPU の使用量が大きく減る(待ち時間はほぼ変わらない)。ORT_SPIN=1 で今までどおり。
-    計算に使ったメモリは毎回返す(メモリ 8GB の PC でも動くように。OCR_LOWMEM=0 で、取っておく動きに戻る。速いがメモリを 2 倍以上使う)。"""
+    計算に使ったメモリは毎回返す(メモリ 8GB の PC でも動くように。OCR_LOWMEM=0 で、全モデルで取っておく動きに戻る)。
+    既定(OCR_LOWMEM=1)では、行など小さな固定高さモデル(arena=True)のみ共有かつ上限付きの環境アリーナを使い、巨大なページ全体の検出モデルだけ毎回返して最大メモリを抑えつつ速度を取り戻す。"""
     so = ort.SessionOptions(); so.intra_op_num_threads = threads
     if os.environ.get("ORT_SPIN", "0") != "1": so.add_session_config_entry("session.intra_op.allow_spinning", "0"); so.add_session_config_entry("session.inter_op.allow_spinning", "0")
-    if os.environ.get("OCR_LOWMEM", "1") != "0": so.enable_cpu_mem_arena = False   # メモリを抑える(標準): 計算に使ったメモリを、次の計算のために取っておかずに毎回返す(全部のモデル)。読みは変わらない。取っておく動き(OCR_LOWMEM=0)に比べて最大メモリが半分以下になり、時間は 1〜3 割増える(管理簿 7-20)
+    lm = os.environ.get("OCR_LOWMEM", "1")
+    use_arena = (lm == "0") or (bool(arena) and lm not in ("2", "strict"))
+    if not use_arena:
+        so.enable_cpu_mem_arena = False
+    elif lm != "0":
+        _ensure_env_arena()
+        so.add_session_config_entry("session.use_env_allocators", "1")
     return so
 
 
@@ -200,10 +222,12 @@ def tidy(a):
     if h < 10 or w < 10: return a
     thr = min(cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0], 200); b = a < thr
     if not b.any() or b.all(): return a
-    bg = int(np.median(a[~b])); a = a.copy(); k = max(1, int(0.3 * h)); rows = (b.mean(1) > 0.7) & b[:, :2].any(1) & b[:, -2:].any(1); rows[k:h - k] = False   # 「一」などを消さないよう、上下 3 割の範囲だけ見る
-    if rows.any(): rows = np.convolve(rows, np.ones(3), "same") > 0; a[rows] = bg; b[rows] = False
-    k = max(1, int(0.2 * w)); cols = (b.mean(0) > 0.9) & b[:2].any(0) & b[-2:].any(0); cols[k:w - k] = False
-    if cols.any(): cols = np.convolve(cols, np.ones(3), "same") > 0; a[:, cols] = bg; b[:, cols] = False
+    k = max(1, int(0.3 * h)); rows = (b.mean(1) > 0.7) & b[:, :2].any(1) & b[:, -2:].any(1); rows[k:h - k] = False   # 「一」などを消さないよう、上下 3 割の範囲だけ見る
+    k2 = max(1, int(0.2 * w)); cols = (b.mean(0) > 0.9) & b[:2].any(0) & b[-2:].any(0); cols[k2:w - k2] = False
+    if rows.any() or cols.any():
+        bg = int(np.median(a[~b])); a = a.copy()
+        if rows.any(): rows = np.convolve(rows, np.ones(3), "same") > 0; a[rows] = bg; b[rows] = False
+        if cols.any(): cols = np.convolve(cols, np.ones(3), "same") > 0; a[:, cols] = bg; b[:, cols] = False
     if not TRIM: return a
     r = b.sum(1); idx = np.where(r > 0)[0]
     if len(idx) == 0: return a
@@ -227,15 +251,39 @@ def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] 
 
 
 def _warp(g, q, short_pad):
-    q = np.array(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
+    q = np.asarray(q, np.float32)
+    dx0, dy0 = float(q[1, 0] - q[0, 0]), float(q[1, 1] - q[0, 1])
+    dx1, dy1 = float(q[2, 0] - q[3, 0]), float(q[2, 1] - q[3, 1])
+    dx2, dy2 = float(q[3, 0] - q[0, 0]), float(q[3, 1] - q[0, 1])
+    dx3, dy3 = float(q[2, 0] - q[1, 0]), float(q[2, 1] - q[1, 1])
+    w = max(math.hypot(dx0, dy0), math.hypot(dx1, dy1)); h = max(math.hypot(dx2, dy2), math.hypot(dx3, dy3))
     if h < 6 or w < 6: return None, w, h
-    pad = 0.08 * (min(w, h) if short_pad else h); M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32))
-    return cv2.warpPerspective(g, M, (int(w + 2 * pad), int(h + 2 * pad)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), w, h
+    pad = 0.08 * (min(w, h) if short_pad else h); ow, oh = int(w + 2 * pad), int(h + 2 * pad)
+    if ow < 1 or oh < 1: return None, w, h
+    if abs(dy0) < 0.05 and abs(dy1) < 0.05 and abs(dx2) < 0.05 and abs(dx3) < 0.05 and dx0 > 0 and dy2 > 0:
+        sx, sy = float(q[0, 0]) - pad, float(q[0, 1]) - pad; ix, iy = int(round(sx)), int(round(sy))
+        if abs(sx - ix) < 0.15 and abs(sy - iy) < 0.15 and abs(w - (ow - 2 * pad)) < 0.5:
+            H, W = g.shape[:2]; cx0, cy0 = max(0, ix), max(0, iy); cx1, cy1 = min(W, ix + ow), min(H, iy + oh)
+            if cx1 > cx0 and cy1 > cy0:
+                sub = g[cy0:cy1, cx0:cx1]; top, bot = cy0 - iy, (iy + oh) - cy1; left, right = cx0 - ix, (ix + ow) - cx1
+                if top or bot or left or right: return cv2.copyMakeBorder(sub, top, bot, left, right, cv2.BORDER_REPLICATE), w, h
+                return np.ascontiguousarray(sub), w, h
+    H, W = g.shape[:2]; m = int(math.ceil(pad)) + 2
+    x0 = max(0, int(math.floor(float(q[:, 0].min()))) - m); y0 = max(0, int(math.floor(float(q[:, 1].min()))) - m)
+    x1 = min(W, int(math.ceil(float(q[:, 0].max()))) + m + 1); y1 = min(H, int(math.ceil(float(q[:, 1].max()))) + m + 1)
+    if x1 > x0 and y1 > y0:
+        ql = q - np.array([x0, y0], np.float32); M = cv2.getPerspectiveTransform(ql, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32))
+        return cv2.warpPerspective(g[y0:y1, x0:x1], M, (ow, oh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), w, h
+    M = cv2.getPerspectiveTransform(q, np.array([[pad, pad], [w + pad, pad], [w + pad, h + pad], [pad, h + pad]], np.float32))
+    return cv2.warpPerspective(g, M, (ow, oh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), w, h
 
 
 def is_tall(q):
     """縦に長い枠か(crop が横に倒す枠)。"""
-    q = np.asarray(q, np.float32); w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3])); h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1])); return bool(h > 1.6 * w and h > 48)
+    q = np.asarray(q, np.float32)
+    w = max(math.hypot(float(q[1, 0] - q[0, 0]), float(q[1, 1] - q[0, 1])), math.hypot(float(q[2, 0] - q[3, 0]), float(q[2, 1] - q[3, 1])))
+    h = max(math.hypot(float(q[3, 0] - q[0, 0]), float(q[3, 1] - q[0, 1])), math.hypot(float(q[2, 0] - q[1, 0]), float(q[2, 1] - q[1, 1])))
+    return bool(h > 1.6 * w and h > 48)
 
 
 def crop(g, q, pol="median", short_pad=False):
@@ -368,7 +416,7 @@ class LineReader:
     def __init__(self, onnx, threads=4, fix=False, pool=None, words=None):
         """pool: スレッドの集まり(concurrent.futures)を渡すと、行のまとまり(32 本ずつ)を同時に読む。
         fix: 読んだ後の直し(規則)。False = なし(既定。2026-12-05 から。モデルが読んだ字をそのまま返す)、True = kana → o0 の順(2026-12-05 までの既定)、名前の一覧(例 ["kana"])= その順にかける。"""
-        self.pool = pool; so = ort_opts(threads);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        self.pool = pool; so = ort_opts(threads, arena=True);self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]   # words: 分野の語(fix に "words" があるときだけ使う)
         self.head = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:   # 門番の点数が tau を超えたコマだけ字種を判定し、残りは空白とする
@@ -383,29 +431,66 @@ class LineReader:
 
     def __call__(self, crops): out, conf, self.raw = self.run(crops); return out, conf
 
-    def run(self, crops):
-        """→ (文字の一覧, 自信の一覧, コマごとの (字種の番号, 自信) の一覧)。複数のスレッドから同時に呼んでよい。"""
-        out = [""] * len(crops); conf = np.zeros(len(crops)); raw_ = [None] * len(crops); order_ =np.argsort([c.shape[1] for c in crops], kind="stable")
-        def one(s):   # 幅の近い行 32 本をまとめて読む
-            ids = order_[s:s + 32]; w = (max(crops[i].shape[1] for i in ids) + 15) // 16 * 16; x = np.ones((len(ids), 1, 32, w), np.float32)
-            for k, i in enumerate(ids): x[k, 0, :, :crops[i].shape[1]] = crops[i].astype(np.float32) / 255.0
+    def run(self, crops, return_margin=False):
+        """→ (文字の一覧, 自信の一覧, コマごとの (字種の番号, 自信) の一覧)。return_margin=True のとき各行の最小 top-2 ロジット差の一覧も返す。複数のスレッドから同時に呼んでよい。"""
+        n_crops = len(crops)
+        if not n_crops:
+            res = ([], np.zeros(0), [])
+            return (*res, np.zeros(0, np.float32)) if return_margin else res
+        widths = [c.shape[1] for c in crops]
+        out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None
+        order_ = np.argsort(widths, kind="stable")
+        pad = 8 if self.head is not None else 0
+        buckets = []; idx = 0; PIX_BUDGET = 8192; MAX_B = 64; MAX_WASTE = 0.16
+        while idx < n_crops:
+            s = idx; sum_w = widths[order_[idx]]; w_cur = (sum_w + pad + 15) // 16 * 16; idx += 1
+            while idx < n_crops and (idx - s) < MAX_B:
+                wi = widths[order_[idx]]; nw = (wi + pad + 15) // 16 * 16; cnt = idx - s + 1
+                if cnt * nw > PIX_BUDGET: break
+                if nw > w_cur and cnt >= 4 and (cnt * nw - (sum_w + wi)) > MAX_WASTE * (sum_w + wi): break
+                sum_w += wi; w_cur = nw; idx += 1
+            buckets.append((order_[s:idx], w_cur))
+        inv255 = np.float32(1.0 / 255.0)
+
+        def one(bucket):   # 幅の近い行をピクセル予算でまとめて読む
+            ids, w = bucket; x = np.ones((len(ids), 1, 32, w), np.float32)
+            for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             o = self.sess.run(None, {"image": x})
+            mg = None
             if self.head is not None:
                 f, zb = o; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)   # 門番が通さなかったコマは「自信のある空白」とみなす(振り分け v3 の入力を全コマ計算の版に近づける)
                 m = zb > tau
-                for k, i in enumerate(ids): m[k, min(T, (crops[i].shape[1] * T + w - 1) // w + 1):] = False
-                self.nc[0] += int(m.sum()); self.nc[1] += int(sum(min(T, (crops[i].shape[1] * T + w - 1) // w + 1) for i in ids))
-                if m.any(): z = f.transpose(0, 2, 1)[m] @ W + b; j = z.argmax(1); z -= z[np.arange(len(j)), j][:, None]; lg[m] = j; pm[m] = 1.0 / np.exp(z).sum(1)
+                ns = [min(T, (widths[i] * T + w - 1) // w + 1) for i in ids]
+                for k, n in enumerate(ns): m[k, n:] = False
+                n_act = int(m.sum()); self.nc[0] += n_act; self.nc[1] += sum(ns)
+                if n_act:
+                    z = f.transpose(0, 2, 1)[m] @ W + b
+                    if return_margin:
+                        top2 = np.partition(z, -2, axis=1)[:, -2:]
+                        mg = np.full(zb.shape, np.float32(1e9), np.float32); mg[m] = top2[:, 1] - top2[:, 0]
+                        mx = top2[:, 1:2]
+                    else:
+                        mx = z.max(1, keepdims=True)
+                    j = z.argmax(1); z -= mx; np.exp(z, out=z); lg[m] = j; pm[m] = np.float32(1.0) / z.sum(1)
             elif len(o) == 2: lg, pm = o
-            else: raw = o[0]; e = np.exp(raw - raw.max(1, keepdims=True)); pm = (e / e.sum(1, keepdims=True)).max(1); lg = raw.argmax(1)
+            else:
+                raw = o[0]
+                if return_margin:
+                    top2 = np.partition(raw, -2, axis=1)[:, -2:, :]
+                    mg = top2[:, 1, :] - top2[:, 0, :]
+                    mx = top2[:, 1:2, :]
+                else:
+                    mx = raw.max(1, keepdims=True)
+                e = np.exp(raw - mx); pm = (e / e.sum(1, keepdims=True)).max(1); lg = raw.argmax(1)
             T = lg.shape[1]
             for k, i in enumerate(ids):
-                n = min(T, (crops[i].shape[1] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
+                n = min(T, (widths[i] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
                 raw_[i] = (row, pm[k][:n]); out[i] = self._fix("".join(t)); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
-        starts = range(0, len(order_), 32)
-        if self.pool is not None and len(starts) > 1: list(self.pool.map(one, starts))   # まとまりごとに同時に読む
-        else: [one(s) for s in starts]
-        return out, conf, raw_
+                if return_margin:
+                    margins[i] = float(mg[k][:n][nb].min()) if (mg is not None and nb.any()) else 0.0
+        if self.pool is not None and len(buckets) > 1: list(self.pool.map(one, buckets))   # まとまりごとに同時に読む
+        else: [one(b) for b in buckets]
+        return (out, conf, raw_, margins) if return_margin else (out, conf, raw_)
 
 
 def read_page(g, boxes, reader, t=None, info=None):
