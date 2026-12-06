@@ -8,13 +8,17 @@ import numpy as np, cv2
 from ocr_pipe import LineDet, crop
 from checks import LineChecker, order
 TableFinder = __import__(os.environ.get("TPMOD", "table_pipe")).TableFinder
-GT = {int(k): v for k, v in json.load(open(sys.argv[2], encoding="utf-8")).items()}; C = json.load(open("../ctest/c_eval.json", encoding="utf-8"))["rows"]; OUT = sys.argv[3] if len(sys.argv) > 3 else None
-TF = TableFinder(sys.argv[1].split(","), mix=json.loads(os.environ["MIX"]) if os.environ.get("MIX") else None, threads=4, th_sep=float(os.environ.get("TH_SEP", 0.3)), th_merge=float(os.environ.get("TH_MERGE", 0.25)), th_reg=float(os.environ.get("TH_REG", 0.5)), min_mean=float(os.environ.get("MIN_MEAN", 0)), q=float(os.environ["Q"]) if os.environ.get("Q") else None, lines=os.environ.get("LINES") == "1", line_cov=float(os.environ.get("LCOV", 0.6)), add_lines=os.environ.get("ADDL", "1") == "1", agree=float(os.environ.get("AGREE", 0.6)), grow_r=float(os.environ.get("GROWR", 0.7)), keep_cov=float(os.environ.get("KEEPC", 0.2)), split=os.environ.get("SPLIT", "1") == "1", deskew=os.environ.get("DESKEW", "1") == "1", photo_dark=float(os.environ.get("PHOTO", 40)), **json.loads(os.environ.get("KW", "{}"))); det = LineDet("models/d4/det.onnx"); chk = LineChecker("models/c2/check.onnx")
-part = os.environ.get("PART", ""); ORI = "tablegt/orient.json"; ori = json.load(open(ORI)) if os.path.exists(ORI) else {}
+EV = os.environ.get("EV_DIR", r"C:\Users\nyham\evidence_gpu")
+_p = lambda rel: rel if os.path.exists(rel) else os.path.join(EV, "ocr", rel)
+GT = {int(k): v for k, v in json.load(open(_p(sys.argv[2]), encoding="utf-8")).items()}; C = json.load(open("../ctest/c_eval.json" if os.path.exists("../ctest/c_eval.json") else os.path.join(EV, "ctest", "c_eval.json"), encoding="utf-8"))["rows"]; OUT = sys.argv[3] if len(sys.argv) > 3 else None
+TF = TableFinder(sys.argv[1].split(","), mix=json.loads(os.environ["MIX"]) if os.environ.get("MIX") else None, threads=4, th_sep=float(os.environ.get("TH_SEP", 0.3)), th_merge=float(os.environ.get("TH_MERGE", 0.25)), th_reg=float(os.environ.get("TH_REG", 0.5)), min_mean=float(os.environ.get("MIN_MEAN", 0)), q=float(os.environ["Q"]) if os.environ.get("Q") else None, lines=os.environ.get("LINES") == "1", line_cov=float(os.environ.get("LCOV", 0.6)), add_lines=os.environ.get("ADDL", "1") == "1", agree=float(os.environ.get("AGREE", 0.6)), grow_r=float(os.environ.get("GROWR", 0.7)), keep_cov=float(os.environ.get("KEEPC", 0.2)), split=os.environ.get("SPLIT", "1") == "1", deskew=os.environ.get("DESKEW", "1") == "1", photo_dark=float(os.environ.get("PHOTO", 40)), **json.loads(os.environ.get("KW", "{}"))); det = chk = None
+part = os.environ.get("PART", ""); ORI = _p("tablegt/orient.json"); ori = json.load(open(ORI)) if os.path.exists(ORI) else {}
 
 
 def orient(g):
     """本体(checks.OcrPlus)と同じ向きの判定 → (横倒し, 上下逆)"""
+    global det, chk
+    if det is None: det = LineDet("models/d4/det.onnx"); chk = LineChecker("models/c2/check.onnx")
     Q = det(g)
     if len(Q) == 0: return False, False
     bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q
@@ -68,7 +72,7 @@ S = collections.Counter(); per = []; changed = False; unm = []
 for i, g in sorted(GT.items()):
     dev = int(hashlib.md5(C[i]["file"].encode()).hexdigest(), 16) % 2 == 0
     if part and (part == "dev") != dev: continue
-    im = cv2.imread(f"cpages/{i:04d}.jpg", cv2.IMREAD_GRAYSCALE); H, W = im.shape
+    im = cv2.imread(_p(f"cpages/{i:04d}.jpg"), cv2.IMREAD_GRAYSCALE); H, W = im.shape
     if PERT: im = perturb(im, i)
     if str(i) not in ori: ori[str(i)] = orient(im); changed = True
     side, up = ori[str(i)]; k = (1 if side else 0) + (2 if up else 0); pred, _ = TF.oriented(im, side, up)
@@ -88,7 +92,7 @@ for i, g in sorted(GT.items()):
     S["対応した表のうち罫線のまとまり"] += sum(bool(pred[b].get("ruled")) for _, b in mt); unm += [(i, "対応", False, 1.0, [round(v) for v in pred[b]["box"]], pred[b]["n_rows"], pred[b]["n_cols"], round(pred[b].get("reg", 0), 2)) for _, b in mt if not pred[b].get("ruled")]
     for a, b in mt: dr = pred[b]["n_rows"] - gt[a]["n_rows"]; dc = pred[b]["n_cols"] - gt[a]["n_cols"]; S["行数の差 " + ("0" if dr == 0 else "+" if dr > 0 else "-")] += 1; S["列数の差 " + ("0" if dc == 0 else "+" if dc > 0 else "-")] += 1
     S["ページまるごと正解"] += len(mt) == len(gt) == len(pred) and all(p[2] for p in per if p[0] == i)
-if changed: json.dump(ori, open(ORI, "w"))
+if changed and os.path.exists("tablegt"): json.dump(ori, open("tablegt/orient.json", "w"))
 n = S; pr = lambda a, b: a / max(b, 1)
 print(f"ページ {n['ページ']}(PART={part or '全部'}, TH_SEP={TF.th_sep}, TH_MERGE={TF.th_merge})")
 print(f"  表: 正解 {n['正解の表']}、見つけた {n['見つけた表']}、対応 {n['対応した表']} → 再現率 {pr(n['対応した表'], n['正解の表']):.1%}、適合率 {pr(n['対応した表'], n['見つけた表']):.1%}")
