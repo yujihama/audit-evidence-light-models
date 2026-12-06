@@ -6,6 +6,9 @@ from PIL import Image, ImageDraw, ImageFont
 import gen_codex as GC
 S = GC.S; FD = "C:/Windows/Fonts/"
 PRINT = [f for f in ("BIZ-UDGothicR.ttc", "BIZ-UDMinchoM.ttc", "msgothic.ttc", "msmincho.ttc", "meiryo.ttc", "YuGothM.ttc", "yumin.ttf") if os.path.exists(FD + f)]; HAND = [f for f in ("HGRGY.TTC", "HGRSKP.TTF", "HGRKK.TTC", "UDDigiKyokashoN-R.ttc") if os.path.exists(FD + f)]
+if os.environ.get("FONT_DIR"):   # 利用条件のはっきりした書体だけで描く(free_fonts.py。docs/release_checklist.md)
+    import free_fonts
+    FD = ""; _jp, _lat, HAND = free_fonts.listing(os.environ["FONT_DIR"]); PRINT = [f for f, _ in _jp if f not in HAND]
 COLS = ["品番", "品名", "数量", "金額"]
 
 

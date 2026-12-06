@@ -6,7 +6,8 @@ import pin
 import numpy as np, cv2
 from seal_pipe import SealPipe
 pipe = SealPipe(sys.argv[1], sys.argv[2], keep=0, long_side=1320); out = []; R = "../data"
-for name, n in (("u_cord", 600), ("u_cuad", 295), ("u_dln", 900), ("u_rvl", 500)):
+import os; EXCL = set(filter(None, os.environ.get("EXCLUDE_POOLS", "").split(",")))   # 学習から外す出どころ(例: EXCLUDE_POOLS=u_ir,u_rvl,u_jdoc。利用条件が不明・継承つきのものを外して作り直すとき。docs/release_checklist.md)
+for name, n in [x for x in (("u_cord", 600), ("u_cuad", 295), ("u_dln", 900), ("u_rvl", 500)) if x[0] not in EXCL]:
     k0 = len(out)
     for f in sorted(glob.glob(f"{R}/{name}/*.jpg"))[:n]:
         for o in pipe(cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR)): out.append(cv2.cvtColor(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB))

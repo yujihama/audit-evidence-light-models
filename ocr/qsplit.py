@@ -25,16 +25,16 @@ def variants(t, v):
     v = R.nz(v)
     if t == "id": return ("id", v, {v})
     if t == "date":
-        era = "令和" in v or re.match(r"R\d", v) is not None; n = [int(x) for x in re.findall(r"\d+", v)]
-        if n and era: n[0] += 2018
+        base = R.era_base(v); n = [int(x) for x in re.findall(r"\d+", v.replace("元年", "1年") if R.CONV["gannen"] else v)]   # 和暦の一覧は書き方の決めごと(relcore.CONV)から
+        if n and base is not None: n[0] += base
         elif len(n) == 3 and n[0] < 100: n[0] += 2000
         if len(n) >= 3 and 1 <= n[1] <= 12 and 1 <= n[2] <= 31: y, mo, d = n[:3]; return ("date", f"{y}/{mo:02d}/{d:02d}", R._dvar(y, mo, d))
-        if len(n) == 2 and n[0] >= 1900 and 1 <= n[1] <= 12: y, mo = n; return ("date", f"{y}/{mo:02d}", {f"{y}/{mo:02d}/", f"{y}/{mo}/", f"{y}年{mo}月", f"{y}年{mo:02d}月", f"{y}.{mo:02d}.", f"{y}-{mo:02d}-", f"令和{y - 2018}年{mo}月"})
+        if len(n) == 2 and n[0] >= 1900 and 1 <= n[1] <= 12: y, mo = n; return ("date", f"{y}/{mo:02d}", R._mvar(y, mo))
         if len(n) == 2 and 1 <= n[0] <= 12 and 1 <= n[1] <= 31: mo, d = n; return ("date", f"{mo}月{d}日", {f"{mo}月{d}日", f"/{mo:02d}/{d:02d}", f"/{mo}/{d}", f".{mo:02d}.{d:02d}", f"-{mo:02d}-{d:02d}", f"年{mo:02d}月{d:02d}日"})
     if t == "amt":
         d = re.sub(r"[^\d]", "", v)
-        if d: k = int(d) * (10000 if "万" in v else 1); return ("amt", v, {f"{k:,}", str(k), f"{round(k * 1.1):,}", str(round(k * 1.1))})
-    v2 = re.sub(r"株式会社|有限会社|\(株\)", "", v); return ("name", v2, {v2} if v2 else set())
+        if d: k = int(d) * (10000 if "万" in v else 1); return ("amt", v, R._avar(k))
+    v2 = R.strip_corp(v); return ("name", v2, {v2} if v2 else set())
 
 
 class Splitter:
