@@ -9,7 +9,7 @@
       返るもの: {"lines": 行の一覧(OcrPlus と同じ), "info": 向き・苦手の目安・押印など, "w", "h", "sec": 読むのにかかった秒, "t": 段ごとの秒}。
   まとめ読みの道具として:
       python page_pool.py OUT_DIR 入力… [--workers 3] [--profile general] [--dpi 150] [--seal] [--lite p60]
-      --profile auto: ページごとに、小さい字のかたまりの割合と、ノイズ検知モデルの見積もりで audit か general を選んで読む(auto_profile.py。管理簿 7-27 節・7-28 節)。どちらで読んだかは、結果の info["route"](.json では "route")に入る。
+      --profile auto: ページごとに、小さい字のかたまりの割合と、ノイズ検知モデルの見積もりで audit か general を選んで読む(ノイズが多く小さい字のかたまりも多いページは、両方で読んで、general の方が自信のある字が 1 割以上多いときだけ general。auto_profile.py。管理簿 7-27 節・7-28 節・7-29 節)。どちらで読んだかは、結果の info["route"](.json では "route")に入る。
         プロセスごとに audit 用と general 用の読み取りを両方持つ(読んでいないときのメモリが、プロセス 1 つあたり約 0.17 GB。読むときに増える量は、選ばれた決めごとのもの)。
       入力 = 画像(JPG・PNG など)、PDF、フォルダ(中の画像と PDF)。ページごとに OUT_DIR/<名前>.json(行の枠・文字・自信・要確認)と <名前>.txt(読んだ文)を書く。
   workers を指定しなければ、CPU のコア数と 3 の小さい方(メモリ 8 GB の PC で general が収まる数)。メモリに余裕があれば 4 以上にしてよい。"""

@@ -3,17 +3,21 @@
   - "size"(既定): 読む前に、ページの画像から「小さい字のかたまりの割合」を測り、SHARE(既定 0.2)以上なら general、未満なら audit で読む。
         かたまり = 黒い画素のつながり。audit が行を探すときの大きさ(長辺 1280 画素)に直して、字らしい大きさ(2.5〜60 画素)のものだけを数え、
         そのうち 8 画素未満のものの割合。字が細かいページ(小さい字の報告書、2 面・4 面に並べた証跡)で大きくなり、ふつうの大きさの字の一覧表で小さくなる。
-        ただし、ノイズの多いページは audit で読む。general は、点・紙の地模様・しわ・汚れなどを行として拾ってしまうため(字のない場所に、何百本もの行が出る)。
+        ノイズの多いページは、小さい字のかたまりの割合が当てにならない(点も小さいかたまりに数えられる)。そこで、
+          ノイズが多く、割合が SHARE 未満 → audit で読む。
+          ノイズが多く、割合が SHARE 以上 → audit と general の両方で読み、「自信をもって読めた字の数」を比べる。general の方が NOISY_MARGIN(既定 1 割)以上多いときだけ general、そうでなければ audit(時間は audit + general)。
+              字がふつうの大きさなら、どちらで読んでも字の数はほぼ同じ(検証データの証跡で 0.99〜1.05 倍)で、general は余計な行が増えるだけ。本当に字が小さいページは general がはっきり多い(4 面に並べた証跡で 1.07〜1.41 倍)。
+        general の行検出は、点・紙の地模様・しわ・汚れを行として拾いにくいように学習し直したもの(models/d6i。管理簿 7-29 節)。それでもノイズの多いページでは余計な行が出るので、両方で読んで確かめる。
         ノイズの多さは、ノイズ検知モデル(models/n1/noise.onnx。NoiseModel)が出す「general で読むと、字のない場所に出る行の数」の見積もりで決める。JUNK(既定 40 本)以上ならノイズが多い。
         モデルのファイルが無いときは、ごま塩の点の割合(黒い画素のうち、まわりに仲間のほとんどない点の割合。NOISE(既定 0.08)以上)で代える(点のノイズしか分からない)。
-        測る時間は 1 ページ 0.03〜0.1 秒。読むのは片方だけ。
+        測る時間は 1 ページ 0.03〜0.1 秒。読むのは片方だけ(ノイズが多く、小さい字のかたまりも多いページだけ両方)。
   - "both": 両方の決めごとで読み、「自信をもって読めた字の数」(読み取りの自信が check.flag_conf 以上の行の字の数)が多い方を取る。
         しきい値を持たないが、時間は audit + general。文書なら document() で、先頭の head ページだけ両方で読んで決められる。
   部品として:
       from auto_profile import AutoPlus, choose
-      name, m = choose(img)                          # 測るだけ → ("audit" か "general", {"small_share": 小さい字のかたまりの割合, "junk": ノイズの見積もり(本), "noise": ごま塩の点の割合, "why": "small" / "normal" / "noisy"})
+      name, m = choose(img)                          # 測るだけ → ("audit" か "general" か "both"(両方で読んで決める), {"small_share": 小さい字のかたまりの割合, "junk": ノイズの見積もり(本), "noise": ごま塩の点の割合, "why": "small" / "normal" / "noisy" / "noisy_small"})
       ocr = AutoPlus()                               # OcrPlus と同じ呼び方。audit 用と general 用の読み取りを両方持つ
-      info = {}; lines = ocr(img, info)              # info["route"] = {"mode": "auto", "picked": "general", "why": "small", "small_share": 0.31, "threshold": 0.2, "junk": 8.2, "junk_threshold": 40, "noise": 0.01, "noise_threshold": 0.08, "sec": 0.04, "by_size": "general"}
+      info = {}; lines = ocr(img, info)              # info["route"] = {"mode": "auto", "picked": "general", "why": "small", "small_share": 0.31, "threshold": 0.2, "junk": 8.2, "junk_threshold": 40, "noise": 0.01, "noise_threshold": 0.08, "sec": 0.04, "by_size": "general"}。両方で読んだページは why = "noisy_small"、by_size = "both" で、sure_each(自信のある字の数 [audit, general])、margin(general を取るのに要る差。0.1)、sec_each が付く
       lines = ocr(img, info, force="audit")          # 選ばずに、指定の決めごとで読む(割合は測って info["route"] に入れる。by_size = 割合で選ぶならどちらか)
   簡易アプリ(demo_app.py)と、ページを並べて読む道具(page_pool.py)は、決めごとの名前に auto を渡すと、これを使う。
 usage(確かめ): python auto_profile.py [--mode size|both] IMG [IMG …]"""
@@ -23,7 +27,8 @@ M = dict(line="models/g3f_sp/line_body.onnx", det="models/d4/det.onnx", chk="mod
 NAMES = ("audit", "general")
 SHARE = 0.2   # 検証データ C の一覧表(0.15〜0.17。audit が良い)と、統合報告書(0.26 以上。general が良い)の間。0.18〜0.25 のどこに置いても成績はほぼ同じだった
 NOISE = 0.08  # 検証データ C のごま塩のページ(0.10〜0.27。audit が良い)と、それ以外(証跡 0.05 未満、統合報告書 0.042 以下)の間。0.05〜0.1 のどこに置いても、証跡と統合報告書の成績は同じだった
-JUNK = 40.0   # ノイズ検知モデルの見積もり(本)がこれ以上なら、ノイズの多いページ。合成の検証ページで「余計な行が 40 本以上か」をいちばんよく当てるあたり(40〜60)。検証データ C のノイズのページは 63 以上、それ以外は 28 以下、統合報告書は 22 以下だった(管理簿 7-28 節)
+JUNK = 40.0   # ノイズ検知モデルの見積もり(本。行検出を学習し直す前の general で数えた本数を正解にしたもの)がこれ以上なら、ノイズの多いページ。合成の検証ページで「余計な行が 40 本以上か」をいちばんよく当てるあたり(40〜60)。検証データ C のノイズのページは 63 以上、それ以外は 28 以下、統合報告書は 22 以下だった(管理簿 7-28 節)
+NOISY_MARGIN = 0.1   # ノイズが多く小さい字のかたまりも多いページを両方で読んだとき、general の「自信をもって読めた字の数」が audit の (1 + これ) 倍を超えたら general。検証データ C の証跡(字はふつう。比の中央 1.01、9 割のページが 1.07 以下)と、4 面に並べた証跡(字が小さい。比の中央 1.18、9 割のページが 1.07 以上)の間(管理簿 7-29 節)
 _K3 = np.ones((3, 3), np.float32)
 
 
@@ -76,11 +81,11 @@ def noise_model(threads=4):
 
 
 def choose(img, share=SHARE, noise=NOISE, junk=JUNK, model="auto", threads=4):
-    """読む前に決める → ("audit" か "general", {"small_share", "junk", "noise", "why"})。why: "small" 小さい字が多い → general / "normal" 少ない → audit / "noisy" ノイズが多い → audit
+    """読む前に決める → ("audit" か "general" か "both", {"small_share", "junk", "noise", "why"})。why: "small" 小さい字が多い → general / "normal" 少ない → audit / "noisy" ノイズが多く、小さい字のかたまりは少ない → audit / "noisy_small" ノイズが多く、小さい字のかたまりも多い → both(両方で読んで、自信のある字が多い方)
       model: "auto" なら noise_model()(無ければ、ごま塩の点の割合で代える)。None なら、ごま塩の点の割合だけで決める(7-27 節の決め方)。"""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img; v, z = measure(g); nm = noise_model(threads) if isinstance(model, str) else model; j = nm(g) if nm is not None else None
-    why = "noisy" if (j >= junk if j is not None else z >= noise) else "small" if v >= share else "normal"
-    return ("general" if why == "small" else "audit"), {"small_share": round(v, 4), "junk": None if j is None else round(j, 1), "noise": round(z, 4), "why": why}
+    noisy = (j >= junk) if j is not None else (z >= noise); why = ("noisy_small" if v >= share else "noisy") if noisy else "small" if v >= share else "normal"
+    return {"small": "general", "noisy_small": "both"}.get(why, "audit"), {"small_share": round(v, 4), "junk": None if j is None else round(j, 1), "noise": round(z, 4), "why": why}
 
 
 def sure_chars(lines, th=0.9):
@@ -92,12 +97,12 @@ def is_auto(profile): return isinstance(profile, str) and profile.lower() == "au
 
 
 class AutoPlus:
-    def __init__(self, make=None, threads=4, mode="size", share=SHARE, margin=0.0, noise=NOISE, junk=JUNK, **kw):
+    def __init__(self, make=None, threads=4, mode="size", share=SHARE, margin=0.0, noise=NOISE, junk=JUNK, noisy_margin=NOISY_MARGIN, **kw):
         """make(名前) → その決めごとの OcrPlus。渡さなければ、標準のモデルで作る(kw は OcrPlus にそのまま渡す)。"""
         if make is None:
             from checks import OcrPlus
             make = lambda p: OcrPlus(M["line"], M["det"], M["chk"], threads=threads, second=M["sec"], route=(M["ver"], M["hard"]), route_skip=0.99, profile=p, **kw)
-        self.names = NAMES; self.mode = mode; self.share = share; self.margin = margin; self.noise = noise; self.junk = junk; self.threads = threads; noise_model(threads); self.pipes = [make(p) for p in self.names]; self.last = 0
+        self.names = NAMES; self.mode = mode; self.share = share; self.margin = margin; self.noisy_margin = noisy_margin; self.noise = noise; self.junk = junk; self.threads = threads; noise_model(threads); self.pipes = [make(p) for p in self.names]; self.last = 0
         self.th = [p.profile["check"]["flag_conf"] for p in self.pipes]
         self.models = {f"{n}: {k}": v for n, p in zip(self.names, self.pipes) for k, v in p.models.items()}   # 実際に使うモデル(確かめ用)
 
@@ -111,15 +116,15 @@ class AutoPlus:
     def _read(self, k, img, seal=None):
         info = {}; t = time.time(); lines = self.pipes[k](img, info, seal=seal) if seal is not None else self.pipes[k](img, info); self.last = k; info.update(profile=self.names[k], sec=round(time.time() - t, 3), sure=sure_chars(lines, self.th[k])); return lines, info
 
-    def _pick(self, sures): return 1 if sures[1] > (1 + self.margin) * sures[0] else 0   # 自信のある字が多い方(margin を足すと、general がその分だけ多いときに限る)
+    def _pick(self, sures, margin=None): return 1 if sures[1] > (1 + (self.margin if margin is None else margin)) * sures[0] else 0   # 自信のある字が多い方(margin を足すと、general がその分だけ多いときに限る)
 
     def __call__(self, img, info=None, seal=None, force=None):
         """force: "audit" か "general" を渡すと、選ばずにその決めごとで読む(小さい字のかたまりの割合は測って、info["route"] に入れる)。"""
         t = time.time(); name, m = choose(img, self.share, self.noise, self.junk, threads=self.threads); dt = time.time() - t; route = dict(m, threshold=self.share, noise_threshold=self.noise, junk_threshold=self.junk, sec=round(dt, 4), by_size=name)   # by_size: 測った値で選ぶならどちらか
         if force in self.names: lines, i = self._read(self.names.index(force), img, seal); route.update(mode="forced", picked=force)
-        elif self.mode == "size": lines, i = self._read(self.names.index(name), img, seal); route.update(mode="auto", picked=name)
-        else:
-            R = [self._read(k, img, seal) for k in range(2)]; k = self._pick([r[1]["sure"] for r in R]); self.last = k; lines, i = R[k]; route.update(mode="both", picked=self.names[k], sure_each=[r[1]["sure"] for r in R], sec_each=[r[1]["sec"] for r in R])
+        elif self.mode == "size" and name != "both": lines, i = self._read(self.names.index(name), img, seal); route.update(mode="auto", picked=name)
+        else:   # 両方で読み、自信をもって読めた字の数で決める("both" の指定なら多い方。ノイズが多く小さい字のかたまりも多いページなら、general が noisy_margin 以上多いときだけ general)
+            mg = self.noisy_margin if self.mode == "size" else self.margin; R = [self._read(k, img, seal) for k in range(2)]; k = self._pick([r[1]["sure"] for r in R], mg); self.last = k; lines, i = R[k]; route.update(mode="auto" if self.mode == "size" else "both", picked=self.names[k], sure_each=[r[1]["sure"] for r in R], margin=mg, sec_each=[r[1]["sec"] for r in R])
         i["route"] = route
         if info is not None: info.update(i)
         return lines
@@ -143,4 +148,4 @@ if __name__ == "__main__":
         img = cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR)   # 日本語のパスでも読めるように、ファイルを読んでから画像にする
         if img is None: print(f"{f}: 画像として読めませんでした"); continue
         info = {}; lines = A(img, info); r = info["route"]
-        print(f"{f}: {r['picked']} で読んだ(小さい字のかたまり {r['small_share']:.3f}、" + (f"ノイズの見積もり {r['junk']:.0f} 本、" if r.get("junk") is not None else f"ごま塩の点 {r['noise']:.3f}、") + (f"決めるのに {r['sec'] * 1000:.0f} ミリ秒、読むのに {info['sec']} 秒" if mode == "size" else f"自信のある字 audit {r['sure_each'][0]} / general {r['sure_each'][1]}、{r['sec_each'][0]} 秒 + {r['sec_each'][1]} 秒") + f")、行 {len(lines)}")
+        print(f"{f}: {r['picked']} で読んだ(小さい字のかたまり {r['small_share']:.3f}、" + (f"ノイズの見積もり {r['junk']:.0f} 本、" if r.get("junk") is not None else f"ごま塩の点 {r['noise']:.3f}、") + (f"決めるのに {r['sec'] * 1000:.0f} ミリ秒、読むのに {info['sec']} 秒" if "sure_each" not in r else f"自信のある字 audit {r['sure_each'][0]} / general {r['sure_each'][1]}、{r['sec_each'][0]} 秒 + {r['sec_each'][1]} 秒") + f")、行 {len(lines)}")

@@ -3,6 +3,7 @@
   2) 測る:   python route_hard.py feat                               → results_w/route/hard.nfeat.json(小さい字のかたまりの割合 m0、ごま塩の点の割合 nz)
   3) 比べる: python route_hard.py score [PICK.json] [--from 300]     → 見た目ごとの、読めた文字列・行の数・余計な行。7-27 節の auto(小さい字の割合 + ごま塩の点)と、PICK.json({名前: "audit" か "general"}。別の決め方の振り分け先)での値も出す。
                                                                        --from N: 元ページの番号が N 以上のものだけ(ノイズ検知モデルの学習に使っていないページ = 300 以上)
+  4) 並べる: python route_hard.py cmp ARM[=見出し] … [--from 300]   → hard.ARM.json(run で読んだもの。ARM は何でもよい。例: audit general_d5c=前の general general auto)を、見た目ごとに並べる(管理簿 7-29 節)
   読めた文字列 = ページに書いた文字列のうち、どれかの行の読みと一致するか、(3 字以上なら)どれかの行の読みに含まれるもの。余計な行 = 書いた文字列を 1 つも含まず、書いた文字列の並びでもない行。"""
 import collections, glob, json, os, sys, time
 import pin
@@ -44,6 +45,15 @@ if __name__ == "__main__":
                 out[name] = {"t": [o["text"] for o in r.get("lines", [])], "sec": round(r.get("sec", 0), 3), "err": r.get("error")}
                 if k % 100 == 0: print(k, len(it), round(time.time() - t0), "秒", flush=True)
         json.dump(out, open(os.path.join(D, f"hard.{arm}.json"), "w", encoding="utf-8"), ensure_ascii=False); print("DONE", arm, len(out), round(time.time() - t0), "秒", flush=True)
+    elif mode == "cmp":
+        import wordeval as W
+        cols = [(x.split("=") + [x])[:2] for x in sys.argv[2:] if not x.startswith("--") and not x.isdigit()]; lo = int(sys.argv[sys.argv.index("--from") + 1]) if "--from" in sys.argv else 0; A = {a: json.load(open(os.path.join(D, f"hard.{a}.json"), encoding="utf-8")) for a, _ in cols}; R = collections.defaultdict(list)
+        for name in A[cols[0][0]]:
+            if int(name.split("/")[1][1:5]) < lo: continue
+            meta = json.load(open(os.path.join(GEN, "src", name.split("/")[1][:5] + ".json"), encoding="utf-8")); G = sorted({W.norm(s) for s in meta["strings"] if W.norm(s)}); R[style(name)].append((len(G), {a: score_page(G, A[a][name]["t"], W) for a, _ in cols}))
+        def line(label, rows): n = sum(r[0] for r in rows); print(f"{label:8s} {len(rows):4d} 枚 | " + " | ".join(f"{t} {100 * sum(r[1][a][0] for r in rows) / n:6.2f}% 行 {sum(r[1][a][1] for r in rows):5d} 余計 {sum(r[1][a][2] for r in rows):5d}" for a, t in cols))
+        for st in sorted(R, key=lambda s: (s != "そのまま", s)): line(st, R[st])
+        line("読みにくい計", [r for st, rows in R.items() if st != "そのまま" for r in rows])
     elif mode == "feat":
         import route_noise as RN
         out = {name: RN.feats(cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_GRAYSCALE)) for name, f in items()}; json.dump(out, open(os.path.join(D, "hard.nfeat.json"), "w")); print(len(out), "ページ")
