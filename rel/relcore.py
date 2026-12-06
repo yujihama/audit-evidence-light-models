@@ -2,7 +2,7 @@
   問い = サンプル表の1行(1列目のサンプル名・番号 + 残りの列の値)。ページ = OCR または PDF の文字情報の文字列。"""
 import collections, pickle, re, unicodedata
 import numpy as np
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务与设备检验规记录项类术", "査様額日請単発処応対実際機総結訂購貨務与設備検験規記録項類術")   # PP-OCRv5(中国語モデル)が出す簡体字・異体字を日本の字に寄せる
 nz = lambda s: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
@@ -81,7 +81,7 @@ def fields(unit, q):
         if m: y, mo, d = map(int, m.groups()); out.append(("date", v, _dvar(y, mo, d))); continue
         m = re.fullmatch(r"(\d{4})[/年.\-](\d{1,2})月?(?:度|分)?", v)
         if m and 1 <= int(m.group(2)) <= 12: y, mo = map(int, m.groups()); out.append(("date", v, _mvar(y, mo))); continue
-        m = re.fullmatch(r"[¥\\]?([\d,]{3,})円?", v)
+        m = re.fullmatch(r"[-−▲]?[¥\\]?([\d,]{3,})円?", v)
         if m and ("円" in v or "," in v or "¥" in v): k = int(m.group(1).replace(",", "")); out.append(("amt", v, _avar(k))); continue
         if re.fullmatch(r"[A-Z0-9#][A-Z0-9\-_/.#]{1,}", v) and re.search(r"\d", v): out.append(("id", v, {v})); continue
         v2 = strip_corp(v, paren=True)
@@ -180,62 +180,607 @@ def report(name, T, scorer, quiet=False):
 
 FEATS = ["key_m", "key_m_idf", "key_m_uniq", "key_is_id", "key_idf", "key_len", "id_max", "id_sum", "name_max", "name_sum", "date_max", "date_sum", "amt_max", "amt_sum", "bg_max", "bg_sum", "n_fields", "n_matched", "frac_matched", "rule", "W",
          "W_minus_best_other", "W_rank", "sib_any_on_page", "sib_key_on_page", "W_share", "nb1", "nb2", "file_max", "file_share", "prev_margin", "next_margin", "file_pages", "is_first", "pos", "text_len", "page_claim", "n_sib", "n_pages", "nb_share",
-         "pq", "pq_head", "pq_margin", "pq_rank", "pq_file", "pq_nb"]   # 手続の「想定する証跡の名前」がページの文字にどれだけ現れるか(他の手続との比較つき)
+         "pq", "pq_head", "pq_margin", "pq_rank", "pq_file", "pq_nb",
+         "key_exact", "key_fuzz", "exact_frac", "fuzz_all_max", "fuzz_all_sum", "win_bg_max", "win_bg_sum", "best_id_m", "best_id_idf",
+         "win_w", "win_frac", "key_near_frac", "win_margin", "win_share",
+         "W_minus_nb1", "W_over_fmax", "W_pool_ratio", "sib_exact_key_on_page"]
 N_SAMPLE_FEATS = 40
 
 
+class PageIndex:
+    """ページ集合の前計算インデックス(転置2-gram・先頭2-gram・隣接ページ配列)。検索プールごとに1回だけ作る。"""
+
+    def __init__(self, pages):
+        self.pages = list(pages)
+        self.P = P = len(pages)
+        self.texts = texts = [p["text"] for p in pages]
+        self.lps = [p.get("lp") for p in pages]
+        self.has_lp = any(l is not None for l in self.lps)
+
+        bg_inv = collections.defaultdict(list)
+        head_inv = collections.defaultdict(list)
+        bgs = []
+        heads = []
+        for j, t in enumerate(texts):
+            s = {t[i:i + 2] for i in range(len(t) - 1)}
+            bgs.append(s)
+            for b in s:
+                bg_inv[b].append(j)
+            h = {t[i:i + 2] for i in range(min(len(t), 300) - 1)}
+            heads.append(h)
+            for b in h:
+                head_inv[b].append(j)
+        self.bgs = bgs
+        self.heads = heads
+        self.bg_inv = {b: np.array(js, dtype=np.int32) for b, js in bg_inv.items()}
+        self.head_inv = {b: np.array(js, dtype=np.int32) for b, js in head_inv.items()}
+        self.tl = np.array([np.log1p(len(t)) / 10 for t in texts], dtype=np.float32)
+
+        files = [p["file"] for p in pages]
+        pg = [p["page"] for p in pages]
+        pos = {(files[j], pg[j]): j for j in range(P)}
+        byfile = collections.defaultdict(list)
+        file_map = {}
+        file_id = np.empty(P, dtype=np.int32)
+        for j in range(P):
+            f = files[j]
+            byfile[f].append(j)
+            fid = file_map.get(f)
+            if fid is None:
+                fid = len(file_map)
+                file_map[f] = fid
+            file_id[j] = fid
+        self.file_id = file_id
+        self.n_files = len(file_map)
+
+        prev_idx = np.full(P, -1, dtype=np.int32)
+        next_idx = np.full(P, -1, dtype=np.int32)
+        prev2_idx = np.full(P, -1, dtype=np.int32)
+        next2_idx = np.full(P, -1, dtype=np.int32)
+        file_log_pages = np.zeros(P, dtype=np.float32)
+        pos_norm = np.zeros(P, dtype=np.float32)
+        is_first = np.zeros(P, dtype=np.float32)
+
+        for f, js in byfile.items():
+            js_arr = np.array(js, dtype=np.int32)
+            file_log_pages[js_arr] = np.log(len(js)) / 5
+            denom = max(len(js) - 1, 1)
+            for j in js:
+                pnum = pg[j]
+                if (f, pnum - 1) in pos: prev_idx[j] = pos[(f, pnum - 1)]
+                if (f, pnum + 1) in pos: next_idx[j] = pos[(f, pnum + 1)]
+                if (f, pnum - 2) in pos: prev2_idx[j] = pos[(f, pnum - 2)]
+                if (f, pnum + 2) in pos: next2_idx[j] = pos[(f, pnum + 2)]
+                is_first[j] = 1.0 if pnum == 1 else 0.0
+                pos_norm[j] = (pnum - 1) / denom
+
+        self.has_prev = prev_idx >= 0
+        self.has_next = next_idx >= 0
+        self.has_prev2 = prev2_idx >= 0
+        self.has_next2 = next2_idx >= 0
+        self.prev_safe = np.maximum(prev_idx, 0)
+        self.next_safe = np.maximum(next_idx, 0)
+        self.prev2_safe = np.maximum(prev2_idx, 0)
+        self.next2_safe = np.maximum(next2_idx, 0)
+        self.file_log_pages = file_log_pages
+        self.pos_norm = pos_norm
+        self.is_first = is_first
+
+    def nb1_max(self, v):
+        out = np.zeros(self.P, dtype=np.float32)
+        if self.has_prev.any(): np.maximum(out, np.where(self.has_prev, v[self.prev_safe], 0.0), out=out)
+        if self.has_next.any(): np.maximum(out, np.where(self.has_next, v[self.next_safe], 0.0), out=out)
+        return out
+
+    def nb2_max(self, v):
+        out = self.nb1_max(v)
+        if self.has_prev2.any(): np.maximum(out, np.where(self.has_prev2, v[self.prev2_safe], 0.0), out=out)
+        if self.has_next2.any(): np.maximum(out, np.where(self.has_next2, v[self.next2_safe], 0.0), out=out)
+        return out
+
+
+_IDX_CACHE = collections.OrderedDict()
+
+
+def build_index(pages):
+    return PageIndex(pages)
+
+
+def _get_index(tk):
+    if "index" in tk and tk["index"] is not None:
+        return tk["index"]
+    pages = tk["pages"]
+    P = len(pages)
+    if P == 0:
+        return PageIndex(pages)
+    key = (P, id(pages[0]), id(pages[-1]))
+    cached = _IDX_CACHE.get(key)
+    if cached is not None and len(cached.pages) == P and all(a is b and a["text"] is t for a, b, t in zip(pages, cached.pages, cached.texts)):
+        _IDX_CACHE.move_to_end(key)
+        return cached
+    idx = PageIndex(pages)
+    _IDX_CACHE[key] = idx
+    if len(_IDX_CACHE) > 24:
+        _IDX_CACHE.popitem(last=False)
+    return idx
+
+
+def _find_hits(text, sub, limit=16):
+    out = []
+    pos = text.find(sub)
+    while pos >= 0:
+        out.append(pos)
+        if len(out) >= limit: break
+        pos = text.find(sub, pos + max(1, len(sub)))
+    return out
+
+
+def _window_bg(text, bg_counts, n_bg, win_w):
+    """文中の 2-gram が狭い窓(幅 win_w)にどれだけ固まって現れるかを返す (最大割合, 窓の中心位置)。行割れ・列混入対策。"""
+    hits = []
+    for bi, (bg, w) in enumerate(bg_counts):
+        p = text.find(bg)
+        cnt = 0
+        while p >= 0:
+            hits.append((p, bi))
+            cnt += 1
+            if cnt >= 12: break
+            p = text.find(bg, p + 2)
+    if not hits:
+        return 0.0, 0
+    hits.sort()
+    m = len(bg_counts)
+    have = [0] * m
+    cur = 0
+    best = 0
+    best_pos = hits[0][0]
+    l = 0
+    for r in range(len(hits)):
+        pr, br = hits[r]
+        if have[br] == 0:
+            cur += bg_counts[br][1]
+        have[br] += 1
+        while pr - hits[l][0] > win_w:
+            bl = hits[l][1]
+            have[bl] -= 1
+            if have[bl] == 0:
+                cur -= bg_counts[bl][1]
+            l += 1
+        if cur > best:
+            best = cur
+            best_pos = (hits[l][0] + pr) >> 1
+    return best / max(n_bg, 1), best_pos
+
+
+def _match_field_indexed(f, idx):
+    """1 項目を転置インデックスで全 P ページに照合し、(m_legacy, m_exact, m_fuzz, win_bg, bg_frac, hit_pos) を返す。"""
+    P = idx.P
+    texts = idx.texts
+    bg_inv = idx.bg_inv
+    kind, v, var = f
+
+    m_exact = np.zeros(P, dtype=np.float32)
+    m_soft = np.zeros(P, dtype=np.float32)
+    hit_pos = {}
+
+    for x in var:
+        lx = len(x)
+        if lx == 0: continue
+        if lx == 1:
+            for j, t in enumerate(texts):
+                if x in t:
+                    m_exact[j] = 1.0
+                    hit_pos.setdefault(j, []).extend(_find_hits(t, x, 8))
+            continue
+        arrs = [bg_inv.get(x[i:i + 2]) for i in range(lx - 1)]
+        if any(a is None for a in arrs): continue
+        cands = min(arrs, key=len)
+        for j in cands:
+            t = texts[j]
+            if x in t:
+                m_exact[j] = 1.0
+                hit_pos.setdefault(j, []).extend(_find_hits(t, x, 12))
+
+    if idx.has_lp and SOFT is not None and kind in ("id", "date", "amt"):
+        for j, (t, lp) in enumerate(zip(texts, idx.lps)):
+            if m_exact[j] >= 1.0 or lp is None: continue
+            sv = 0.0
+            for x in var:
+                q = SOFT[0](x)
+                if len(q) >= 5 and "□" not in q: sv = max(sv, SOFT[1](q, lp))
+            if sv >= SOFT[2]: m_exact[j] = 1.0
+            elif sv >= SOFT[3]: m_soft[j] = sv
+
+    # 2-gram カウント(転置インデックスで全ページ分を一括集計)
+    bg_frac = np.zeros(P, dtype=np.float32)
+    m_fuzz = m_exact.copy()
+    win_bg = m_exact.copy()
+
+    if v and P > 0:
+        # 金額や日付でも表記揺れ(桁区切りなし等)に備え主表記 v を優先し、v で 2-gram 集計
+        gs = [v[i:i + 2] for i in range(len(v) - 1)] if len(v) >= 2 else []
+        if gs:
+            cnt = np.zeros(P, dtype=np.int32)
+            bg_counts = list(collections.Counter(gs).items())
+            for b, w in bg_counts:
+                arr = bg_inv.get(b)
+                if arr is not None:
+                    cnt[arr] += w
+            if kind == "name":
+                bg_frac = (cnt / len(gs)).astype(np.float32)
+
+            # 編集類似度(全型・長さ4以上、1文字誤読 O/0, I/1, カ/力 等を拾う)
+            if len(v) >= 4:
+                uniq_gs = list(dict.fromkeys(gs))
+                ucnt = np.zeros(P, dtype=np.int32)
+                for b in uniq_gs:
+                    arr = bg_inv.get(b)
+                    if arr is not None:
+                        ucnt[arr] += 1
+                n_ug = len(uniq_gs)
+                min_bg = max(1, n_ug - 2 * (len(v) // 4))
+                cand_js = np.flatnonzero((m_exact < 1.0) & (ucnt >= min_bg))
+                if len(cand_js) > 40:
+                    top = np.argpartition(ucnt[cand_js], -40)[-40:]
+                    cand_js = cand_js[top]
+                if len(cand_js):
+                    scores = process.cdist([v], [texts[j] for j in cand_js], scorer=fuzz.partial_ratio, score_cutoff=75)[0]
+                    for ci, r in enumerate(scores):
+                        if r >= 75:
+                            j = int(cand_js[ci])
+                            m_fuzz[j] = min(float(r), 99.0) / 100.0
+                # 局所窓 2-gram 密度(行割れ・列混入対策)
+                min_wbg = max(2, int(np.ceil(n_ug * 0.68)))
+                w_js = np.flatnonzero((m_exact < 1.0) & (ucnt >= min_wbg))
+                if len(w_js) > 24:
+                    top_w = np.argpartition(ucnt[w_js], -24)[-24:]
+                    w_js = w_js[top_w]
+                win_w = len(v) + 60
+                for j in w_js:
+                    wf, wpos = _window_bg(texts[j], bg_counts, len(gs), win_w)
+                    if wf > win_bg[j]:
+                        win_bg[j] = wf
+                    if (wf >= 0.65 or m_fuzz[j] >= 0.75) and j not in hit_pos:
+                        hit_pos[j] = [wpos]
+        elif kind == "name":
+            bg_frac = m_exact.copy()
+
+    # 従来の m_legacy(W[ui] などの既存特徴との整合用)
+    m_legacy = np.maximum(m_exact, m_soft)
+    if kind in ("id", "name") and len(v) >= (5 if kind == "id" else 4):
+        thr = 0.80 if kind == "id" else 0.75
+        m_legacy = np.where(m_exact >= 1.0, 1.0, np.where(m_fuzz >= thr, np.maximum(m_soft, m_fuzz), m_soft))
+
+    if kind != "name":
+        bg_frac = m_legacy
+
+    return m_legacy, m_exact, m_fuzz, win_bg, bg_frac, hit_pos
+
+
+def _page_window_cooccur(n_fields, weights, hit_pos_list, key_idx, P):
+    """ページごとに局所窓(幅220字)での共起得点・一致割合・主キー近接割合を求める。"""
+    win_w = np.zeros(P, dtype=np.float32)
+    win_frac = np.zeros(P, dtype=np.float32)
+    key_near_frac = np.zeros(P, dtype=np.float32)
+    if n_fields == 0 or P == 0:
+        return win_w, win_frac, key_near_frac
+
+    page_hits = collections.defaultdict(list)
+    for fi, hp in enumerate(hit_pos_list):
+        for j, ps in hp.items():
+            for p in ps:
+                page_hits[j].append((p, fi))
+
+    denom_f = max(n_fields, 1)
+    denom_other = max(n_fields - 1, 1)
+    for j, evs in page_hits.items():
+        if len(evs) == 1:
+            fi = evs[0][1]
+            win_w[j] = weights[fi]
+            win_frac[j] = 1.0 / denom_f
+            continue
+        evs.sort()
+        have = [0] * n_fields
+        cur_w = 0.0
+        cur_n = 0
+        best_w = 0.0
+        best_n = 0
+        l = 0
+        for r in range(len(evs)):
+            pr, fr = evs[r]
+            if have[fr] == 0:
+                cur_w += weights[fr]
+                cur_n += 1
+            have[fr] += 1
+            while pr - evs[l][0] > 220:
+                fl = evs[l][1]
+                have[fl] -= 1
+                if have[fl] == 0:
+                    cur_w -= weights[fl]
+                    cur_n -= 1
+                l += 1
+            if cur_w > best_w or (cur_w == best_w and cur_n > best_n):
+                best_w = cur_w
+                best_n = cur_n
+        win_w[j] = best_w
+        win_frac[j] = best_n / denom_f
+
+        # 主キー(または最良 ID)の近く(+-180字)に他項目がいくつあるか
+        if n_fields > 1 and key_idx in range(n_fields):
+            kps = hit_pos_list[key_idx].get(j)
+            if kps:
+                near = 0
+                for fi in range(n_fields):
+                    if fi == key_idx: continue
+                    fps = hit_pos_list[fi].get(j)
+                    if fps and any(abs(p - kp) <= 180 for p in fps for kp in kps):
+                        near += 1
+                key_near_frac[j] = near / denom_other
+
+    return win_w, win_frac, key_near_frac
+
+
 def pair_features(tk):
-    """全(サンプル, ページ)の組の特徴 [U, P, F]。同じ手続のサンプル同士の比較、同じファイルの前後のページ、その値が一式の中でどれだけ珍しいか、を入れる。"""
-    pages, units = tk["pages"], tk["units"]; P, U = len(pages), len(units); texts = [p["text"] for p in pages]; lps = [p.get("lp") for p in pages]; bgs = [{t[i:i + 2] for i in range(len(t) - 1)} for t in texts]; cache = {}
+    """全(サンプル, ページ)の組の特徴 [U, P, F]。同じ手続のサンプル同士の比較、同じファイルの前後のページ、局所窓での共起、文字類似度を入れる。"""
+    idx = _get_index(tk)
+    pages, units = tk["pages"], tk["units"]
+    P, U = idx.P, len(units)
+    if P == 0 or U == 0:
+        return np.zeros((U, P, len(FEATS)), np.float32)
+
+    cache = {}
 
     def mrow(f):
         k = (f[0], f[1])
-        if k not in cache:
-            m = np.array([match(f, t, l) for t, l in zip(texts, lps)])
-            if f[0] == "name" and f[1]: g = [f[1][i:i + 2] for i in range(len(f[1]) - 1)] or [f[1]]; b = np.array([sum(x in s for x in g) / len(g) for s in bgs])
-            else: b = m
-            df = float((m > 0).mean()); cache[k] = (m, b, np.log((1 + P) / (1 + df * P)) / np.log(1 + P))
-        return cache[k]
-    X = np.zeros((U, P, len(FEATS)), np.float32); W = np.zeros((U, P)); KEYX = np.zeros((U, P)); pids = [u["pid"] for u in units]
-    for ui, u in enumerate(units):
-        fs = u["fields"]; sib = [k for k in range(U) if pids[k] == pids[ui] and k != ui]; x = X[ui]; acc = {t: [np.zeros(P), np.zeros(P)] for t in W0}; nm = np.zeros(P); rule = np.zeros(P); bgm = np.zeros(P); bgsum = np.zeros(P)
-        for n, f in enumerate(fs):
-            m, b, idf = mrow(f); uniq = 1.0 / (1 + sum(any(g[0] == f[0] and g[1] == f[1] for g in units[k]["fields"]) for k in sib)); w = W0[f[0]] * idf * uniq
-            W[ui] += w * m; nm += m > 0; rule += np.where(m == 1, W0[f[0]], np.where(m > 0, W0[f[0]] * 2 / 3, 0))
-            if f[0] == "name": bgm = np.maximum(bgm, b); bgsum += b * idf * uniq
-            if n == 0: x[:, 0] = m; x[:, 1] = m * idf; x[:, 2] = m * uniq; x[:, 3] = f[0] == "id"; x[:, 4] = idf; x[:, 5] = min(len(f[1]), 20) / 20; KEYX[ui] = m == 1
-            else: acc[f[0]][0] = np.maximum(acc[f[0]][0], m); acc[f[0]][1] += m * idf * uniq
-        for k, t in enumerate(("id", "name", "date", "amt")): x[:, 6 + 2 * k] = acc[t][0]; x[:, 7 + 2 * k] = acc[t][1]
-        x[:, 14] = bgm; x[:, 15] = bgsum; x[:, 16] = len(fs) / 6; x[:, 17] = nm / 6; x[:, 18] = nm / max(len(fs), 1); x[:, 19] = rule / 10; x[:, 20] = W[ui]
-    files = [p["file"] for p in pages]; pg = [p["page"] for p in pages]; byfile = collections.defaultdict(list)
-    for j in range(P): byfile[files[j]].append(j)
-    pos = {(files[j], pg[j]): j for j in range(P)}; tl = np.array([np.log1p(len(t)) / 10 for t in texts])
+        res = cache.get(k)
+        if res is None:
+            m_leg, m_ex, m_fz, wbg, bgf, hpos = _match_field_indexed(f, idx)
+            df = float((m_leg > 0).mean())
+            idf = float(np.log((1 + P) / (1 + df * P)) / np.log(1 + P))
+            res = (m_leg, m_ex, m_fz, wbg, bgf, hpos, idf)
+            cache[k] = res
+        return res
+
+    X = np.zeros((U, P, len(FEATS)), np.float32)
+    W = np.zeros((U, P), dtype=np.float32)
+    WIN_W = np.zeros((U, P), dtype=np.float32)
+    KEYX = np.zeros((U, P), dtype=np.float32)
+    KEY_EX = np.zeros((U, P), dtype=np.float32)
+    pids = [u["pid"] for u in units]
+
+    # 同一手続内の各項目出現回数(ユニーク度計算用)を前計算
+    proc_field_counts = {}
     for pid in set(pids):
-        g = [k for k in range(U) if pids[k] == pid]; Wg = W[g]; tot = Wg.sum(0) + 1e-6; mx = Wg.max(0)
+        c = collections.Counter()
+        for k in range(U):
+            if pids[k] == pid:
+                for g in {(gf[0], gf[1]) for gf in units[k]["fields"]}:
+                    c[g] += 1
+        proc_field_counts[pid] = c
+
+    for ui, u in enumerate(units):
+        fs = u["fields"]
+        fc = proc_field_counts[pids[ui]]
+        x = X[ui]
+        acc = {t: [np.zeros(P, np.float32), np.zeros(P, np.float32)] for t in W0}
+        nm = np.zeros(P, np.float32)
+        nex = np.zeros(P, np.float32)
+        rule = np.zeros(P, np.float32)
+        bgm = np.zeros(P, np.float32)
+        bgsum = np.zeros(P, np.float32)
+        fzm = np.zeros(P, np.float32)
+        fzsum = np.zeros(P, np.float32)
+        wbgm = np.zeros(P, np.float32)
+        wbgsum = np.zeros(P, np.float32)
+        best_id_m = np.zeros(P, np.float32)
+        best_id_idf = np.zeros(P, dtype=np.float32)
+        best_id_score = -1.0
+        best_id_idx = 0
+
+        f_weights = []
+        f_hpos = []
+
+        for n, f in enumerate(fs):
+            m, m_ex, m_fz, wbg, b, hpos, idf = mrow(f)
+            uniq = 1.0 / max(1, fc[(f[0], f[1])])
+            w = float(W0[f[0]] * idf * uniq)
+            f_weights.append(w)
+            f_hpos.append(hpos)
+
+            W[ui] += w * m
+            nm += (m > 0)
+            nex += (m_ex >= 1.0)
+            rule += np.where(m == 1, W0[f[0]], np.where(m > 0, W0[f[0]] * 2 / 3, 0))
+            wbg_comb = np.maximum(m_ex, wbg)
+            wbgm = np.maximum(wbgm, wbg)
+            wbgsum += w * wbg_comb
+
+            if f[0] == "name":
+                bgm = np.maximum(bgm, b)
+                bgsum += b * idf * uniq
+            if f[0] == "id":
+                m_id_comb = np.maximum(m, m_fz)
+                if (m_id_comb > 0).any():
+                    cur_best = float((m_id_comb * idf).max())
+                    if cur_best > best_id_score:
+                        best_id_score = cur_best
+                        best_id_idx = n
+                best_id_m = np.maximum(best_id_m, m_id_comb)
+                best_id_idf = np.maximum(best_id_idf, np.where(m_id_comb > 0, idf, 0.0))
+
+            if n == 0:
+                x[:, 0] = m
+                x[:, 1] = m * idf
+                x[:, 2] = m * uniq
+                x[:, 3] = f[0] == "id"
+                x[:, 4] = idf
+                x[:, 5] = min(len(f[1]), 20) / 20
+                KEYX[ui] = (m == 1)
+                KEY_EX[ui] = (m_ex >= 1.0)
+                x[:, 46] = m_ex
+                x[:, 47] = m_fz
+            else:
+                acc[f[0]][0] = np.maximum(acc[f[0]][0], m)
+                acc[f[0]][1] += m * idf * uniq
+                fzm = np.maximum(fzm, m_fz)
+                fzsum += w * m_fz
+
+        for k, t in enumerate(("id", "name", "date", "amt")):
+            x[:, 6 + 2 * k] = acc[t][0]
+            x[:, 7 + 2 * k] = acc[t][1]
+        nf = max(len(fs), 1)
+        x[:, 14] = bgm
+        x[:, 15] = bgsum
+        x[:, 16] = len(fs) / 6
+        x[:, 17] = nm / 6
+        x[:, 18] = nm / nf
+        x[:, 19] = rule / 10
+        x[:, 20] = W[ui]
+
+        x[:, 48] = nex / nf
+        x[:, 49] = fzm
+        x[:, 50] = fzsum
+        x[:, 51] = wbgm
+        x[:, 52] = wbgsum
+        x[:, 53] = best_id_m
+        x[:, 54] = best_id_idf
+
+        ww, wf, knf = _page_window_cooccur(len(fs), f_weights, f_hpos, best_id_idx if best_id_score > 0 else 0, P)
+        WIN_W[ui] = ww
+        x[:, 55] = ww
+        x[:, 56] = wf
+        x[:, 57] = knf
+
+        w_max_pool = float(W[ui].max())
+        x[:, 62] = W[ui] / (w_max_pool + 1e-6)
+
+    tl = idx.tl
+    file_id = idx.file_id
+    n_files = idx.n_files
+    n_pages_feat = np.log(P) / 7
+
+    for pid in set(pids):
+        g = [k for k in range(U) if pids[k] == pid]
+        Wg = W[g]
+        WWg = WIN_W[g]
+        tot = Wg.sum(0) + 1e-6
+        ww_tot = WWg.sum(0) + 1e-6
+        mx = Wg.max(0)
+        key_sum = KEYX[g].sum(0)
+        key_ex_sum = KEY_EX[g].sum(0)
+        any_on = (Wg > 0).sum(0) / len(g)
+        ftot = np.bincount(file_id, weights=tot, minlength=n_files) + 1e-6
+        share_all = Wg / tot[None, :]
+        n1_share_all = np.stack([idx.nb1_max(share_all[a]) for a in range(len(g))])
+        lg = len(g)
+
+        # 上位2件の最大値を使えば、各サンプル以外の最大値 oth が O(G*P) で求まる
+        if lg > 1:
+            top2_idx = np.argpartition(Wg, -2, axis=0)[-2:]
+            top1_i = top2_idx[1]
+            top2_i = top2_idx[0]
+            # argpartition は上位2件の順序を保証しない場合があるため確認
+            c1 = Wg[top1_i, np.arange(P)]
+            c2 = Wg[top2_i, np.arange(P)]
+            swap = c2 > c1
+            best_i = np.where(swap, top2_i, top1_i)
+            best_v = np.maximum(c1, c2)
+            sec_v = np.minimum(c1, c2)
+
+            wtop2 = np.argpartition(WWg, -2, axis=0)[-2:]
+            wc1 = WWg[wtop2[1], np.arange(P)]
+            wc2 = WWg[wtop2[0], np.arange(P)]
+            wswap = wc2 > wc1
+            wbest_i = np.where(wswap, wtop2[0], wtop2[1])
+            wbest_v = np.maximum(wc1, wc2)
+            wsec_v = np.minimum(wc1, wc2)
+        else:
+            best_i = None
+
         for a, ui in enumerate(g):
-            oth = np.delete(Wg, a, 0).max(0) if len(g) > 1 else np.zeros(P); x = X[ui]; margin = W[ui] - oth
-            x[:, 21] = margin; x[:, 22] = (Wg > W[ui][None]).sum(0) / len(g); x[:, 23] = (Wg > 0).sum(0) / len(g); x[:, 24] = KEYX[g].sum(0) / len(g); x[:, 25] = W[ui] / tot; x[:, 36] = mx; x[:, 37] = len(g) / 30; x[:, 38] = np.log(P) / 7; x[:, 35] = tl
-            for f, js in byfile.items():
-                js = np.array(js); fw = W[ui][js]; x[js, 28] = fw.max(); x[js, 29] = fw.sum() / (tot[js].sum() + 1e-6); x[js, 32] = np.log(len(js)) / 5
-                for j in js:
-                    n1 = [pos[(f, pg[j] + d)] for d in (-1, 1) if (f, pg[j] + d) in pos]; n2 = n1 + [pos[(f, pg[j] + d)] for d in (-2, 2) if (f, pg[j] + d) in pos]
-                    if n1: x[j, 26] = W[ui][n1].max(); x[j, 39] = (W[ui][n1] / tot[n1]).max()
-                    if n2: x[j, 27] = W[ui][n2].max()
-                    if (f, pg[j] - 1) in pos: x[j, 30] = margin[pos[(f, pg[j] - 1)]]
-                    if (f, pg[j] + 1) in pos: x[j, 31] = margin[pos[(f, pg[j] + 1)]]
-                    x[j, 33] = pg[j] == 1; x[j, 34] = (pg[j] - 1) / max(len(js) - 1, 1)
+            w_ui = W[ui]
+            ww_ui = WIN_W[ui]
+            x = X[ui]
+            oth = np.where(best_i == a, sec_v, best_v) if lg > 1 else np.zeros(P, dtype=np.float32)
+            w_oth = np.where(wbest_i == a, wsec_v, wbest_v) if lg > 1 else np.zeros(P, dtype=np.float32)
+            margin = w_ui - oth
+
+            x[:, 21] = margin
+            x[:, 22] = (Wg > w_ui[None]).sum(0) / lg
+            x[:, 23] = any_on
+            x[:, 24] = key_sum / lg
+            x[:, 25] = w_ui / tot
+            x[:, 36] = mx
+            x[:, 37] = lg / 30
+            x[:, 38] = n_pages_feat
+            x[:, 35] = tl
+
+            nb1 = idx.nb1_max(w_ui)
+            nb2 = idx.nb2_max(w_ui)
+            x[:, 26] = nb1
+            x[:, 27] = nb2
+            x[:, 39] = n1_share_all[a]
+            x[:, 30] = np.where(idx.has_prev, margin[idx.prev_safe], 0.0)
+            x[:, 31] = np.where(idx.has_next, margin[idx.next_safe], 0.0)
+
+            fmax = np.zeros(n_files, dtype=np.float32)
+            np.maximum.at(fmax, file_id, w_ui)
+            fmax_p = fmax[file_id]
+            fsum = np.bincount(file_id, weights=w_ui, minlength=n_files)
+            x[:, 28] = fmax_p
+            x[:, 29] = (fsum / ftot)[file_id]
+            x[:, 32] = idx.file_log_pages
+            x[:, 33] = idx.is_first
+            x[:, 34] = idx.pos_norm
+
+            x[:, 58] = ww_ui - w_oth
+            x[:, 59] = ww_ui / ww_tot
+            x[:, 60] = w_ui - nb1
+            x[:, 61] = w_ui / (fmax_p + 1e-6)
+            x[:, 63] = (key_ex_sum - KEY_EX[ui]) / max(lg - 1, 1) if lg > 1 else 0.0
+
     procs = tk.get("procs") or {}
     if procs:
-        heads = [{t[i:i + 2] for i in range(min(len(t), 300) - 1)} for t in texts]; PQ = {}; PH = {}
+        bg_inv = idx.bg_inv
+        head_inv = idx.head_inv
+        PQ = {}
+        PH = {}
         for pid, names in procs.items():
-            gs = [[v[i:i + 2] for i in range(len(v) - 1)] for v in (re.sub(r"\(.*?\)", "", nz(x)) for x in names) if len(v) >= 2]
-            PQ[pid] = np.array([max((sum(b in s for b in g) / len(g) for g in gs), default=0.0) for s in bgs]); PH[pid] = np.array([max((sum(b in s for b in g) / len(g) for g in gs), default=0.0) for s in heads])
+            gs = [[v[i:i + 2] for i in range(len(v) - 1)] for v in (re.sub(r"\(.*?\)", "", nz(s)) for s in names) if len(v) >= 2]
+            if not gs:
+                PQ[pid] = np.zeros(P, dtype=np.float32)
+                PH[pid] = np.zeros(P, dtype=np.float32)
+                continue
+            pq_max = np.zeros(P, dtype=np.float32)
+            ph_max = np.zeros(P, dtype=np.float32)
+            for g in gs:
+                lg_len = len(g)
+                cnt_p = np.zeros(P, dtype=np.int32)
+                cnt_h = np.zeros(P, dtype=np.int32)
+                for b, w in collections.Counter(g).items():
+                    arr = bg_inv.get(b)
+                    if arr is not None: cnt_p[arr] += w
+                    harr = head_inv.get(b)
+                    if harr is not None: cnt_h[harr] += w
+                np.maximum(pq_max, cnt_p / lg_len, out=pq_max)
+                np.maximum(ph_max, cnt_h / lg_len, out=ph_max)
+            PQ[pid] = pq_max
+            PH[pid] = ph_max
+
         for ui, u in enumerate(units):
-            if u["pid"] not in PQ: continue
-            q = PQ[u["pid"]]; oth = [PQ[k] for k in PQ if k != u["pid"]]; x = X[ui]; x[:, 40] = q; x[:, 41] = PH[u["pid"]]; x[:, 42] = q - (np.max(oth, 0) if oth else 0); x[:, 43] = (np.sum([o > q for o in oth], 0) / len(PQ)) if oth else 0
-            for f, js in byfile.items():
-                js = np.array(js); x[js, 44] = q[js].max()
-                for j in js:
-                    n1 = [pos[(f, pg[j] + d)] for d in (-1, 1) if (f, pg[j] + d) in pos]
-                    if n1: x[j, 45] = q[n1].max()
+            pid = u["pid"]
+            if pid not in PQ: continue
+            q = PQ[pid]
+            oth = [PQ[k] for k in PQ if k != pid]
+            x = X[ui]
+            x[:, 40] = q
+            x[:, 41] = PH[pid]
+            x[:, 42] = q - (np.max(oth, 0) if oth else 0)
+            x[:, 43] = (np.sum([o > q for o in oth], 0) / len(PQ)) if oth else 0
+
+            pfmax = np.zeros(n_files, dtype=np.float32)
+            np.maximum.at(pfmax, file_id, q)
+            x[:, 44] = pfmax[file_id]
+            x[:, 45] = idx.nb1_max(q)
+
     return X

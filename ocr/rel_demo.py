@@ -4,7 +4,8 @@
 import os, threading, time
 import numpy as np
 import rel_free as F, qsplit
-R = F.R; ST, PAGES = F.load_pool(); SP = qsplit.Splitter("models/q1/qsplit.onnx"); NAMES = {"id": "番号", "date": "日付", "amt": "金額", "name": "固有の語", "doc": "文書の名前"}
+R = F.R; ST, PAGES = F.load_pool(); PAGES_IDX = R.build_index(PAGES) if PAGES else None
+SP = qsplit.Splitter("models/q1/qsplit.onnx"); NAMES = {"id": "番号", "date": "日付", "amt": "金額", "name": "固有の語", "doc": "文書の名前"}
 FILES = sorted({p["file"] for p in PAGES}); ADDED = []; LOCK = threading.Lock(); BASE = 100000   # 追加したページの番号は BASE から
 
 
@@ -33,12 +34,16 @@ def image(i): return ADDED[i - BASE]["jpg"] if BASE <= i < BASE + len(ADDED) els
 
 def query(text, scope="all", top_docs=8, top_pages=4):
     """scope: all = 検証データ + 追加したページ、added = 追加したページだけ、base = 検証データだけ"""
-    t0 = time.time(); text = (text or "").strip(); pool = ([] if scope == "added" else PAGES) + ([] if scope == "base" else list(ADDED))
+    t0 = time.time(); text = (text or "").strip()
+    with LOCK:
+        added_snap = list(ADDED)
+    pool = ([] if scope == "added" else PAGES) + ([] if scope == "base" else added_snap)
     if not text: return {"error": "クエリを入力してください"}
     if not pool: return {"error": "探す範囲にページがありません。ページを追加するか、検証データを範囲に含めてください"}
     fs, names, spans = SP.fields(text); t1 = time.time(); real = [f for f in fs if f[1]]
     if not real and not names: return {"error": "クエリの中に、照合に使える語(番号・日付・金額・名前・文書の名前)が見つかりませんでした", "spans": spans, "ms": round((time.time() - t0) * 1000)}
-    S = F.score(fs, names, pool); docs = F.by_doc(S, pool, top_pages)[:top_docs]; ngs = [(n, _bg(n)) for n in names]; byi = {p["i"]: p for p in pool}
+    idx = PAGES_IDX if (scope != "added" and (scope == "base" or not added_snap)) else None
+    S = F.score(fs, names, pool, index=idx); docs = F.by_doc(S, pool, top_pages)[:top_docs]; ngs = [(n, _bg(n)) for n in names]; byi = {p["i"]: p for p in pool}
     for d in docs:
         mine = byi[d["pages"][0]["i"]]["area"] == "追加"; d["name"] = d["file"] if mine else os.path.basename(d["file"]); d["folder"] = "自分で追加した文書" if mine else os.path.dirname(d["file"]); d["score"] = round(d["score"], 3); d["mine"] = mine
         for p in d["pages"]:

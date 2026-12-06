@@ -4,11 +4,15 @@ import collections, json, os, pickle, sys
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rel"))
 import relcore as R, r2_np, domain
-ST = pickle.load(open("c_state_slim.pkl", "rb"))
+
+_ev = os.environ.get("EV_DIR", r"C:\Users\nyham\evidence_gpu")
+_st_path = "c_state_slim.pkl" if os.path.exists("c_state_slim.pkl") else os.path.join(_ev, "ocr", "c_state_slim.pkl")
+ST = pickle.load(open(_st_path, "rb"))
 for prof in sys.argv[1].split(","):
     R.set_conventions(domain.load(prof)["match"])
     for f in sys.argv[2:]:
-        res = {int(k): v for k, v in json.load(open(f, encoding="utf-8")).items()}; ST["TXT"]["demo"] = {i: "\n".join(o["text"] for o in res.get(i, [])) for i in ST["TXT"]["layer"]}; aps = []; top1 = []; hit = collections.Counter(); tot = collections.Counter()
+        fp = f if os.path.exists(f) else os.path.join(_ev, "ocr", f)
+        res = {int(k): v for k, v in json.load(open(fp, encoding="utf-8")).items()}; ST["TXT"]["demo"] = {i: "\n".join(o["text"] for o in res.get(i, [])) for i in ST["TXT"]["layer"]}; aps = []; top1 = []; hit = collections.Counter(); tot = collections.Counter()
         for tk in R.tasks(ST, "demo"):
             X = R.pair_features(tk); S = r2_np.predict(X.reshape(-1, X.shape[-1])).reshape(X.shape[:2]); rel = tk["rel"]; texts = [p["text"] for p in tk["pages"]]
             for ui, u in enumerate(tk["units"]):

@@ -7,17 +7,28 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import relcore as R, r2_np
 
 
+def _resolve(path):
+    if os.path.exists(path):
+        return path
+    ev = os.environ.get("EV_DIR", r"C:\Users\nyham\evidence_gpu")
+    alt = os.path.join(ev, "ocr", path)
+    return alt if os.path.exists(alt) else path
+
+
 def load_pool(state="c_state_slim.pkl", result="results_w/plus_latest.json"):
     """→ (ST, ページの一覧 [{file, page, text, i, area, raw}])"""
-    if not (os.path.exists(state) and os.path.exists(result)): return {}, []   # 検証データを置いていないとき(公開版)。探す範囲は、自分で追加したページだけになる
-    ST = pickle.load(open(state, "rb")); res = {int(k): v for k, v in json.load(open(result, encoding="utf-8")).items()}; pages = []
+    state_p, res_p = _resolve(state), _resolve(result)
+    if not (os.path.exists(state_p) and os.path.exists(res_p)): return {}, []   # 検証データを置いていないとき(公開版)。探す範囲は、自分で追加したページだけになる
+    ST = pickle.load(open(state_p, "rb")); res = {int(k): v for k, v in json.load(open(res_p, encoding="utf-8")).items()}; pages = []
     for i, r in enumerate(ST["RC"]): raw = "\n".join(o["text"] for o in res.get(i, [])); pages.append({"file": r["file"], "page": r["page"], "text": R.nz(raw), "raw": raw, "i": i, "area": r["set"], "lp": None})
     return ST, pages
 
 
-def score(fields, names, pages):
+def score(fields, names, pages, index=None):
     """fields: R.fields と同じ形 [(型, 値, 表記の集合)](1 つ目が主の語)。names: 文書の名前。→ ページごとの得点 [P]"""
     tk = {"pages": pages, "units": [{"pid": "X", "unit": fields[0][1] if fields else "", "fields": fields or [("name", "", set())]}], "procs": {"X": names} if names else {}}
+    if index is not None:
+        tk["index"] = index
     X = R.pair_features(tk); return r2_np.predict(X.reshape(-1, X.shape[-1])).reshape(-1)
 
 
