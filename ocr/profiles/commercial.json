@@ -1,0 +1,23 @@
+{
+  "name": "commercial",
+  "base": "audit",
+  "説明": "100% commercial-clean from-scratch model profile (SIL OFL-1.1 / Apache-2.0 fonts via free_fonts.py, permissive real pools excluding u_ir/u_rvl/u_jdoc, zero wordfreq, zero post-processing rules). Companion models: check=models/c2_clean/check.onnx, ver=models/v4_clean/ver.onnx, seal=[models/s3_clean/s3.onnx, models/s3_clean_s1/s3.onnx].",
+  "detect": {
+    "model": "models/d4_clean/det.onnx"
+  },
+  "read": {
+    "models": {
+      "main": "models/g3f_clean/line_body.onnx",
+      "hard": "models/h1_clean/line_body.onnx",
+      "second": "models/g1_clean/line_body.onnx"
+    }
+  },
+  "check": {
+    "tau": 0.5
+  },
+  "seal": {
+    "long_side": 1320,
+    "p_sure": 0.8,
+    "p_cand": 0.2
+  }
+}
