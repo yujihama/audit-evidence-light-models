@@ -41,6 +41,7 @@ _PORT, _arg, WORKERS = _parse_cli(sys.argv[1:]); AUTO = AP.is_auto(_arg)   # aut
 if AUTO: os.environ["OCR_PROFILE"] = "audit"   # 押印・苦手の目安・関連判定の書き方は、audit と general で同じなので、audit のものを使う
 PROF = domain.use_match("audit" if AUTO else _arg)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
 PNAME = "auto" if AUTO else PROF["name"]
+PROFILES = ("audit", "general", "commercial")
 import rel_demo as RD
 import threading
 import table_pipe as TP
@@ -50,6 +51,7 @@ L2 = f"models/g1_lite_{LITE}/line_body.onnx" if LITE else "models/g1_sp/line_bod
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
 LOCK = threading.Lock()   # WORKERS > 0: 「まとめて読む」のページを、別のプロセス WORKERS 個で同時に読む(page_pool.py)
 _prof = lambda p: domain.without_models(p) if LITE else p   # LITE を指定したときは、プロファイルが決めた読み手(read.models)ではなく、指定の軽い読み手を使う
+_relm = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in v) if isinstance(v, (list, tuple)) else (v and os.path.relpath(v, HERE).replace("\\", "/"))
 _L0 = (PROF["read"]["models"].get("main") if (not AUTO and not LITE and (PROF["read"].get("models") or {}).get("main")) else L)
 _D0 = (PROF["detect"].get("model") if (not AUTO and PROF["detect"].get("model")) else D)
 OCR = OcrPipe(_L0, _D0, threads=4); SEAL = SealPipe(S1, S2, threads=4); PP = None
@@ -61,6 +63,46 @@ OCRP = AP.AutoPlus(_mk) if AUTO else _mk(PROF); SEALP = SealPlus(S1, S2, ["model
 TF = TP.TableFinder("models/t2/t2.onnx", threads=2, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True); TF_LOCK = threading.Lock()   # 表の構造 t2 + 罫線のまとまりで表を分ける読み方(管理簿 7-23、7-24)
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
 _w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); [OCRP(_w, force=n) for n in AP.NAMES] if AUTO else OCRP(_w); SEALP(_w); TF(_w)   # 初回だけ遅いので先に 1 回動かす
+_PIPES = {"audit": OCRP.pipes[0], "general": OCRP.pipes[1]} if AUTO else {PNAME: OCRP}
+_SEALS = ({"audit": SEALP, "general": SEALP} if (AUTO or PNAME in ("audit", "general")) else {PNAME: SEALP})
+_BASIC = {(_L0, _D0): OCR}
+_AUTO = [OCRP if AUTO else None]
+
+
+def _get_seal(name):
+    key = "audit" if name in ("audit", "general", "auto") else name
+    if key in _SEALS:
+        return _SEALS[key]
+    pr = domain.load("audit" if key == "audit" else key)
+    sp = SealPlus(S1, S2, ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=4, profile=pr)
+    sp(_w)
+    _SEALS[key] = sp
+    if key == "audit":
+        _SEALS["general"] = sp
+    return sp
+
+
+def _get_plus(name):
+    if name == "auto":
+        if _AUTO[0] is None:
+            _AUTO[0] = AP.AutoPlus(lambda n: _get_plus(n)[0])
+        return _AUTO[0], _get_seal("audit")
+    if name not in _PIPES:
+        p = _mk(domain.load(name))
+        p(_w)
+        _PIPES[name] = p
+    return _PIPES[name], _get_seal(name)
+
+
+def _get_basic(name):
+    pr = domain.load("audit" if name == "auto" else name)
+    l0 = pr["read"]["models"].get("main") if (not LITE and (pr["read"].get("models") or {}).get("main")) else L
+    d0 = pr["detect"].get("model") or D
+    if (l0, d0) not in _BASIC:
+        p = OcrPipe(l0, d0, threads=4)
+        p(_w)
+        _BASIC[(l0, d0)] = p
+    return _BASIC[(l0, d0)], SEAL, l0, d0
 
 
 from concurrent.futures import ThreadPoolExecutor
@@ -93,15 +135,21 @@ def _finish_tables(tables, g_tab, shape, lines, side, up):
 
 def run(data, plus, pool=False, force=None):
     """pool: 「まとめて読む」からの依頼(並べて読むプロセスがあれば、そちらで読む)。1 ページだけの依頼は、このプロセスの 4 スレッドで読む。
-    force: auto で起動したときだけ効く。"audit" か "general" を渡すと、選ばずにその決めごとで読む。"""
+    force: 実行時のプロファイル指定 ("auto" / "audit" / "general" / "commercial")。"""
     t0 = time.time(); img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像として読めませんでした(JPG・PNG に対応。PDF は画像にしてから入れてください)"}
-    t_dec = time.time() - t0; info = {}; pooled = bool(plus and PP and pool); kw = {"force": force} if AUTO and force in AP.NAMES else {}
-    f_choose = POOL.submit(timed, AP.choose, img) if (plus and not AUTO) else None
-    tab_state = [None, None]
+    t_dec = time.time() - t0; info = {}
+    req = force if force in ("auto", *PROFILES) else ("auto" if AUTO else PNAME)
+    can_pool = (req in ("auto", "audit", "general")) if AUTO else (req == PNAME)
+    kw = {"force": req} if (AUTO and req in AP.NAMES) else {}
+    pooled = bool(plus and PP and pool and can_pool)
+    f_choose = POOL.submit(timed, AP.choose, img) if (plus and req != "auto" and not (pooled and AUTO)) else None
+    tab_state = [None, None]; models_used = None
     if pooled:
         t = time.time(); r = PP.submit(data, **kw).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
         ms = {"行の検出": T[0], "切り抜き": T[1], "行の確認": T[2], "読み取り": T[3], "抽出漏れの確認": T[4], "2 人目の読み": T[5], "振り分けと読み直し": T[6]}
+        p_used, s_used = (_PIPES.get(req) or OCRP), _get_seal(req)
+        models_used = {**{k: _relm(v) for k, v in p_used.models.items()}, "seal": _relm(s_used.models)}
     elif plus:
       def _on_orient(side, up):
           def _tf_job():
@@ -110,14 +158,26 @@ def run(data, plus, pool=False, force=None):
               return res[0], res[1], ti, time.time() - t1
           tab_state[1] = (bool(side), bool(up)); tab_state[0] = POOL.submit(_tf_job)
       with LOCK:   # 同時に届いた依頼は 1 ページずつ順に読む(読み取りの部品は 1 つなので)
-        OCRP.t = [0.0] * 7; SEALP.pipe.t = [0.0, 0.0]; t = time.time(); lines = OCRP(img, info, seal=SEALP, on_orient=_on_orient, **kw); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印と表は、OCR の途中でページの向きが決まった時点から並行して探す
-        ms = {"行の検出": OCRP.t[0], "切り抜き": OCRP.t[1], "行の確認": OCRP.t[2], "読み取り": OCRP.t[3], "抽出漏れの確認": OCRP.t[4], "2 人目の読み": OCRP.t[5], "振り分けと読み直し": OCRP.t[6]}
+        ocrp, sealp = _get_plus(req)
+        ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]; t = time.time(); lines = ocrp(img, info, seal=sealp, on_orient=_on_orient); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]   # 押印と表は、OCR の途中でページの向きが決まった時点から並行して探す
+        ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "行の確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れの確認": ocrp.t[4], "2 人目の読み": ocrp.t[5], "振り分けと読み直し": ocrp.t[6]}
+        if req == "auto":
+            picked_m = ((info.get("route") or {}).get("picked")) or "audit"
+            p_m = _PIPES.get(picked_m) or ocrp
+            models_used = {**{k: _relm(v) for k, v in p_m.models.items()}, "seal": _relm(sealp.models)}
+        else:
+            models_used = {**{k: _relm(v) for k, v in ocrp.models.items()}, "seal": _relm(sealp.models)}
     else:
       with LOCK:
-        OCR.t = [0.0, 0.0, 0.0]; t = time.time(); lines = OCR(img); t_ocr = time.time() - t; SEAL.t = [0.0, 0.0]; t = time.time(); seals = SEAL(img); t_seal = time.time() - t; ms = {"行の検出": OCR.t[0], "切り抜き": OCR.t[1], "読み取り": OCR.t[2]}
+        ocr0, seal0, l0_p, d0_p = _get_basic(req)
+        ocr0.t = [0.0, 0.0, 0.0]; t = time.time(); lines = ocr0(img); t_ocr = time.time() - t; seal0.t = [0.0, 0.0]; t = time.time(); seals = seal0(img); t_seal = time.time() - t; ms = {"行の検出": ocr0.t[0], "切り抜き": ocr0.t[1], "読み取り": ocr0.t[2]}
+        models_used = {"main": _relm(l0_p), "det": _relm(d0_p), "seal": _relm([S1, S2])}
     lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
-    route = info.get("route") if AUTO else None   # どちらの決めごとで読んだか(auto のとき)
-    if f_choose is not None: (name, m), dt_c = f_choose.result(); route = dict(m, mode="fixed", picked=PROF["name"], by_size=name, threshold=AP.SHARE, noise_threshold=AP.NOISE, junk_threshold=AP.JUNK, sec=round(dt_c, 4))   # 固定で起動したときも、測った割合と「自動ならどちらか」は出す
+    route = info.get("route") if req == "auto" else info.get("route")   # どちらの決めごとで読んだか(auto のとき)
+    if f_choose is not None:
+        (name, m), dt_c = f_choose.result()
+        is_forced = bool(force and req != ("auto" if AUTO else PNAME))
+        route = dict(m, mode="forced" if is_forced else "fixed", picked=req, by_size=name, threshold=AP.SHARE, noise_threshold=AP.NOISE, junk_threshold=AP.JUNK, sec=round(dt_c, 4))
     if route and route["mode"] != "fixed": ms = {"振り分けの判定": route["sec"], **ms}
     side, up = info.get("side", False), info.get("up", False)
     if tab_state[0] is not None and tab_state[1] == (bool(side), bool(up)):
@@ -129,7 +189,7 @@ def run(data, plus, pool=False, force=None):
         with TF_LOCK: tables = TP.extract(TF, img, lines, side, up); tinfo = dict(getattr(TF, "info", {}))   # 表: OCR が決めたページの向きで読み、OCR の行をセルに入れる
         t_tab = time.time() - t
     for tb in tables: tb["csv"] = TP.to_csv(tb)
-    return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": route["picked"] if route else PROF["name"], "route": route, "workers": WORKERS if pooled else 0,
+    return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "plus": plus, "lines": lines, "dropped": info.get("dropped", []), "side": info.get("side", False), "up": info.get("up", False), "quality": info.get("quality"), "profile": route["picked"] if route else ("audit" if req == "auto" else req), "route": route, "models_used": models_used, "workers": WORKERS if pooled else 0,
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
             "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000), "表の構造": round(t_tab * 1000)}}
 
@@ -147,10 +207,9 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/rel/img/"):
             b = RD.image(int(self.path.rsplit("/", 1)[1])); self.send(b, "image/jpeg") if b else self.send(b"", "text/plain", 404)
         elif self.path.startswith("/page/"):
-            f = os.path.join(HERE, "cpages", "%04d.jpg" % int(self.path.rsplit("/", 1)[1])); self.send(open(f, "rb").read(), "image/jpeg") if os.path.exists(f) else self.send(b"", "text/plain", 404)
+            f = RD.F._resolve(os.path.join("cpages", "%04d.jpg" % int(self.path.rsplit("/", 1)[1]))); self.send(open(f, "rb").read(), "image/jpeg") if os.path.exists(f) else self.send(b"", "text/plain", 404)
         elif self.path == "/info":
-            _relm = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in v) if isinstance(v, (list, tuple)) else (v and os.path.relpath(v, HERE).replace("\\", "/"))
-            self.send(json.dumps({"profile": PNAME, "auto": AUTO, "threshold": AP.SHARE, "noise_threshold": AP.NOISE, "junk_threshold": AP.JUNK, "noise_model": AP.noise_model() is not None, "workers": WORKERS, "lite": LITE, "models": {**{k: _relm(v) for k, v in OCRP.models.items()}, "seal": _relm(SEALP.models)}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
+            self.send(json.dumps({"profile": PNAME, "profiles": ["auto", *PROFILES], "auto": AUTO, "threshold": AP.SHARE, "noise_threshold": AP.NOISE, "junk_threshold": AP.JUNK, "noise_model": AP.noise_model() is not None, "workers": WORKERS, "lite": LITE, "models": {**{k: _relm(v) for k, v in OCRP.models.items()}, "seal": _relm(SEALP.models)}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
         elif self.path == "/samples": self.send(json.dumps([os.path.basename(f) for f in SAMPLES]).encode(), "application/json")
         elif self.path.startswith("/sample/"):
             k = int(self.path.rsplit("/", 1)[1]); self.send(open(SAMPLES[k], "rb").read(), "image/jpeg") if 0 <= k < len(SAMPLES) else self.send(b"", "text/plain", 404)
@@ -167,8 +226,10 @@ class H(BaseHTTPRequestHandler):
                     img = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR); q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
                     if img is None: out = {"error": "画像として読めませんでした(JPG・PNG に対応。PDF は画像にしてから入れてください)"}
                     else:
-                        t = time.time()
-                        with LOCK: lines = OCRP(img)
+                        prof_q = (q.get("profile") or [""])[0]; t = time.time()
+                        with LOCK:
+                            ocrp = _get_plus(prof_q)[0] if prof_q in ("auto", *PROFILES) else OCRP
+                            lines = ocrp(img)
                         ms = round((time.time() - t) * 1000); f = 1000 / max(img.shape[:2]); small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else img
                         lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"]))); out = RD.add((q.get("doc", [""])[0] or "追加した文書").strip()[:80], "\n".join(o["text"] for o in lines), cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), len(lines), ms)
                 else: return self.send(b"", "text/plain", 404)
