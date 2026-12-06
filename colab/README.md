@@ -20,12 +20,21 @@ Turnkey Colab GPU (T4 / L4 / A100) and local smoke-test pipeline to retrain the 
 | `g1_clean` | `ocr/commercial_line.py train-second` | From-scratch `LineNetSecondClean` (4px stride, `full` charset) + sparse `line_body.onnx` |
 | `h1_clean` | `ocr/commercial_line.py train-hard` | Hard-degraded specialist initialized from `g3f_clean` + sparse `line_body.onnx` |
 | `c2_clean` | `ocr/commercial_check.py` | From-scratch `LineCheck2(w=1.0)` line verifier/orientation/script classifier |
-| `s3_clean` | `ocr/commercial_seal.py pipeline` | From-scratch `SealCheck(w=3, res=160)` with 2-stage permissive-pool negative mining |
+| `s3_clean` / `s3_clean_s1` | `ocr/commercial_seal.py pipeline` | From-scratch `SealCheck(w=3, res=160)` (`s3_clean`) + stage-1 `SealCheck(w=1, res=128)` (`seal_work/s3_stage1/s3.onnx` -> `s3_clean_s1`) with 2-stage permissive-pool negative mining |
 | `v4_clean` | `ocr/commercial_ver.py` | Rule-free calibrated `VerNet` router/verifier on `(g3f_clean, g1_clean)` |
+| `rel/r2_trees.npz` | `rel/synth_rel.py`, `rel/train_rel.py` | 100% synthetic commercial-clean relevance ranker (500 trees, `TorchHistGBDT`) |
+
+## Using the Commercial-Clean Profile
+Once models are in `ocr/models/*_clean*/`, select the entire 100% commercial-clean stack (`det`, `main`, `second`, `hard`, `check`, `ver`, and `seal`) via:
+- `OCR_PROFILE=commercial python ocr/demo_app.py` (or `python ocr/demo_app.py --profile commercial` / `python ocr/demo_app.py 8765 commercial`)
+- `python ocr/page_pool.py OUT_DIR INPUT... --profile commercial --seal`
+- `OcrPlus(..., profile="commercial")` and `SealPlus(..., profile="commercial")`
 
 ## Quick Start
 - **Google Colab**: Open `colab/retrain_commercial_clean.ipynb` on a T4/L4/A100 GPU runtime and run cells top-to-bottom (or run `bash colab/run_all.sh /content/clean_work`).
 - **Local Smoke Test**:
   ```bash
   bash colab/run_all.sh --smoke data/colab_smoke
+  # Cross-platform (Windows & Linux):
+  python colab/smoke_test.py data/colab_smoke --smoke
   ```

@@ -11,7 +11,7 @@
     audit・general に固定して起動したときも、測った割合と「自動ならどちらか」は画面に出す(読むのは固定した方)。
   ページを並べて読む(3 つ目の引数か環境変数 OCR_WORKERS=3 など): 読み取りと押印を、その数のプロセスにも持たせる(page_pool.py)。画面の「まとめて読む」で入れた複数のページだけ、そちらで同時に読む。読みは 1 ページずつのときと同じ。メモリはプロセス 1 つあたり general で約 1 GB。0(既定)= 今までどおり 1 ページずつ。
     1 ページだけ読むとき(画像を選ぶ・見本・ドロップ・貼り付け)は、並べて読む設定でも、今までどおりこのプロセスの 4 スレッドで読む(1 スレッドのプロセスに回すと、1 ページの待ちが 3 倍ほどに延びるため)。
-usage: python demo_app.py [PORT=8765] [PROFILE=audit] [WORKERS=0]   → ブラウザで http://localhost:8765 を開き、ページ画像(JPG / PNG)を入れる。画像は外部に送らない。"""
+usage: python demo_app.py [PORT=8765] [PROFILE=audit] [WORKERS=0]   (または --profile commercial 等) → ブラウザで http://localhost:8765 を開き、ページ画像(JPG / PNG)を入れる。画像は外部に送らない。"""
 import base64, glob, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); os.chdir(HERE); sys.path.insert(0, HERE)
@@ -23,7 +23,21 @@ from checks import OcrPlus, SealPlus
 import urllib.parse
 import domain
 import auto_profile as AP
-_arg = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("OCR_PROFILE"); AUTO = AP.is_auto(_arg)   # auto: ページごとに audit / general を選ぶ
+def _parse_cli(argv):
+    pos = []; opts = {}
+    i = 0
+    while i < len(argv):
+        if argv[i] in ("--port", "--profile", "--workers") and i + 1 < len(argv):
+            opts[argv[i][2:]] = argv[i + 1]; i += 2
+        else:
+            pos.append(argv[i]); i += 1
+    port = int(opts.get("port") or (pos[0] if len(pos) > 0 else 8765))
+    prof = opts.get("profile") or (pos[1] if len(pos) > 1 else os.environ.get("OCR_PROFILE"))
+    workers = int(opts.get("workers") or (pos[2] if len(pos) > 2 else os.environ.get("OCR_WORKERS", 0)))
+    return port, prof, workers
+
+
+_PORT, _arg, WORKERS = _parse_cli(sys.argv[1:]); AUTO = AP.is_auto(_arg)   # auto: ページごとに audit / general を選ぶ
 if AUTO: os.environ["OCR_PROFILE"] = "audit"   # 押印・苦手の目安・関連判定の書き方は、audit と general で同じなので、audit のものを使う
 PROF = domain.use_match("audit" if AUTO else _arg)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
 PNAME = "auto" if AUTO else PROF["name"]
@@ -34,9 +48,11 @@ LITE = os.environ.get("LITE", "")   # 軽い読み手(生徒)を使うとき: LI
 L, D = (f"models/g3f_lite_{LITE}/line_body.onnx" if LITE else "models/g3f_sp/line_body.onnx"), "models/d4/det.onnx";   # 読み手は「空白のコマを飛ばす」版(読みは全コマ計算の版と同じ。CPU が少ない)
 L2 = f"models/g1_lite_{LITE}/line_body.onnx" if LITE else "models/g1_sp/line_body.onnx"
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
-WORKERS = int(sys.argv[3] if len(sys.argv) > 3 else os.environ.get("OCR_WORKERS", 0)); LOCK = threading.Lock()   # WORKERS > 0: 「まとめて読む」のページを、別のプロセス WORKERS 個で同時に読む(page_pool.py)
+LOCK = threading.Lock()   # WORKERS > 0: 「まとめて読む」のページを、別のプロセス WORKERS 個で同時に読む(page_pool.py)
 _prof = lambda p: domain.without_models(p) if LITE else p   # LITE を指定したときは、プロファイルが決めた読み手(read.models)ではなく、指定の軽い読み手を使う
-OCR = OcrPipe(L, D, threads=4); SEAL = SealPipe(S1, S2, threads=4); PP = None
+_L0 = (PROF["read"]["models"].get("main") if (not AUTO and not LITE and (PROF["read"].get("models") or {}).get("main")) else L)
+_D0 = (PROF["detect"].get("model") if (not AUTO and PROF["detect"].get("model")) else D)
+OCR = OcrPipe(_L0, _D0, threads=4); SEAL = SealPipe(S1, S2, threads=4); PP = None
 if WORKERS > 0:
     from page_pool import PagePool
     PP = PagePool(WORKERS, "auto" if AUTO else PROF, LITE, seal=True)
@@ -132,7 +148,9 @@ class H(BaseHTTPRequestHandler):
             b = RD.image(int(self.path.rsplit("/", 1)[1])); self.send(b, "image/jpeg") if b else self.send(b"", "text/plain", 404)
         elif self.path.startswith("/page/"):
             f = os.path.join(HERE, "cpages", "%04d.jpg" % int(self.path.rsplit("/", 1)[1])); self.send(open(f, "rb").read(), "image/jpeg") if os.path.exists(f) else self.send(b"", "text/plain", 404)
-        elif self.path == "/info": self.send(json.dumps({"profile": PNAME, "auto": AUTO, "threshold": AP.SHARE, "noise_threshold": AP.NOISE, "junk_threshold": AP.JUNK, "noise_model": AP.noise_model() is not None, "workers": WORKERS, "lite": LITE, "models": {k: v and os.path.relpath(v, HERE).replace("\\", "/") for k, v in OCRP.models.items()}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
+        elif self.path == "/info":
+            _relm = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in v) if isinstance(v, (list, tuple)) else (v and os.path.relpath(v, HERE).replace("\\", "/"))
+            self.send(json.dumps({"profile": PNAME, "auto": AUTO, "threshold": AP.SHARE, "noise_threshold": AP.NOISE, "junk_threshold": AP.JUNK, "noise_model": AP.noise_model() is not None, "workers": WORKERS, "lite": LITE, "models": {**{k: _relm(v) for k, v in OCRP.models.items()}, "seal": _relm(SEALP.models)}}, ensure_ascii=False).encode(), "application/json")   # いま動いている決めごと・同時に読む数・実際に使っているモデル
         elif self.path == "/samples": self.send(json.dumps([os.path.basename(f) for f in SAMPLES]).encode(), "application/json")
         elif self.path.startswith("/sample/"):
             k = int(self.path.rsplit("/", 1)[1]); self.send(open(SAMPLES[k], "rb").read(), "image/jpeg") if 0 <= k < len(SAMPLES) else self.send(b"", "text/plain", 404)
@@ -164,4 +182,4 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765; print(f"http://localhost:{port} で待機中", flush=True); ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    print(f"http://localhost:{_PORT} で待機中", flush=True); ThreadingHTTPServer(("127.0.0.1", _PORT), H).serve_forever()

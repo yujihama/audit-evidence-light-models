@@ -1835,6 +1835,81 @@ general(証跡以外の文書向け)を、精度を保ったまま速くする�
 - `ev_d6.sh`(general に入れて読み取りまで通す)、`route_d6.py`(決め方ごとの成績)、`route_auto.py`(`auto` を実際に通す)、`route_hard.py cmp`(読みにくいページ)。
 - `abl\general_d5c.json`(今までの行検出に戻す)。試した行検出は `models\d6a`〜`d6i`(リポジトリには d6i だけ置く)。
 
+### 7-30. 関連判定の高速化と商用クリーン再学習(r2)(2026-12-06)
+
+- 変更ファイル(`rel\relcore.py`, `rel\r2_np.py`, `rel\r2_trees.npz`, `rel\synth_rel.py`, `rel\train_rel.py`, `ocr\qsynth.py`, `ocr\rel_free.py`, `ocr\rel_demo.py`, `ocr\rel_cmp2.py`, `ocr\rel_free_eval.py`)。規則なしの不変条件(`chk_norule.py` 17/17)を維持。
+- **高速化**:
+  - `rel\relcore.py` に `PageIndex`(2-gram・先頭字の転置索引、ベクトル化したファイル・近傍参照、固有 bigram の鳩の巣原理事前絞り込み付き `rapidfuzz.process.cdist`)を追加。
+  - `rel\r2_np.py` に深さ方向のベクトル化木探索(`TreeEnsemble`, `reload_model`)を導入し、元の出力と `max diff 5.551e-16` で完全一致。
+- **精度改善(100% 商用クリーン合成学習)**:
+  - `rel\synth_rel.py` + `rel\train_rel.py` で、分割・行間ノイズ、1 字誤認識、単一クエリ `n_sib=1` プールを含む 100% 商用クリーンな合成組(343 バッチ・2,675,822 組)を生成し、PyTorch CUDA `TorchHistGBDT` で 500 木(`rel\r2_trees.npz`)に学習し直し。局所窓(220 字)の共起・マージン・近傍差分など 18 個の領域非依存特徴量を追加(手書きの業務規則ゼロ)。負金額の読み取りも `fields()` に追加。
+  - `ocr\qsynth.py` にも商用クリーン合成クエリ改良を入れたが、dev の A/B 比較では既存 `models\q1\qsplit.onnx` + 新 `r2` の方が高かったため(0.9046 vs 0.8876)、`qsplit.onnx` は据え置きとした。
+- **検証結果(verifier 独立測定、vs 統合前ベースライン)**:
+  - `rel_cmp2`(127 単位):
+    - `audit`(`plus_latest.json`): AP `0.8856 → 0.9302` (+0.0446)、Top1 `87.4% → 96.1%`(dev 68u `0.9767/98.5%`、test 59u `0.8766/93.2%`)、待ち `1011.9ms`、CPU `1031.2ms`
+    - `general`(`base_c_general.json`): AP `0.8784 → 0.9270` (+0.0486)、Top1 `85.0% → 95.3%`(dev `0.9787/100.0%`、test `0.8674/89.8%`)
+    - `auto`(`base_c_auto.json`): AP `0.8807 → 0.9311` (+0.0504)、Top1 `85.0% → 96.1%`(dev `0.9787/100.0%`、test `0.8762/91.5%`)
+  - `rel_free_eval`(130 クエリ, `plus_latest.json`): `q1/all` AP `0.7787 → 0.8466`、Top1_doc `91.5% → 94.6%`; `q1/area` AP `0.8415`、Top1_doc `95.4%`; `oracle/all` AP `0.7760 → 0.8353` (`87.7% → 91.5%`); `q1+score(425p)` 待ち `110.85ms/q → 30.92ms/q` (**3.59 倍**)、CPU `223.68ms/q → 60.82ms/q` (**3.68 倍少 CPU**)。`rel_demo` 互換(`29ms/query`)も確認。
+
+### 7-31. 表の構造(TableFinder)の高速化と精度改善(2026-12-06)
+
+- 変更ファイル(`ocr\table_pipe.py`, `ocr\bench_table.py`, `ocr\eval_table.py`, `ocr\tablesynth.py`)。公開 API(`TableFinder`, `extract`, `to_csv`, `assign`)完全互換、`chk_norule.py` 17/17 OK。
+- **主な改善**:
+  - `skew()` の 26 回の全画像 `cv2.warpAffine` を 48 短冊の射影移動(`np.add.reduceat`)に置換し、`_scache` で `skew()` と `maps()` 間の縮小画像・`_normalize()` を再利用(1/4 解像度 `MORPH_CLOSE` 7x7 + `GaussianBlur` + float32 除算 + LUT)。なお `cv2.divide` の整数丸めは `faint` で精度低下したため不採用とし、float32 除算を採用した。
+  - 空白・表なしページの早期スキップ(`0.91ms/p`)と、NumPy 行列化による高速 `assign()`(`46x13` で `5.19ms`)。
+  - `_is_unruled_fp()` で散文・裏写り・密ログの線なし誤検出を抑制し、`join_h=True` で分割表の水平結合を改善(並列 1x2/2x1/8x5 表の誤結合を防止)。
+  - `tablesynth.py` に `wordfreq.json` 不在時・`NO_WORDFREQ`/`FONT_DIR` 時の商用クリーン合成フォールバックを追加。
+- **検証結果(verifier 独立測定、vs 統合前ベースライン)**:
+  - `bench_table 30`: 待ち `121.3ms → 71.1ms/p` (**1.71 倍**)、CPU `147.5ms → 96.9ms/p` (**1.52 倍少 CPU**; `skew` `43ms → 11.3ms/p`)、空白ページ `0.91ms/p`。
+  - `gt2.json dev/clean`(217p): T_R/P `99.0% / 98.6%`(vs `98.6% / 96.9%`)、`exact_gt` `87.6%`(vs `87.2%`)、cell_R/P `99.9% / 99.8%`(vs `99.9% / 97.8%`)、`pg_exact` `86.2%`、待ち `70.9ms/p`、CPU `97.4ms/p`。
+  - `gt2.json test/clean`(153p): T_R/P `97.1% / 97.1%`(vs `97.4% / 94.8%`)、row/col `93.3% / 91.5%`、`exact_mt` `69.4%`(`exact_gt 67.4%`)、cell_R/P `96.3% / 93.1%`(vs `95.6% / 90.4%`)、`pg_exact` `47.1%`(vs `43.8%`)、待ち `75.9ms/p`、CPU `99.5ms/p`。
+  - `test` 劣化評価(`exact_gt / cell_R / cell_P / wall / cpu`): `blur` `65.3% / 96.9% / 92.2% / 72.0ms / 98.4ms`(vs `61.5% / 77.6% / 77.5% / 122.6ms`)、`faint` `53.2% / 92.6% / 92.1% / 76.9ms / 102.5ms`、`salt` `54.4% / 92.0% / 89.3% / 98.6ms / 122.9ms`、`jpeg` `66.8% / 96.3% / 92.6% / 75.4ms / 101.5ms`、`small` `66.5% / 96.4% / 93.1% / 76.9ms / 105.4ms`、`shade` `65.9% / 95.2% / 93.0% / 75.5ms / 99.5ms`。
+
+### 7-32. OCR 推論の高速化・省 CPU・省メモリ化(2026-12-06)
+
+- 変更ファイル(`ocr\ocr_pipe.py`, `ocr\checks.py`, `ocr\auto_profile.py`, `ocr\page_pool.py`, `ocr\demo_app.py`)。
+- **採用した最適化**:
+  - `ocr_pipe.py`: 軸平行な ROI 高速切り出しとタイトな余白付き `_warp`、枠外なし時の `tidy()` 省略、ピクセル予算制の動的幅バッチ(`PIX_BUDGET=8192`, `MAX_B=64`, `MAX_WASTE=0.16`)、float32 sparse-head 復号(`np.partition` 上位 2 位マージン、in-place `np.exp`)、軽量・行モデルのみに共有上限制御 ORT アリーナ(`OrtArenaCfg` `max_pow2=32MB`, `max_dead=8MB`; 大画像モデル `det`/`n1`/`t2`/`s1v4` は従来どおり `enable_cpu_mem_arena=False`)。
+  - `checks.py`: ベクトル化 `LineChecker`(16384px バッチ + `arena=True`)、`rapidfuzz` 使用の `Router.score`、最小字信頼度 + ロジットマージン + 同形異字セット(`_HOMOGLYPHS`、テキスト書き換えには一切使わず `g1`/`v3` の実行選別のみ)による選択的 `g1`/`v3` 実行(`smart_skip=(0.999, 7.0)`、`AuditC wdev` で較正し `check` 誤り捕捉率を保全)、`on_orient` コールバックと `_run_stage1`/`_run_stage2` 分割。
+  - `auto_profile.py`: `small_share < 0.2` 時の `NoiseModel`(`n1`)遅延ロード・評価省略、uint8 `boxFilter` による厳密 0-flip `measure()`、`noisy_small` ページを 2 段階で解決する `_read_both_fast`(負けた側の `g1`+`v3`+`h1` と重複 `seal`・`cvtColor` を省略)。
+  - `demo_app.py` / `page_pool.py`: `on_orient` による `TableFinder.oriented` 先行並列起動、固定プロファイル時の `AP.choose` 並列化、`PagePool` の二重プロファイル warmup・PDF ハンドル再利用・投入ウィンドウ制御・bytes IPC・べき等 `close()`。
+- **試して不採用とした最適化**:
+  - `auto_profile.measure()` での `INTER_AREA` / `INTER_NEAREST` 縮小: 検証データ C で 77〜141 ページのルーティング反転、`n2` で 19 ページの反転が生じたため不採用とし、厳密な閾値一致を保つ `boxFilter(uint8)` を採用した。
+- **検証結果(verifier 独立測定、`pin` 先頭比較、vs 統合前ベースライン)**:
+  - 全 `AuditC`(425p): `audit` `all=0.9195`(`wdev=0.9247`, `wtest=0.9141` vs `0.9197` base)、`auto` `all=0.9202`(`wdev=0.9252`, `wtest=0.9151` vs `0.9203` base)、`picks={'audit': 280, 'general': 145}`、`lines=84677`。
+  - `editj 300-399`(`auto`, 200p): `str_recall=0.8150` (`4960/6086`)、`wall=0.265s/p`、`cpu=1.605s/p`、`peak_rss=705MB`。
+  - `demo_samples`(6p): `audit` 待ち `0.154s → 0.102s/p` (**1.51x**)、CPU `0.555s → 0.346s/p` (**1.60x**)、RSS `303MB`; `general` 待ち `0.262s → 0.185s/p` (**1.42x**)、CPU `0.857s → 0.586s/p` (**1.46x**)、RSS `515MB`; `auto` 待ち `0.304s → 0.220s/p` (**1.38x**)、CPU `1.872s → 1.232s/p` (**1.52x**)、RSS `634MB`。
+  - `AuditC[::5]`(85p): `audit` 待ち `0.462s → 0.332s/p` (**1.39x**)、CPU `2.244s → 1.516s/p` (**1.48x**)、RSS `770MB`; `auto` 待ち `0.818s → 0.586s/p` (**1.40x**)、CPU `5.072s → 3.198s/p` (**1.59x**)、RSS `1357MB`。
+
+### 7-33. 100% 商用クリーンな再学習一式と `commercial` プロファイル・Colab パイプライン(2026-12-07)
+
+- 目的: `u_ir` / `u_rvl` / `u_jdoc`・`wordfreq`・Windows/Office 書体・企業統合報告書・Wikipedia・`imggen/src|editj` を一切使わず、許容ライセンスの実ページ 9〜10 種 + `free_fonts.py`(38 種 SIL OFL-1.1 / Apache-2.0 書体 + 非日本語 4 書体)+ プログラム生成合成文(`ocr/commercial_synth.py`)のみから、全モデル一式を一から新規学習し直す。
+- **新規スクリプト・プロファイル・Colab 一式**:
+  - 学習パイプライン(`ocr/commercial_{synth,prep,seal,check,ver,line,det,eval}.py`): 来歴自動監査(`audit-lineage` + AST 検査)を内蔵。
+  - Colab / ローカル再現スイート(`colab/`): `fetch_permissive_pools.py`、`run_all.sh`、`retrain_commercial_clean.ipynb`、`smoke_test.py` (`--smoke` で全 7 段階 + `chk_norule.py` 17/17 + 推論確認が通ることを検証済み)。
+  - プロファイル切替配線(`ocr/profiles/commercial.json`, `ocr/checks.py`, `ocr/domain.py`, `ocr/demo_app.py`, `ocr/page_pool.py`): `OcrPlus` / `SealPlus` / `domain.without_models` を拡張して `check.model`・`read.models.ver`・`seal.models` をプロファイル指定可能にし、`--profile commercial` / `OCR_PROFILE=commercial` で `det`=`d4_clean`、`main`=`g3f_clean`、`second`=`g1_clean`、`hard`=`h1_clean`、`check`=`c2_clean`、`ver`=`v4_clean`、`seal`=`[s3_clean, s3_clean_s1]` を一括切替する(`audit.json` / `general.json` / `auto` の重みは非回帰保全のため据え置き)。
+- **新規商用クリーンモデル(RTX 5060 Ti で一から学習・ONNX 書き出し、規則なし)**:
+  - `s3_clean` + `s3_clean_s1`(押印確認、width=3 res=160 16k 歩 + 1 段目 width=1 res=128 5k 歩、`p_sure=0.80`)
+  - `c2_clean`(行確認、`LineCheck2`)
+  - `d4_clean`(行検出、`DetNet` 20k + 暗所/ノイズ/タイト枠 6k 商用クリーン合成追加学習)
+  - `g3f_clean`(主読み手、2px ストライド + 拡張畳み込み `T1d(1,2,4)`、30k 歩、sparse `line_body.onnx` の `sparse_vs_fast agree=1.0000`)
+  - `g1_clean`(2 人目、4px ストライド、20k 歩、`sparse_vs_fast agree=1.0000`)
+  - `h1_clean`(読みにくい行用、`g3f_clean` から 6k 歩、`sparse_vs_fast agree=1.0000`)
+  - `v4_clean`(振り分け、`g3f_clean + g1_clean` 上で規則なし較正、val AUC `0.9681`、hard `0.9612`、Audit C dev `route_rate=3.2% err_catch=40.4%`、test `route_rate=3.5% err_catch=39.8%`)
+- **試して不採用とした実験**:
+  - `g3f_o0_ablation`(8k 歩、合成文の `ident_o0` 比率 45%): Audit C dev で `kh_acc` は `86.79% → 88.09%` と上がったが、`word_acc` が `92.32% → 90.41%`、`o0_acc` が `89.02% → 86.53%` に低下した(通常印刷書体での O/0 事前確率が `u_ir` 等のアンカーなしで偏った)ため、出荷モデル・プロファイルから除外した。
+- **検証結果(verifier 独立測定、vs 統合前ベースライン、規則なし)**:
+  - 押印(`sealgt` rot=0, `[s3_clean, s3_clean_s1]`, `profile="commercial"`, `p_sure=0.80`):
+    - `all`: `343/357 = 96.1%` (vs `95.2%`)、`fp=0.035/p <= 0.04` (vs `0.049/p`)
+    - `color`(144p, 201 印): `sure=96.5%` (194/201) `fp=0.083/p`、`cand=99.5%` (test `sure=95.5% fp=0.107/p`)、待ち `48.5ms/p`
+    - `gray`(281p, 156 印): `sure=95.5%` (149/156) `fp=0.011/p` (vs `92.3% fp=0.025/p`)、`cand=98.7%` (test `sure=94.9% fp=0.026/p`)、待ち `40.2ms/p`
+    - `neg-real`(test 半分 174p): `sure_fp=0.121/p` (21 件 vs ベースライン 34 件)
+  - 100% 商用クリーン OCR 一式(`profile="commercial"`):
+    - `AuditC`(425p): `all=0.9234` (`wdev=0.9295`, `wtest=0.9171`, vs `0.9197` base)、`lines=88462 (gt379=85096)`、待ち `0.468s/p`、CPU `2.251s/p`、`peak_rss=547MB`
+    - `demo_samples`(6p): `lines=245`、待ち `0.165s/p`、CPU `0.578s/p`、`peak_rss=277MB`
+    - `editj 300-399`(200p): `str_recall=0.7414` (`4512/6086`)、`lines=8791`、待ち `0.184s/p`、CPU `0.662s/p`、`peak_rss=294MB`
+    - 参考(Audit C dev 173p、`d4` + クリーン読み手一式 `g3f_clean+g1_clean+h1_clean+v4_clean+c2_clean` 切り分け): `word_acc=95.72%`、`o0_acc=97.09%`(`o0_err=602` vs 従来 `2272`)、`code=94.83%`、`kh=88.48%`、`catch=75.6%`(`d4_clean` の学習量 20k+6k が `d4` 40k+ との主な差)。
+
 ## 確認できなかったこと
 
 - g2 と PP-OCRv5(1280)の検出を組んだときの 0.57 秒/ページは、ログに合計の値が無かった。ef_g2_1280.log にあるのは切り抜き 58ms と読み取り 305ms だけである。

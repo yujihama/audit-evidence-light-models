@@ -27,7 +27,7 @@ python demo_app.py
 
 画像はこの PC の中だけで処理します。PDF は画像にしてから入れてください。
 
-証跡以外の文書(報告書など)を読むときは、`python demo_app.py 8765 general` のように、決めごとの名前を付けて起動します(下の「証跡以外の文書で使う」)。どちらか決められないときは、`python demo_app.py 8765 auto` で、ページごとに `audit` か `general` を選んで読みます。画面に、どちらで読んだかと理由が出ます(下の「ページごとに自動で選ぶ」)。
+証跡以外の文書(報告書など)を読むときは、`python demo_app.py 8765 general` のように、決めごとの名前を付けて起動します(下の「証跡以外の文書で使う」)。どちらか決められないときは、`python demo_app.py 8765 auto` で、ページごとに `audit` か `general` を選んで読みます。画面に、どちらで読んだかと理由が出ます(下の「ページごとに自動で選ぶ」)。また、100% 商用利用しやすい来歴のみで一から学習し直したモデル群を使うときは、`python demo_app.py --profile commercial` (または `python demo_app.py 8765 commercial` / `OCR_PROFILE=commercial`) を指定します。
 
 ## 部品
 
@@ -83,14 +83,17 @@ tables = TP.extract(tf, cv2.imread("page.jpg"), lines, info.get("side", False), 
 | `audit_prev` | ひとつ前の `audit`(比べるとき・戻すとき用) | 読んだ後の直しの規則 2 つ(形が同じ字、番号の中の O → 0)と、関連判定の書き方の決めごと(令和、税込 1.1 倍、会社の種類の語 3 つ)を使う |
 | `general` | 証跡以外の日本語の業務文書(印刷の PDF・スキャン) | 行検出と読み手を、この分野向けに学習し直したものに替える(2026-12-04 から。どのモデルを使うかも、この設定が決める)。行は、ページを 1.5 倍の大きさにして 1 回で探す(小さい字・縦書き向け)。行検出は、2026-12-06 から、点・紙の地模様・しわ・汚れを行として拾いにくいように学習し直したもの(`models/d6i`)。白抜きの字の見分け方を変える。縦書きの列を字ごとに切って読む。読んだ後の直しの規則は使わない。要確認の印を付けすぎない。関連判定の書き方の決めごと(和暦・税率・会社の種類の語)は `audit` と同じで、使わない |
 | `general_prev` | ひとつ前の `general`(比べるとき・戻すとき用) | 今までのモデルのまま、行を 2 回(等倍と 2 倍)探し、そっくりな字の直しの規則を使う。和暦は令和・平成・昭和と元年、税率は 10% と 8%、会社の種類の語を広げる |
+| `commercial` | 100% 商用クリーンな来歴のみで一から学習し直したモデル一式 | SIL OFL-1.1 / Apache-2.0 書体(`free_fonts.py`)・許容ライセンスの実ページ(`u_ir`/`u_rvl`/`u_jdoc` 除外)・`wordfreq` 不使用・後処理規則なし。`OcrPlus` / `SealPlus` / `demo_app.py` / `page_pool.py` で `det`=`d4_clean`、`main`=`g3f_clean`、`second`=`g1_clean`、`hard`=`h1_clean`、`check`=`c2_clean`、`ver`=`v4_clean`、`seal`=`[s3_clean, s3_clean_s1]`(`p_sure=0.80`) に一括切替。`audit` / `general` / `auto` の既定重みは一切変更せず非回帰を保持 |
 
 ```python
 import domain
 ocr = OcrPlus(..., profile="general")       # 上と同じ引数に profile を足す。SealPlus も同じ
+ocr_c = OcrPlus(..., profile="commercial")  # det/main/second/hard/check/ver を commercial-clean 一式へ切替
+seal_c = SealPlus(..., profile="commercial")# s3_clean + s3_clean_s1 (p_sure=0.80) へ切替
 domain.use_match("general")                 # 関連判定の、日付・金額・会社名の書き方の決めごとも切り替える(audit も general も、書き方の決めごとは使わない。設定に match を書いたときだけ使う)
 ```
 
-環境変数 `OCR_PROFILE=general` でも切り替わります。`general` のように、設定がモデルを決めているとき(`detect.model`、`read.models`)は、`OcrPlus` に引数で渡したモデルより、設定のモデルを使います(行検出の倍率 `detect.up` も設定で決まります)。自分の分野向けに作るときは、`general.json` を写して、変えたい項目だけを書きます(書かなかった項目は `audit` の値。各項目の意味は `audit.json` の末尾)。
+環境変数 `OCR_PROFILE=general` や `OCR_PROFILE=commercial` でも切り替わります(`demo_app.py --profile commercial` / `page_pool.py ... --profile commercial` も可)。`general` や `commercial` のように、設定がモデルを決めているとき(`detect.model`、`check.model`、`read.models`、`seal.models`)は、`OcrPlus` / `SealPlus` に引数で渡したモデルより、設定のモデルを使います(行検出の倍率 `detect.up` も設定で決まります)。自分の分野向けに作るときは、`general.json` を写して、変えたい項目だけを書きます(書かなかった項目は `audit` の値。各項目の意味は `audit.json` の末尾)。
 
 **ページごとに自動で選ぶ(`auto`、2026-12-05 から)。** 決めごとの名前に `auto` を渡すと、読む前にページの画像を測って、`audit` か `general` を選びます。測るのは「小さい字のかたまりの割合」です(ページを白と黒に分け、字らしい大きさの黒いかたまりのうち、`audit` が行を探す大きさに直して 8 画素未満のものの割合)。0.2 以上なら `general`、未満なら `audit` で読みます。ノイズの多いページ(ごま塩の点、紙の地模様、しわ、汚れなど)では、点も小さいかたまりに数えられるので、この割合が当てになりません。そこで、ノイズが多くて割合が 0.2 未満なら `audit`、0.2 以上なら **`audit` と `general` の両方で読み**、「自信をもって読めた字の数」が `general` の方で 1 割以上多いときだけ `general` を取ります(2026-12-06 から。それまでは、ノイズの多いページは全部 `audit`)。ノイズの多さは、小さなモデル(`models/n1/noise.onnx`、約 1.6 MB)が「字のない場所に余計な行が何本出るか」を見積もり、40 本以上なら多いとします。測る時間は 1 ページ約 0.02〜0.05 秒で、読むのは片方だけです(両方で読むページは、時間が 2 つ分かかります)。
 
@@ -169,6 +172,12 @@ LITE=p60 python demo_app.py      # p80・p70・p60・p50 から選ぶ。付け�
 
 **読みは今と同じにはなりません。** 読みにくい行で誤りが少し増えます(正解つきの合成の行で、字の誤り率 6.40% → 6.64〜6.88%)。誤った行を「要確認」に入れる力は落ちていませんが、読み直しに回る行と要確認の行が増えます(間引くほど増え、4 割まで減らしても全体はそれ以上速くなりませんでした)。**内部監査の検証データでの採点はまだしていない**ので、既定の構成は変えていません。測った内容、採点の手順、うまくいかなかった方法は、管理簿の 7-16 節にあります。
 
+- **2026-12-06〜07 の速度・CPU・精度・商用クリーン一括改善**(詳細と採用しなかった案は [docs/model_registry.md](docs/model_registry.md) の 7-30〜7-33 節):
+  - **OCR 推論の高速化・省 CPU・省メモリ**(`ocr_pipe.py`, `checks.py`, `auto_profile.py`, `demo_app.py`, `page_pool.py`): `pin`-first 比較(`demo_samples` 6 枚)で `audit` 待ち `0.154s → 0.102s/p` (**1.51x**)、CPU `0.555s → 0.346s/p` (**1.60x**)、RSS `303MB`、`general` 待ち `0.262s → 0.185s/p` (**1.42x**)、CPU `0.857s → 0.586s/p` (**1.46x**)、RSS `515MB`、`auto` 待ち `0.304s → 0.220s/p` (**1.38x**)、CPU `1.872s → 1.232s/p` (**1.52x**)、RSS `634MB`。`AuditC[::5]`(85 枚)で `audit` `0.462s → 0.332s/p` (**1.39x**)、CPU `2.244s → 1.516s/p` (**1.48x**)、RSS `770MB`、`auto` `0.818s → 0.586s/p` (**1.40x**)、CPU `5.072s → 3.198s/p` (**1.59x**)、RSS `1357MB`。全 425 ページ `AuditC` の精度は `audit=0.9195` / `auto=0.9202` で非回帰、`editj 300-399`(`auto`, 200p)は `0.8150` (`wall=0.265s/p`, `cpu=1.605s/p`, `peak_rss=705MB`)。
+  - **表の構造(`TableFinder`)**(`table_pipe.py`): `bench_table 30` で待ち `121.3ms → 71.1ms/p` (**1.71x**)、CPU `147.5ms → 96.9ms/p` (**1.52x**、傾き推定 `43ms → 11.3ms/p`、空白ページ `0.91ms/p`)。`gt2.json` は `dev/clean` `T_R/P 99.0%/98.6%`・`exact_gt 87.6%`・`cell_R/P 99.9%/99.8%`、`test/clean` `T_R/P 97.1%/97.1%`・`exact_gt 67.4%`・`cell_R/P 96.3%/93.1%`、`blur` の `cell_R/P` は `77.6%/77.5% → 96.9%/92.2%` に改善。
+  - **関連判定(`relcore.py`, `r2_np.py`, `r2_trees.npz`)**: 100% 商用クリーンな合成組(2,675,822 組)で学習し直した `r2_trees.npz`(500 木)と `PageIndex` 高速化により、`rel_cmp2`(127 単位)は `audit` AP `0.8856 → 0.9302` / Top1 `87.4% → 96.1%`、`general` AP `0.8784 → 0.9270` / Top1 `85.0% → 95.3%`、`auto` AP `0.8807 → 0.9311` / Top1 `85.0% → 96.1%`。`rel_free_eval`(130 クエリ, 425p)は `q1/all` AP `0.7787 → 0.8466` / Top1_doc `91.5% → 94.6%`、待ち `110.85ms/q → 30.92ms/q` (**3.59x**)、CPU `223.68ms/q → 60.82ms/q` (**3.68x**)。
+  - **100% 商用クリーン一式(`commercial` プロファイル)**: `--profile commercial` で一から学習し直したモデル(`d4_clean`, `g3f_clean`, `g1_clean`, `h1_clean`, `c2_clean`, `v4_clean`, `s3_clean + s3_clean_s1`)に切り替え可能。`AuditC`(425p) `all=0.9234`(`wdev=0.9295`, `wtest=0.9171`, `wall=0.468s/p`, `cpu=2.251s/p`, `peak_rss=547MB`)で既定 `audit`(`0.9197`)を上回り、押印(`sealgt` rot=0, `p_sure=0.80`)は `343/357 = 96.1%`, `fp=0.035/p`(`color 96.5% fp=0.083/p`, `gray 95.5% fp=0.011/p`、既定 `95.2% fp=0.049/p` を上回る)。`demo_samples` `0.165s/p` (`peak_rss=277MB`)、`editj 300-399` `74.14%` (`4512/6086`)。
+
 ## 成績の目安
 
 内部監査の検証データ(合成の証跡 425 ページ。このリポジトリには入れていません)での値です。
@@ -241,15 +250,24 @@ LITE=p60 python demo_app.py      # p80・p70・p60・p50 から選ぶ。付け�
 - **画像生成モデルで見た目を変えたページ**: 字を自分で描いたページを、FLUX.2 klein 4B(Apache-2.0)の画像編集で読みにくく変えたもの。
 - 検証データは、学習には使っていません。
 
-出どころと利用条件の一覧は [docs/data_sources.md](docs/data_sources.md) にまとめています。公開の実ページ 13 種類のうち 3 種類(RVL-CDIP の抜粋、mychen76/invoices-and-receipts_ocr_v1、JDocQA)は、利用条件の記載が無いか継承つきです。合成の行に書く語を選ぶのに使った語の頻度表(wordfreq)のデータも、継承つき(CC BY-SA 4.0)です。
+出どころと利用条件の一覧は [docs/data_sources.md](docs/data_sources.md) にまとめています。既定の `audit` / `general` 用モデルの学習には公開の実ページ 13 種類のうち 3 種類(RVL-CDIP の抜粋、mychen76/invoices-and-receipts_ocr_v1、JDocQA)や語の頻度表(wordfreq)、Windows 書体が入っていますが、**2026-12-07 に追加した `commercial` プロファイル(`*_clean` モデル一式)と `rel/r2_trees.npz` は、これらを一切使わず 100% 商用利用しやすいデータ・書体(OFL-1.1 / Apache-2.0)のみから一から学習し直したもの**です。
+
+**Colab GPU での完全再学習パイプライン(`colab/`)**: 手元・Colab GPU(T4 / L4 / A100)で `*_clean` 全モデル一式を最初から再構築できます(手順は [colab/README.md](colab/README.md))。
+```bash
+# Google Colab: colab/retrain_commercial_clean.ipynb を上から実行、または:
+bash colab/run_all.sh /content/clean_work
+# ローカルスモークテスト(全 7 段階 + chk_norule.py + 推論確認):
+python colab/smoke_test.py data/colab_smoke --smoke
+```
 
 社外に配る・製品に組み込む前に片づけることは、[docs/release_checklist.md](docs/release_checklist.md) にまとめています(モデルごとの見通し、気をつけるデータを外す・書体を差し替えるための切り替え、決める人が決めること)。
 
 ## フォルダ
 
 ```
-ocr/      デモアプリ、推論のコード、学習・採点のコード、モデル(ONNX)、見本の画像、分野ごとの決めごと(profiles/)
-rel/      関連判定 r2(特徴の計算、木のモデル、学習のコード)
+ocr/      デモアプリ、推論のコード、学習・採点のコード、商用クリーン学習コード(commercial_*.py)、モデル(ONNX)、見本の画像、分野ごとの決めごと(profiles/)
+rel/      関連判定 r2(特徴の計算、木のモデル、商用クリーン学習コード)
+colab/    100% 商用クリーンな全モデル再学習の自動化スクリプト・Notebook・スモークテスト
 imggen/   画像生成モデルでページを作る・見た目を変えるスクリプト
 docs/     管理簿(モデルの一覧、成績、経緯)、出どころの一覧、配布に向けた確認表
 ```

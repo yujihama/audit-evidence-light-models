@@ -142,6 +142,18 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 
 次のデータは、作業の初期にページの種類を分けるモデル(このリポジトリには入れていない)の検証に使いました。このリポジトリのモデルの学習には入っていません: IngCrowd/japanese-receipts-basic(CC BY-NC 4.0)、cvusk/japanese-contract-document-understanding、Voxel51/high-quality-invoice-images-for-ocr。
 
+## 9. 100% 商用クリーンな新規学習モデル(`*_clean` および `r2_trees.npz`、2026-12-07 追加)
+
+`--profile commercial` / `OCR_PROFILE=commercial` で使用する `*_clean` モデル群と、関連判定の `rel/r2_trees.npz` は、上記の気をつける 4 点(`u_ir`、`u_rvl`、`u_jdoc`、`wordfreq`)、Windows/Office 書体、企業統合報告書、Wikipedia、`imggen/src|editj` を**一切使わず**に、一から新規学習し直したモデルです(`ocr/commercial_eval.py audit-lineage` および AST 検査で検証済み)。
+
+| モデル | 学習データとコード | 外部データ・書体 |
+|---|---|---|
+| `d4_clean`、`g3f_clean`、`g1_clean`、`h1_clean`、`c2_clean`、`v4_clean` | 許容実ページ 9 種(`u_cord`, `u_cuad`, `u_invjp`, `u_kat`, `u_nwpo`, `u_pol`, `u_ptinv`, `u_sroie`, `u_tern` の計 2,734 枚、`PP-OCRv5` Apache-2.0 の擬似ラベル) + `ocr/commercial_synth.py` によるプログラム生成合成データ(`ocr/commercial_{prep,det,line,check,ver}.py`) | Open Fonts のみ(SIL OFL-1.1 / Apache-2.0 の 38 書体 via `ocr/free_fonts.py` + `NotoSans{KR,SC,Thai,Devanagari}`)。Windows 書体・`wordfreq` ゼロ |
+| `s3_clean`、`s3_clean_s1` | 上記 9 種 + `u_dln`(CDLA-Permissive-1.0)計 10 種の許容実ページのみから 2 段階で負例採取 + `sealsynth` 合成印影(`ocr/commercial_seal.py`) | 同上 Open Fonts のみ(s3d/s3f 等の従来モデルは負例選別にも不使用) |
+| `rel/r2_trees.npz` | 100% 自作コードによる商用クリーン合成クエリ・文書対 2,675,822 組(`rel/synth_rel.py`, `rel/train_rel.py`) | 外部データ・外部モデル・書体ともに不使用 |
+
+**残る確認点(押印の前段)**: 押印の候補出し `s1v4` / `s2` 自体は外部データ・外部モデル不使用ですが、学習時の合成印影に Windows 書体を使用しています(詳細は [release_checklist.md](release_checklist.md))。また、Colab GPU(`colab/`)で `*_clean` 全モデルをゼロから再現できるターンキースイートも同梱しました。
+
 ## 8. 確認しきれていないこと
 
 - 利用条件は、Hugging Face のページに書かれた種類を読んだだけです。各データの元の出どころ(たとえば SROIE や CUAD の原典)の条件までは追っていません。

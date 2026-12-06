@@ -5,6 +5,7 @@
     audit_prev : ひとつ前の audit(読んだ後の直し 2 つ + 照合の決めごと)。比べるとき・戻すとき用
     general : 証跡以外の日本語の業務文書向け(統合報告書での実測で選んだ値。管理簿 7-17 節、7-25 節)。行検出と読み手のモデル・検出の倍率も、このプロファイルが決める。読んだ後の直しと、照合の決めごとの上書きは持たない(照合は audit と同じ = 使わない)
     general_prev : ひとつ前の general(今までのモデルで 2 回検出 + 読んだ後の直し 4 つ + 広げた照合の決めごと)。比べるとき・戻すとき用
+    commercial : 100% 商用利用しやすい来歴のみで学習し直したモデル一式(d4_clean、g3f_clean、g1_clean、h1_clean、c2_clean、v4_clean、s3_clean + s3_clean_s1)。既定の規則なし(管理簿 7-30 節)
 
   import domain
   p = domain.load("general")            # 名前、JSON ファイルのパス、dict のどれでも。None なら環境変数 OCR_PROFILE、無ければ audit
@@ -43,9 +44,14 @@ def load(p=None):
     out.pop("base", None); out["_full"] = True; return out
 
 
-def without_models(p=None):
-    """読み手をプロファイルで決めない形にした決めごと(read.models を空にする)。軽い読み手など、呼び出し側が渡した読み手を使いたいときに OcrPlus(profile=…) へ渡す。行検出(detect.model・detect.up)はそのまま。"""
-    out = copy.deepcopy(load(p)); out["read"]["models"] = {}; return out
+def without_models(p=None, all=False):
+    """読み手をプロファイルで決めない形にした決めごと(read.models を空にする → main・hard・second・ver がすべて外れる)。軽い読み手など、呼び出し側が渡した読み手を使いたいときに OcrPlus(profile=…) へ渡す。all=True なら detect.model・check.model・seal.models も外す。"""
+    out = copy.deepcopy(load(p)); out["read"]["models"] = {}
+    if all:
+        if isinstance(out.get("detect"), dict): out["detect"]["model"] = None
+        if isinstance(out.get("check"), dict): out["check"]["model"] = None
+        if isinstance(out.get("seal"), dict): out["seal"]["models"] = None
+    return out
 
 
 def use_match(p=None):

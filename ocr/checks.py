@@ -183,8 +183,8 @@ _HOMOGLYPHS = frozenset("Oo0Il1|ー一カ力口ロタ夕")
 
 class OcrPlus:
     def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None, smart_skip=None):
-        """profile: 分野ごとの決めごと(domain.py。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
-          プロファイルが detect.model・read.models でモデルを決めているときは、line_onnx・det_onnx・second・route[1] より、そちらを使う(general がそう。audit は決めていないので、渡したものを使う)。
+        """profile: 分野ごとの決めごと(domain.py)。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
+          プロファイルが detect.model・check.model・read.models(main / hard / second / ver) でモデルを決めているときは、呼び出し側が渡したものより、そちらを使う(general や commercial がそう。audit は決めていないので、渡したものを使う)。
           渡した読み手を必ず使いたいとき(軽い読み手の試しなど)は、profile に domain.without_models(プロファイル) を渡す。
         drop・accept・drop_conf・flag_conf・flip・p_hand・loose・tau・det_limit は、指定しなければプロファイルの値を使う。
           drop: 「字ではない」確率がこれ以上の行を落とす。accept: 抽出漏れの候補は「字(正しい向き)」の確率がこれ以上なら読み足す。
@@ -194,13 +194,14 @@ class OcrPlus:
         self.profile = P = _prof.load(profile); C = P["check"]; pick = lambda v, k: C[k] if v is None else v; fix = P["read"]["fixes"]; kw = P["read"].get("kana_words") or None
         self.pol = P["read"].get("polarity", "median"); self.vertical = P["read"].get("vertical", "rotate"); self.two_scale = P["detect"].get("two_scale", False)   # 白抜きの決め方、縦に長い枠の読み方(ocr_pipe.crop / crop_restack)、行を 2 つの大きさで探すか(ocr_pipe.merge_scales。"auto" なら要りそうなページだけ = ocr_pipe.need_second)
         if self.two_scale not in (False, True, "auto", "local"): raise ValueError(f'detect.two_scale は false / true / "auto" / "local" のどれか: {self.two_scale!r}')
-        self.up = float(P["detect"].get("up") or 1.0); here = os.path.dirname(os.path.abspath(__file__)); rm = P["read"].get("models") or {}; mp = lambda q: q if os.path.isabs(q) else os.path.join(here, q)   # プロファイルがモデルを決めているとき(detect.model、read.models)は、呼び出し側が渡したものより優先する(分野ごとに、決めごととモデルの組を 1 か所で選ぶため)。パスは ocr/ から
+        self.up = float(P["detect"].get("up") or 1.0); here = os.path.dirname(os.path.abspath(__file__)); rm = P["read"].get("models") or {}; mp = lambda q: q if os.path.isabs(q) else os.path.join(here, q)   # プロファイルがモデルを決めているとき(detect.model、check.model、read.models)は、呼び出し側が渡したものより優先する(分野ごとに、決めごととモデルの組を 1 か所で選ぶため)。パスは ocr/ から
         if not 0.5 <= self.up <= 4.0: raise ValueError(f"detect.up は 0.5〜4.0: {self.up!r}")
         if P["detect"].get("model"): det_onnx = mp(P["detect"]["model"])
+        if C.get("model"): check_onnx = mp(C["model"])
         if rm.get("main"): line_onnx = mp(rm["main"])
         if rm.get("second") and second: second = mp(rm["second"])                      # 2 人目・読み直しは、呼び出し側が使うと言ったときだけ(使う / 使わないは今までどおり引数で決まる)
-        if rm.get("hard") and route: route = (route[0], mp(rm["hard"]))
-        self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None}   # 実際に使うモデル(確かめ用)
+        if route: route = (mp(rm["ver"]) if rm.get("ver") else route[0], mp(rm["hard"]) if rm.get("hard") else route[1])
+        self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None, "check": check_onnx, "ver": route[0] if route else None}   # 実際に使うモデル(確かめ用)
         rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]; self.t2 = 0.0   # t2: 2 回目の行検出にかかった時間(判定を含む)
         if smart_skip is None:
             env_ss = os.environ.get("OCR_SMART_SKIP", "")
@@ -371,10 +372,15 @@ class SealPlus:
     P_SURE = 0.5; P_CAND = 0.2; LONG = 1320; STRONG = 0.0   # 既定の値(プロファイル audit と同じ)。STRONG(印影だけにした結果の濃さの下限)は使っていない。以前は 長辺 880 → 1100、STRONG 0.01 → 0.004、P_SURE 0.3 → 0.5 と変えてきた
 
     def __init__(self, s1, s2, s3, threads=4, profile=None):
-        """profile: 分野ごとの決めごと(domain.py)。押印の基準(長辺、確実・候補の確率)をここから取る。"""
+        """profile: 分野ごとの決めごと(domain.py)。押印の基準(長辺、確実・候補の確率、seal.models)をここから取る。"""
         from seal_pipe import SealPipe
         import domain as _prof
         S = _prof.load(profile)["seal"]; self.P_SURE, self.P_CAND, self.LONG = S["p_sure"], S["p_cand"], S["long_side"]
+        here = os.path.dirname(os.path.abspath(__file__)); mp = lambda q: q if os.path.isabs(q) else os.path.join(here, q)
+        if S.get("models"):
+            m = S["models"]
+            s3 = [mp(q) for q in m] if isinstance(m, (list, tuple)) else mp(m)
+        self.models = list(s3) if isinstance(s3, (list, tuple)) else [s3]
         self.pipe = SealPipe(s1, s2, threads, keep=0, long_side=self.LONG, clean=False); self.chk = SealChecker(s3, threads)
 
     def __call__(self, bgr):
