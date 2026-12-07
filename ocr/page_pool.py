@@ -23,14 +23,19 @@ IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
 def default_workers(): return max(1, min(os.cpu_count() or 1, 3))
 
 
-def build(profile=None, lite="", seal=False, threads=1):
-    """1 プロセスぶんの読み取り(と押印)。モデルの組み合わせは簡易アプリ(demo_app.py)と同じ(general では、プロファイルが決めた行検出・読み手に置き換わる)。threads=1 では段の並列・束の並列を使わない(プロセスを並べるので要らない)。"""
+def build(profile=None, lite="", seal=False, threads=1, reroute=True):
+    """1 プロセスぶんの読み取り(と押印)。モデルの組み合わせは簡易アプリ(demo_app.py)と同じ(general では、プロファイルが決めた行検出・読み手に置き換わる)。threads=1 では段の並列・束の並列を使わない(プロセスを並べるので要らない)。reroute=False なら 2 人目・振り分け・読み直しを使わない。"""
     from checks import OcrPlus, SealPlus
     import domain, auto_profile
     if auto_profile.is_auto(profile):   # ページごとに audit / general を選ぶ(押印の決めごとは、どちらも同じなので audit のもの)
-        return auto_profile.AutoPlus(lambda p: build(p, lite, False, threads)[0], threads=threads), (build("audit", lite, True, threads)[1] if seal else None)
+        return auto_profile.AutoPlus(lambda p: build(p, lite, False, threads, reroute=reroute)[0], threads=threads), (build("audit", lite, True, threads, reroute=reroute)[1] if seal else None)
     pr = domain.without_models(profile) if lite else profile   # 軽い読み手を指定したときは、プロファイルが決めた読み手ではなく、そちらを使う
-    L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"; many = threads > 1
+    many = threads > 1
+    if not reroute:
+        L = f"models/g3f_clean_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_clean_lite_{lite}") else "models/g3f_clean/line_body.onnx"
+        ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=None, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
+        return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx"], threads=threads, profile=profile) if seal else None)
+    L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"
     ocr = OcrPlus(L, "models/d4/det.onnx", "models/c2/check.onnx", threads=threads, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=max(1, threads // 2), par=many, batch_par=many, route_skip=0.99, profile=pr)
     return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=threads, profile=profile) if seal else None)
 
@@ -78,10 +83,10 @@ def _worker(cfg, qi, qo):
 
 
 class PagePool:
-    def __init__(self, workers=None, profile=None, lite="", seal=False, threads=1):
-        """workers: 同時に読むページの数(プロセスの数)。threads: 1 プロセスのスレッド数(ふつうは 1)。profile・lite・seal: build() と同じ。"""
+    def __init__(self, workers=None, profile=None, lite="", seal=False, threads=1, reroute=True):
+        """workers: 同時に読むページの数(プロセスの数)。threads: 1 プロセスのスレッド数(ふつうは 1)。profile・lite・seal・reroute: build() と同じ。"""
         self.n = workers or default_workers(); ctx = mp.get_context("spawn"); self.qi, self.qo = ctx.Queue(), ctx.Queue(); self.fut = {}; self.k = itertools.count(); self.lock = threading.Lock()
-        self.ps = [ctx.Process(target=_worker, args=(dict(profile=profile, lite=lite, seal=seal, threads=threads), self.qi, self.qo), daemon=True) for _ in range(self.n)]
+        self.ps = [ctx.Process(target=_worker, args=(dict(profile=profile, lite=lite, seal=seal, threads=threads, reroute=reroute), self.qi, self.qo), daemon=True) for _ in range(self.n)]
         main = sys.modules.get("__main__"); hide = _worker.__module__ != "__main__" and getattr(main, "__spec__", None) is None and hasattr(main, "__file__")   # 子プロセスが、呼び出し元のスクリプト(例: demo_app.py)を頭から読み直さないようにする(読み直すと、そこでまたモデルを読み、プロセスを作ってしまう)
         if hide: mf = main.__file__; del main.__file__
         try:
