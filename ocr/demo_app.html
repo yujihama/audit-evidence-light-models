@@ -6,13 +6,17 @@ header{background:#1f2a44;color:#fff;padding:10px 18px;display:flex;gap:10px;ali
 header h1{font-size:16px;margin:0 12px 0 0;font-weight:600}
 button,label.btn,header select{background:#fff;color:#1f2a44;border:1px solid #c5cbd8;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
 button:hover,label.btn:hover{background:#e8edf7}button.on,header select.on{background:#ffd76a;border-color:#d9a400}
-#drop{margin:12px 18px 0;border:2px dashed #9aa5bd;border-radius:10px;padding:12px;text-align:center;color:#55607a;background:#fff}
+.seg{display:inline-flex;border:1px solid #3c4a6b;border-radius:6px;overflow:hidden;background:#141c30}
+.seg button{border:0;border-radius:0;background:transparent;color:#c9d2e8;padding:6px 12px;font-size:13px}
+.seg button:hover{background:#2a3758}.seg button.on{background:#5cb88a;color:#0e251a;font-weight:700}
+.seg button.lite.on{background:#2ea39b;color:#fff}
+#drop{margin:10px 18px 0;border:2px dashed #9aa5bd;border-radius:10px;padding:10px;text-align:center;color:#55607a;background:#fff;font-size:13px}
 #drop.over{background:#e8f0ff;border-color:#3b6fe0}
-#bar{margin:10px 18px 4px;display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
-.tile{background:#fff;border-radius:8px;padding:7px 12px;min-width:92px;border:1px solid #dfe3ec}
-.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.sp{background:#eef7f0;border-color:#b9dcc3}.tile.rt{border-width:2px}.tile.rt b{font-size:22px}.rt-audit{background:#e6f0ff;border-color:#7ea6ea}.rt-general{background:#efe9fb;border-color:#a48fe0}.rt-commercial{background:#e3f6ee;border-color:#5cb88a}.rt-commercial_lite{background:#e0f7f5;border-color:#2ea39b}
-#route{margin:0 18px 6px;font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid #dfe3ec;background:#fff;display:none}#route b{font-size:14px}#route.rt-audit{border-color:#7ea6ea;background:#f1f6ff}#route.rt-general{border-color:#a48fe0;background:#f6f2fd}#route.rt-commercial{border-color:#5cb88a;background:#eefaf4}#route.rt-commercial_lite{border-color:#2ea39b;background:#effaf8}
-#note{margin:0 18px 8px;font-size:13px;color:#33405c}
+#bar{margin:10px 18px 6px;display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
+.tile{background:#fff;border-radius:8px;padding:7px 12px;min-width:106px;border:1px solid #dfe3ec}
+.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.rt{border-width:2px}.tile.rt b{font-size:20px}.rt-commercial{background:#e3f6ee;border-color:#5cb88a}.rt-commercial_lite{background:#e0f7f5;border-color:#2ea39b}
+#note{margin:0 18px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;color:#33405c}
+.chip{background:#fff;border:1px solid #d5dbe7;border-radius:12px;padding:2px 9px}.chip.warn{background:#fff4df;border-color:#e0a04a;color:#7a4a00}
 main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin:0 18px 18px}
 .card{background:#fff;border:1px solid #dfe3ec;border-radius:10px;overflow:hidden}
 .card h2{font-size:13px;margin:0;padding:8px 12px;background:#eef1f7;border-bottom:1px solid #dfe3ec;display:flex;gap:10px;align-items:center}
@@ -29,28 +33,18 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 .t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
 mark{background:#ffd9a8;color:inherit;border-radius:2px;padding:0 1px}#legend mark{margin-left:10px}
 </style></head><body>
-<header><h1>軽量 OCR・押印・表 お試し</h1><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数のページ画像を選ぶと、まとめて読みます(サーバを OCR_WORKERS=3 などで起動していれば、その数だけ同時に読みます。1 ページだけ読むときは、今までどおり 1 ページずつ)">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><span id="samples"></span><select id="force" title="読み取りに使う決めごと(プロファイル)を切り替えます。選ぶといまのページをその設定で読み直します"><option value="auto">決めごと: 自動 (audit / general)</option><option value="audit">決めごと: audit (証跡向け)</option><option value="general">決めごと: general (一般業務文書)</option><option value="commercial">決めごと: commercial (商用クリーン)</option><option value="commercial_lite">決めごと: commercial_lite (商用クリーン・蒸留高速)</option></select><span id="prof" style="font-size:12px;color:#c9d2e8"></span>
-<a href="/rel" style="color:#ffd76a;font-size:13px">関連判定の画面へ →</a><button id="plus" class="on" title="行の確認・抽出漏れの読み足し・2 人目の読み手・読みにくい行の読み直し・押印の向き直しと真偽">専門の確認役: あり</button>
-<span style="margin-left:auto;font-size:12px;color:#c9d2e8">この PC の CPU だけで処理します。画像は外に送りません</span></header>
-<div id="drop">ここにページ画像(JPG・PNG)をドロップ。またはスクリーンショットをコピーして Ctrl+V</div>
-<div id="msg"></div><div id="batch" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 16px"></div><div id="bar"></div><div id="route"></div><div id="note"></div>
-<main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行の枠</button> <button id="ts" class="on">押印の枠</button> <button id="tt" class="on">表の枠</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
-<div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">全文をコピー</button></span></h2>
-<div id="legend">枠の色:<b style="border-color:#2a6ee6"></b>検出した行<b style="border-color:#e08a00"></b>要確認<b style="border-color:#1c9a45"></b>読み足した行<b style="border-color:#999;border-style:dashed"></b>字ではないと判断して落とした枠 <mark>字</mark> 2 人の読みが食い違った字</div><div id="lines"></div></div>
+<header><h1>軽量 OCR・押印・表</h1><div class="seg" title="100% 商用クリーンモデルを切り替え"><button id="m-com" class="on" type="button">commercial (高精度)</button><button id="m-lite" class="lite" type="button">lite (蒸留・高速)</button></div><select id="samples" title="高難度のテスト見本を読み込み"><option value="">見本を選ぶ…</option></select><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数ページを一括処理">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><button id="plus" class="on" title="行確認・漏れ拾い・2人目・読み直し・押印真偽">確認役: あり</button><a href="/rel" style="margin-left:auto;color:#ffd76a;font-size:13px">関連検索へ →</a></header>
+<div id="drop">ページ画像 (JPG・PNG) をドロップまたは Ctrl+V（この PC の CPU のみで処理・外部送信なし）</div>
+<div id="msg"></div><div id="batch" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 16px"></div><div id="bar"></div><div id="note"></div>
+<main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行</button> <button id="ts" class="on">押印</button> <button id="tt" class="on">表</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
+<div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">コピー</button></span></h2>
+<div id="legend">枠: <b style="border-color:#2a6ee6"></b>通常 <b style="border-color:#e08a00"></b>要確認 <b style="border-color:#1c9a45"></b>読み足し <b style="border-color:#999;border-style:dashed"></b>除外 <mark>字</mark> 2人の読み不一致</div><div id="lines"></div></div>
 <div class="card" style="margin-top:12px"><h2>表 <small id="nt"></small></h2><div id="tables"></div></div>
 <div class="card" style="margin-top:12px"><h2>押印の切り出し <small id="ns"></small></h2><div id="seals"></div></div></div></main>
 <script>
-const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,plus=true,last=null,force="",INFO={};
-const pct=v=>(v*100).toFixed(0)+"%";
-function routeText(q){if(!q)return "";   // どちらの決めごとで読んだかの説明
- const nm=q.junk!=null,nz=nm?`ノイズの見積もり 約 ${Math.round(q.junk)} 本(字のない場所に出る余計な行の数の見積もり。${q.junk_threshold} 本以上ならノイズの多いページ)`:`ごま塩の点の割合 ${pct(q.noise)}(${pct(q.noise_threshold)} 以上ならノイズの多いページ)`,bs=q.by_size==="both"?"両方で読んで決める(general の方がはっきり多く読めたときだけ general)":q.by_size,se=q.sure_each?`(自信をもって読めた字: audit ${q.sure_each[0]} 字 / general ${q.sure_each[1]} 字)`:"";
- const s=q.why==="noisy"?`ノイズの多いページです。${nz}。小さい字のかたまりの割合(${pct(q.small_share)})は基準(${pct(q.threshold)})未満なので、audit を選びます`:q.why==="noisy_small"?`ノイズが多く、小さい字のかたまりも多いページです(割合 ${pct(q.small_share)}、基準 ${pct(q.threshold)})。${nz}。ノイズの点も小さいかたまりに数えられ、割合だけでは決められないので、audit と general の両方で読み、自信をもって読めた字が general の方で ${Math.round((q.margin??0.1)*100)}% 以上多いときだけ general を取ります${se}`:`小さい字のかたまりの割合 ${pct(q.small_share)}(基準 ${pct(q.threshold)}。以上なら general、未満なら audit)。${nz}`;
- if(q.picked==="commercial")return `<b>commercial で読みました${q.mode==="forced"?"(指定)":"(起動時に固定)"}。</b> 100% 商用利用可能なオープンフォント・データのみで一から学習したモデル群(d4_clean / g3f_clean / g1_clean / h1_clean / c2_clean / v4_clean / s3_clean)で読んでいます。自動で選ぶなら ${bs} です。${s}`;
- if(q.picked==="commercial_lite")return `<b>commercial_lite で読みました${q.mode==="forced"?"(指定)":"(起動時に固定)"}。</b> 100% 商用クリーンな教師モデルからチャネル枝刈り＋知識蒸留した軽量モデル群(g3f_clean_lite_p70 / g1_clean_lite_p70 / v4_clean_p70 + d4_clean / h1_clean / c2_clean / s3_clean)で高速・低負荷に読んでいます。自動で選ぶなら ${bs} です。${s}`;
- if(q.mode==="auto")return `<b>振り分け: ${q.picked} で読みました。</b> ${s}`;
- if(q.mode==="forced")return `<b>${q.picked} に指定して読みました。</b> 自動で選ぶなら ${bs} です。${s}`;
- if(q.mode==="both")return `<b>振り分け: ${q.picked} で読みました。</b> 両方で読み、自信をもって読めた字が多い方を取りました(audit ${q.sure_each[0]} 字 / general ${q.sure_each[1]} 字)`;
- return `<b>${q.picked} で読みました(起動時に固定)。</b> 自動で選ぶなら ${bs} です。${s}`}
+const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,plus=true,last=null,force="commercial",INFO={};
+const mLabel=k=>k==="commercial_lite"?"lite":"commercial";
+const setModeBtn=f=>{force=f;$("m-com").classList.toggle("on",f==="commercial");$("m-lite").classList.toggle("on",f==="commercial_lite")};
 const poly=(g,b)=>{g.beginPath();b.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath()};
 function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.width=R.w;c.height=R.h;const g=c.getContext("2d");g.clearRect(0,0,R.w,R.h);const lw=Math.max(1.5,R.w/700);
  if(showB){g.setLineDash([lw*3,lw*3]);R.dropped.forEach(b=>{poly(g,b);g.strokeStyle="rgba(120,120,120,.9)";g.lineWidth=lw;g.stroke()});g.setLineDash([]);
@@ -61,12 +55,27 @@ const sure=o=>R.plus?o.sure:o.level===2;
 function mark(el,o){const t=[...o.text],df=o.diff||[];let p=0;el.textContent="";   // 2 人目の読み手と食い違った字に色を付ける(o.diff = [[始まり, 終わり), …])
  const put=(a,b,hit)=>{if(b<=a)return;const x=t.slice(a,b).join("");if(hit){const m=document.createElement("mark");m.textContent=x;m.title="2 人目の読み手と食い違った字";el.appendChild(m)}else el.appendChild(document.createTextNode(x))};
  df.forEach(([a,b])=>{put(p,a,false);put(a,b,true);p=b});put(p,t.length,false)}
-function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,sp=new Set(["行の確認","抽出漏れの確認","2 人目の読み"]),q=r.route;
- if(r.models_used)$("prof").title="使っているモデル: "+Object.entries(r.models_used).map(([k,v])=>k+" = "+v).join("、");
- $("route").style.display=q?"block":"none";$("route").className=q?"rt-"+q.picked:"";$("route").innerHTML=routeText(q);
- $("bar").innerHTML=(q?`<div class="tile rt rt-${q.picked}"><b>${q.picked}</b><span>${q.mode==="auto"||q.mode==="both"?"自動で選んだ決めごと":q.mode==="forced"?"指定した決めごと":"決めごと(固定)"}</span></div><div class="tile"><b>${pct(q.small_share)}</b><span>小さい字のかたまり</span></div><div class="tile"${(q.why||"").startsWith("noisy")?' style="background:#fff1dc;border-color:#e0a04a"':""}><b>${q.junk!=null?"約 "+Math.round(q.junk)+" 本":pct(q.noise)}</b><span>${q.junk!=null?"ノイズの見積もり(余計な行)":"ごま塩の点"}</span></div>`:"")+Object.keys(m).map(k=>`<div class="tile${k.endsWith("合計")?" main":sp.has(k)?" sp":""}"><b>${m[k]} ms</b><span>${k}</span></div>`).join("")+`<div class="tile"><b>${ms} ms</b><span>往復の合計</span></div>`;
+function show(r,ms){R=r;$("msg").textContent="";const m=r.ms,q=r.route,picked=(q&&q.picked)||r.profile||force,ti=r.table_info||{};
+ const mt=r.models_used?Object.entries(r.models_used).map(([k,v])=>`${k}=${v}`).join("\n"):"";
+ const bt=Object.entries(m).filter(([k])=>!k.endsWith("合計")&&k!=="表の構造").map(([k,v])=>`${k}: ${v} ms`).join("\n");
+ $("bar").innerHTML=`<div class="tile rt rt-${picked}" title="${esc(mt)}"><b>${mLabel(picked)}</b><span>${picked==="commercial_lite"?"蒸留・高速":"高精度"}</span></div>`
+  +`<div class="tile main" title="${esc(bt)}"><b>${m["OCR 合計"]} ms</b><span>OCR 合計 (${r.lines.length}行)</span></div>`
+  +`<div class="tile"><b>${m["押印 合計"]} ms</b><span>押印 (${r.seals.length}個)</span></div>`
+  +`<div class="tile"><b>${m["表の構造"]} ms</b><span>表 (${(r.tables||[]).length}個)</span></div>`
+  +`<div class="tile"><b>${ms} ms</b><span>往復合計</span></div>`;
  const nr=r.lines.filter(o=>o.src==="rec").length,nh=r.lines.filter(o=>o.reader==="hard").length,nc=r.lines.filter(o=>o.check).length;
- $("note").textContent=r.plus?`専門の確認役あり: 向きの判定 = ${r.side?"横倒し":"正立"}${r.up?"・上下逆":""} / 字ではないとして落とした枠 ${r.dropped.length} / 読み足した行 ${nr} / 読みにくい行の専門の読み手が読み直した行 ${nh} / 要確認の行 ${nc}(2 人目の読み手と食い違う、自信 0.9 未満、手書き・外国語と判定、のどれか)`+(r.quality&&r.quality.est_err!=null?` / このページの苦手の目安: ${r.quality.level}(読み誤りの見積もり 約 ${(r.quality.est_err*100).toFixed(0)}%、2 人の読みが食い違った字 ${r.quality.disagree_chars==null?"-":(r.quality.disagree_chars*100).toFixed(0)+"%"})`:""):"専門の確認役なし: 検出と読み取り、押印の切り出しだけの結果です";
+ if(r.plus){
+  const chips=[];
+  if(r.side||r.up)chips.push(`<span class="chip warn">向き補正: ${r.side?"横倒し":""}${r.side&&r.up?"・":""}${r.up?"上下逆":""}</span>`);
+  if(ti.skew)chips.push(`<span class="chip">傾き ${ti.skew}° 補正</span>`);
+  if(ti.noisy)chips.push(`<span class="chip warn">ノイズ検出</span>`);
+  chips.push(`<span class="chip">要確認 ${nc}行</span>`);
+  if(nh)chips.push(`<span class="chip">読み直し ${nh}行</span>`);
+  if(nr)chips.push(`<span class="chip">読み足し ${nr}行</span>`);
+  if(r.dropped.length)chips.push(`<span class="chip">除外 ${r.dropped.length}</span>`);
+  if(r.quality&&r.quality.est_err!=null)chips.push(`<span class="chip${r.quality.level!=="ふつう"?" warn":""}">目安: ${r.quality.level} (推定誤り ${(r.quality.est_err*100).toFixed(0)}%)</span>`);
+  $("note").innerHTML=chips.join("");
+ }else{$("note").innerHTML='<span class="chip">確認役なし（行検出＋主読み取り＋押印切り出しのみ）</span>'}
  $("size").textContent=`${r.w}×${r.h} 画素`;$("nl").textContent=`${r.lines.length} 行`;$("ns").textContent=`${r.seals.length} 個`;
  $("lines").innerHTML=r.lines.map(o=>`<div><i>${o.conf.toFixed(2)}</i><span></span>${o.src==="rec"?'<em class="e-rec">読み足し</em>':""}${o.reader==="hard"?'<em class="e-rec" style="background:#e6defa;color:#4a2f9e">読み直し</em>':""}${o.vert?'<em class="e-rec" style="background:#dff1f5;color:#17616f">縦書き</em>':""}${(r.plus?o.check&&o.src!=="rec":o.conf<0.6)?'<em class="e-chk">要確認</em>':""}</div>`).join("");
  [...$("lines").children].forEach((d,k)=>{mark(d.children[1],r.lines[k]);d.onmouseenter=()=>{hl=k;draw()};d.onmouseleave=()=>{hl=-1;draw()}});
@@ -80,25 +89,21 @@ async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").s
 async function many(fs){const B=$("batch");B.innerHTML="";const t0=performance.now(),res=[];let done=0;$("msg").textContent=`${fs.length} ページを読んでいます…`;   // まとめて読む: 選んだページを全部サーバに送り、読めた順に一覧のボタンにする
  await Promise.all(fs.map(async(f,k)=>{const b=document.createElement("button");b.textContent=`${k+1}. ${f.name} …`;B.appendChild(b);const t=performance.now();
   try{const r=await(await fetch("/run?plus=1&pool=1"+(force?"&profile="+force:""),{method:"POST",body:f})).json();if(r.error){b.textContent=`${k+1}. ${f.name}: ${r.error}`;return}
-   const ms=Math.round(performance.now()-t);res[k]={name:f.name,r};done++;b.textContent=`${k+1}. ${f.name}(${r.lines.length} 行`+(r.route?`・${r.route.picked}`:"")+")";if(r.route)b.style.borderColor=r.route.picked==="commercial_lite"?"#2ea39b":r.route.picked==="commercial"?"#5cb88a":r.route.picked==="general"?"#a48fe0":"#7ea6ea";b.onclick=()=>{last=f;$("img").src=URL.createObjectURL(f);show(r,ms)};$("msg").textContent=`${done} / ${fs.length} ページを読みました…`;if(done===1)b.onclick()}
+   const ms=Math.round(performance.now()-t);res[k]={name:f.name,r};done++;b.textContent=`${k+1}. ${f.name} (${r.lines.length}行`+(r.route?`・${mLabel(r.route.picked)}`:"")+")";if(r.route)b.style.borderColor=r.route.picked==="commercial_lite"?"#2ea39b":"#5cb88a";b.onclick=()=>{last=f;$("img").src=URL.createObjectURL(f);show(r,ms)};$("msg").textContent=`${done} / ${fs.length} ページ完了…`;if(done===1)b.onclick()}
   catch(e){b.textContent=`${k+1}. ${f.name}: サーバに届きませんでした`}}));
- const T=(performance.now()-t0)/1000,w=res.find(x=>x)?.r.workers||0,cnt={};res.forEach(x=>{if(x&&x.r.route)cnt[x.r.route.picked]=(cnt[x.r.route.picked]||0)+1});
- $("msg").textContent=`${done} ページを ${T.toFixed(1)} 秒で読みました(${(T/Math.max(done,1)).toFixed(2)} 秒/ページ。${w?"同時に "+w+" ページずつ":"1 ページずつ"})。`+(Object.keys(cnt).length?`読んだ決めごと: ${Object.entries(cnt).map(([k,v])=>k+" "+v+" ページ").join("、")}。`:"")+"上のボタンでページを切り替えられます";
+ const T=(performance.now()-t0)/1000;
+ $("msg").textContent=`${done} ページを ${T.toFixed(1)} 秒で処理 (${(T/Math.max(done,1)).toFixed(2)} 秒/ページ)`;
  const s=document.createElement("button");s.textContent="全ページの文を保存";s.onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([res.filter(x=>x).map(x=>`===== ${x.name} =====\n`+x.r.lines.map(o=>o.text).join("\n")).join("\n\n")+"\n"],{type:"text/plain"}));a.download="ocr_pages.txt";a.click()};B.appendChild(s)}
 $("files").onchange=e=>e.target.files.length&&many([...e.target.files]);
 $("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
 const d=$("drop");["dragover","dragenter"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.add("over")}));["dragleave","drop"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.remove("over")}));
 addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
 $("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};$("tt").onclick=e=>{showT=!showT;e.target.classList.toggle("on",showT);draw()};
-$("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="専門の確認役: "+(plus?"あり":"なし");last&&go(last)};
+$("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="確認役: "+(plus?"あり":"なし");last&&go(last)};
 $("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
-function setProfText(i,f){if(!i||!i.models)return;const extra=(i.lite?` (軽い読み手 ${i.lite})`:"")+(i.workers?` / まとめて読むときは同時に ${i.workers} ページ`:"");
- if(f==="auto")$("prof").textContent=`ページごとに audit か general を選びます(小さい字のかたまりが ${pct(i.threshold)} 以上なら general。ただし${i.noise_model?`ノイズの見積もりが ${i.junk_threshold} 本以上の`:"ごま塩の点が多い"}ページは、割合が基準未満なら audit、以上なら両方で読んで、general の方がはっきり多く読めたときだけ general)`+extra;
- else if(f==="commercial")$("prof").textContent=`決めごと: commercial(商用利用可能なオープンフォント・データのみで再学習したクリーンモデル群)`+extra;
- else if(f==="commercial_lite")$("prof").textContent=`決めごと: commercial_lite(商用クリーンモデルを p70 チャネル蒸留した高速・省 CPU 版)`+extra;
- else $("prof").textContent=`決めごと: ${f}`+(f===i.profile&&!i.auto?"(固定)":"(指定)")+extra}
-$("force").onchange=e=>{force=e.target.value;e.target.classList.toggle("on",INFO.profile?force!==INFO.profile:force!=="auto");setProfText(INFO,force);last&&go(last)};
-fetch("/info").then(r=>r.json()).then(i=>{INFO=i;force=i.profile||(i.auto?"auto":"audit");$("force").value=force;$("force").classList.toggle("on",!i.auto&&force!=="auto");setProfText(i,force);$("prof").title="使っているモデル: "+Object.entries(i.models).map(([k,v])=>k+" = "+v).join("、")}).catch(()=>{});
-const SLAB={"01_print.jpg":["見本1:複合表・細字","請求書兼検収明細書 — 結合セルを含む複合表・細字注記・0/O混在コード・微傾き"],"02_handwritten.jpg":["見本2:手書き混在","立替経費精算書 — 活字枠＋手書き記入・二重訂正線・マーカー・斜め認印"],"03_fax.jpg":["見本3:強劣化FAX","FAX注文請書 — 横すじ・網点・感熱かすれ・ごま塩ノイズ"],"04_crumpled.jpg":["見本4:しわ・染み・水ぬれ","特別決裁稟議書 — 強い折りじわ・コーヒー染み・水ぬれにじみ・とじ穴影"],"05_seals.jpg":["見本5:重なり押印","検収確認書 — 文字重なり角印・かすれ日付印・赤ロゴ等の非印影ダミー混在"],"06_seals_upside_down.jpg":["見本6:上下逆・粗コピー","出荷検収伝票 — 180°上下逆・複写太り・低解像度JPEG・逆さ表と押印"],"07_dark_skewed_photo.jpg":["見本7:暗所・斜め撮影","工事出来高報告書 — 暗い机上での斜めスマホ撮影・照明むら・手ぶれ"],"08_sideways_log.jpg":["見本8:横倒し・細字ログ","監査ログ兼日次確認表 — 90°横倒し・極小等幅コード多数・確認印"]};
-fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML=a.map((n,k)=>{const [lb,tt]=SLAB[n]||[`見本 ${k+1}`,n];return `<button data-k="${k}" title="${esc(tt)}">${esc(lb)}</button>`}).join(" ");[...$("samples").children].forEach(b=>b.onclick=async()=>go(await(await fetch("/sample/"+b.dataset.k)).blob()))});
+$("m-com").onclick=()=>{setModeBtn("commercial");last&&go(last)};
+$("m-lite").onclick=()=>{setModeBtn("commercial_lite");last&&go(last)};
+fetch("/info").then(r=>r.json()).then(i=>{INFO=i;setModeBtn(i.profile||"commercial")}).catch(()=>{});
+const SLAB={"01_print.jpg":["1. 複合表・細字 (請求書)","請求書兼検収明細書 — 結合セルを含む複合表・細字注記・0/O混在コード・微傾き"],"02_handwritten.jpg":["2. 手書き混在 (経費精算)","立替経費精算書 — 活字枠＋手書き記入・二重訂正線・マーカー・斜め認印"],"03_fax.jpg":["3. 強劣化FAX (注文請書)","FAX注文請書 — 横すじ・網点・感熱かすれ・ごま塩ノイズ"],"04_crumpled.jpg":["4. しわ・染み・水ぬれ (稟議書)","特別決裁稟議書 — 強い折りじわ・コーヒー染み・水ぬれにじみ・とじ穴影"],"05_seals.jpg":["5. 重なり押印 (検収確認書)","検収確認書 — 文字重なり角印・かすれ日付印・赤ロゴ等の非印影ダミー混在"],"06_seals_upside_down.jpg":["6. 上下逆・粗コピー (出荷伝票)","出荷検収伝票 — 180°上下逆・複写太り・低解像度JPEG・逆さ表と押印"],"07_dark_skewed_photo.jpg":["7. 暗所・斜め撮影 (工事報告)","工事出来高報告書 — 暗い机上での斜めスマホ撮影・照明むら・手ぶれ"],"08_sideways_log.jpg":["8. 横倒し・細字ログ (監査ログ)","監査ログ兼日次確認表 — 90°横倒し・極小等幅コード多数・確認印"]};
+fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML='<option value="">見本を選ぶ…</option>'+a.map((n,k)=>{const [lb,tt]=SLAB[n]||[`見本 ${k+1}`,n];return `<option value="${k}" title="${esc(tt)}">${esc(lb)}</option>`}).join("");$("samples").onchange=async e=>{if(e.target.value!=="")go(await(await fetch("/sample/"+e.target.value)).blob())}});
 </script></body></html>

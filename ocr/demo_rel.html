@@ -36,11 +36,11 @@ button{background:#1f2a44;color:#fff;border:0;border-radius:6px;padding:8px 20px
 </div></div>
 <div class="card"><h2>探す範囲</h2><div class="pad">
 <div class="row" style="margin-top:0"><label><input type="checkbox" id="useBase" checked> 検証データ(<span id="baseN">53 文書・425 ページ</span>)を含める</label></div>
-<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR に使う決めごと" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="auto">OCR: 自動 (audit / general)</option><option value="audit">OCR: audit</option><option value="general">OCR: general</option><option value="commercial">OCR: commercial (商用クリーン)</option><option value="commercial_lite">OCR: commercial_lite (商用クリーン・蒸留高速)</option></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像を選ぶ(複数可)<input id="files" type="file" accept="image/*" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
+<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR モデル" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="commercial">OCR: commercial (高精度)</option><option value="commercial_lite">OCR: lite (蒸留・高速)</option></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像を選ぶ(複数可)<input id="files" type="file" accept="image/*" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
 <div id="added" style="margin-top:6px;font-size:13px"></div>
 <small>画像(JPG・PNG)を 1 枚 = 1 ページとして読み取り、探す範囲に加えます。同じ文書の名前で入れた画像は、入れた順に 1 つの文書のページになります。画像はこの PC の中だけで処理し、サーバを止めると消えます。</small>
 </div></div>
-<div class="card" id="c-split" hidden><h2>クエリの読み取り(学習したモデルが、照合に使う語を取り出した結果)</h2><div class="pad">
+<div class="card" id="c-split" hidden><h2>クエリの抽出語</h2><div class="pad">
 <div id="split"></div>
 <div style="margin-top:6px;font-size:12px"><span class="sp t-id">番号</span><span class="sp t-date">日付</span><span class="sp t-amt">金額</span><span class="sp t-name">固有の語</span><span class="sp t-doc">文書の名前</span></div>
 <div id="forms"></div></div></div>
