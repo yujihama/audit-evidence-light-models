@@ -10,14 +10,13 @@ button:hover,label.btn:hover{background:#e8edf7}button.on,header select.on{backg
 .seg button{border:0;border-radius:0;background:transparent;color:#c9d2e8;padding:6px 12px;font-size:13px}
 .seg button:hover{background:#2a3758}.seg button.on{background:#5cb88a;color:#0e251a;font-weight:700}
 .seg button.lite.on{background:#2ea39b;color:#fff}
-#drop{margin:10px 18px 0;border:2px dashed #9aa5bd;border-radius:10px;padding:10px;text-align:center;color:#55607a;background:#fff;font-size:13px}
-#drop.over{background:#e8f0ff;border-color:#3b6fe0}
 #bar{margin:10px 18px 6px;display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
+#bar:empty,#note:empty,#batch:empty{display:none}
 .tile{background:#fff;border-radius:8px;padding:7px 12px;min-width:106px;border:1px solid #dfe3ec}
 .tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.rt{border-width:2px}.tile.rt b{font-size:20px}.rt-commercial{background:#e3f6ee;border-color:#5cb88a}.rt-commercial_lite{background:#e0f7f5;border-color:#2ea39b}
 #note{margin:0 18px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;color:#33405c}
 .chip{background:#fff;border:1px solid #d5dbe7;border-radius:12px;padding:2px 9px}.chip.warn{background:#fff4df;border-color:#e0a04a;color:#7a4a00}
-main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin:0 18px 18px}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin:10px 18px 18px}
 .card{background:#fff;border:1px solid #dfe3ec;border-radius:10px;overflow:hidden}
 .card h2{font-size:13px;margin:0;padding:8px 12px;background:#eef1f7;border-bottom:1px solid #dfe3ec;display:flex;gap:10px;align-items:center}
 #view{overflow:auto;max-height:78vh}#inner{position:relative}#view img{display:block;width:100%}#view canvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
@@ -34,7 +33,6 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 mark{background:#ffd9a8;color:inherit;border-radius:2px;padding:0 1px}#legend mark{margin-left:10px}
 </style></head><body>
 <header><h1>軽量 OCR・押印・表</h1><div class="seg" title="100% 商用クリーンモデルを切り替え"><button id="m-com" class="on" type="button">commercial (高精度)</button><button id="m-lite" class="lite" type="button">lite (蒸留・高速)</button></div><select id="samples" title="高難度のテスト見本を読み込み"><option value="">見本を選ぶ…</option></select><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数ページを一括処理">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><button id="plus" class="on" title="行確認・漏れ拾い・2人目・読み直し・押印真偽">確認役: あり</button><a href="/rel" style="margin-left:auto;color:#ffd76a;font-size:13px">関連検索へ →</a></header>
-<div id="drop">ページ画像 (JPG・PNG) をドロップまたは Ctrl+V（この PC の CPU のみで処理・外部送信なし）</div>
 <div id="msg"></div><div id="batch" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 16px"></div><div id="bar"></div><div id="note"></div>
 <main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行</button> <button id="ts" class="on">押印</button> <button id="tt" class="on">表</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
 <div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">コピー</button></span></h2>
@@ -96,7 +94,7 @@ async function many(fs){const B=$("batch");B.innerHTML="";const t0=performance.n
  const s=document.createElement("button");s.textContent="全ページの文を保存";s.onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([res.filter(x=>x).map(x=>`===== ${x.name} =====\n`+x.r.lines.map(o=>o.text).join("\n")).join("\n\n")+"\n"],{type:"text/plain"}));a.download="ocr_pages.txt";a.click()};B.appendChild(s)}
 $("files").onchange=e=>e.target.files.length&&many([...e.target.files]);
 $("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
-const d=$("drop");["dragover","dragenter"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.add("over")}));["dragleave","drop"].forEach(n=>addEventListener(n,e=>{e.preventDefault();d.classList.remove("over")}));
+["dragover","dragenter","dragleave","drop"].forEach(n=>addEventListener(n,e=>e.preventDefault()));
 addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
 $("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};$("tt").onclick=e=>{showT=!showT;e.target.classList.toggle("on",showT);draw()};
 $("plus").onclick=e=>{plus=!plus;e.target.classList.toggle("on",plus);e.target.textContent="確認役: "+(plus?"あり":"なし");last&&go(last)};
