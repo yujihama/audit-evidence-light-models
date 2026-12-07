@@ -225,6 +225,7 @@ class CleanLineStream(torch.utils.data.IterableDataset):
 
     def __iter__(self):
         CS.verify_clean_lineage()
+        cv2.setNumThreads(1)
         CS.set_clean_charset(self.mode)
         teach, keys = load_teach_clean(self.prep_pkl)
         tr_keys = [k for i, k in enumerate(keys) if i % 40 != 0]
@@ -430,11 +431,13 @@ def train_ctc(
         num_workers=workers,
         persistent_workers=workers > 0,
         prefetch_factor=4 if workers > 0 else None,
+        multiprocessing_context="spawn" if workers > 0 else None,
     )
     it = iter(dl)
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=max(steps, 4), pct_start=max(0.05, 2.0 / max(steps, 4)))
     scaler = torch.amp.GradScaler(enabled=(dev == "cuda"))
+    ema = copy.deepcopy(net).eval()
     t0 = time.time()
     tl = 0.0
     pool = []
@@ -442,7 +445,8 @@ def train_ctc(
     eval_every = min(5000, max(500, steps // 4))
     for step in range(1, steps + 1):
         if step % replay == 1 or replay <= 1 or not pool:
-            b = next(it)
+            x_, labs_, ws_ = next(it)
+            b = (x_.clone(), labs_, ws_.clone())
             pool.append(b)
             pool[:] = pool[-48:]
         else:
@@ -463,6 +467,13 @@ def train_ctc(
         scaler.step(opt)
         scaler.update()
         sched.step()
+        d_ema = min(0.9995, (1.0 + step) / (10.0 + step))
+        with torch.no_grad():
+            for a, b_p in zip(ema.parameters(), net.parameters()):
+                if a.is_floating_point():
+                    a.lerp_(b_p, 1.0 - d_ema)
+            for a, b_buf in zip(ema.buffers(), net.buffers()):
+                a.copy_(b_buf)
         tl += loss.item()
         if step % 500 == 0 or step == steps:
             n_ = 500 if step % 500 == 0 else (step % 500)
@@ -472,8 +483,14 @@ def train_ctc(
             a1, c1 = evaluate(net, val_s, dev, chars, stride=stride)
             a_o0, c_o0 = evaluate(net, val_o0, dev, chars, stride=stride)
             a2, c2 = evaluate(net, val_r, dev, chars, stride=stride) if val_r else (0.0, 0.0)
-            print(f"  val syn={a1:.4f}(cer={c1:.4f}) | o0={a_o0:.4f}(cer={c_o0:.4f}) | real={a2:.4f}(cer={c2:.4f})", flush=True)
-            torch.save(net.state_dict(), os.path.join(out_dir, "line.pt"))
+            e1, _ = evaluate(ema, val_s, dev, chars, stride=stride)
+            eo0, _ = evaluate(ema, val_o0, dev, chars, stride=stride)
+            e2, _ = evaluate(ema, val_r, dev, chars, stride=stride) if val_r else (0.0, 0.0)
+            print(f"  val raw syn={a1:.4f} o0={a_o0:.4f} real={a2:.4f} | ema syn={e1:.4f} o0={eo0:.4f} real={e2:.4f}", flush=True)
+            best = ema if (e1 + eo0 + e2) >= (a1 + a_o0 + a2) else net
+            torch.save(best.state_dict(), os.path.join(out_dir, "line.pt"))
+    best_sd = torch.load(os.path.join(out_dir, "line.pt"), map_location=dev)
+    net.load_state_dict(best_sd)
     export_sparse_model(net, chars, out_dir, data_root, prep_pkl, stride=stride, mode=mode)
     return os.path.join(out_dir, "line_body.onnx")
 
@@ -700,11 +717,11 @@ if __name__ == "__main__":
 
     args = ap.parse_args()
     if args.cmd == "train-main":
-        train_ctc("main", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, replay=args.replay)
+        train_ctc("main", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, hard_frac=0.12, replay=args.replay)
     elif args.cmd == "train-second":
-        train_ctc("second", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, replay=args.replay)
+        train_ctc("second", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, hard_frac=0.10, replay=args.replay)
     elif args.cmd == "train-hard":
-        train_ctc("hard", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, init_pt=args.init_pt, hard_frac=0.45, real_frac=0.20, replay=args.replay)
+        train_ctc("hard", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, init_pt=args.init_pt, hard_frac=0.55, real_frac=0.20, replay=args.replay)
     elif args.cmd == "export-sparse":
         mode = "full" if args.arch == "second" else "clean"
         chars = CS.set_clean_charset(mode)

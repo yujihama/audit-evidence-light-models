@@ -54,7 +54,21 @@ def listing(d):
 
 def check(d):
     from PIL import ImageFont
-    chars = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "g3f", "chars.txt"), encoding="utf-8").read().rstrip("\n"); jp, lat, hand = listing(d); need = [c for c in chars if not c.isascii()]; have = set()
+    here = os.path.dirname(os.path.abspath(__file__))
+    chars = None
+    for sub in ("g3f", "g3f_clean", "g3f_sp"):
+        p = os.path.join(here, "models", sub, "chars.txt")
+        if os.path.exists(p):
+            chars = open(p, encoding="utf-8").read().rstrip("\n")
+            break
+    if chars is None:
+        os.environ.setdefault("FONT_DIR", d)
+        import sys as _sys
+        if here not in _sys.path:
+            _sys.path.insert(0, here)
+        import commercial_synth as CS
+        chars = CS.CLEAN_CHARS
+    jp, lat, hand = listing(d); need = [c for c in chars if not c.isascii()]; have = set()
     for f, _ in jp:
         ft = ImageFont.truetype(f, 20); nd = bytes(ft.getmask("￾")); mine = {c for c in need if bytes(ft.getmask(c)) != nd and ft.getmask(c).getbbox()}; have |= mine; print(f"  {os.path.basename(f):38} {len(mine):5} / {len(need)} 字")
     miss = [c for c in need if c not in have]; print(f"和文の書体 {len(jp)} 個(うち手書き風 {len(hand)})、欧文の書体 {len(lat)} 個。読み手の字種(ASCII 以外 {len(need)} 字)のうち、どれかの書体が持っている字: {len(have)}。どの書体にも無い字: {''.join(miss) or 'なし'}")

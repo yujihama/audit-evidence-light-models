@@ -1,0 +1,13 @@
+{
+  "name": "commercial_lite",
+  "base": "commercial",
+  "説明": "100% commercial-clean distilled p70 student profile (channel-pruned & distilled from g3f_clean / g1_clean + student-calibrated v4_clean_p70).",
+  "read": {
+    "models": {
+      "main": "models/g3f_clean_lite_p70/line_body.onnx",
+      "hard": "models/h1_clean/line_body.onnx",
+      "second": "models/g1_clean_lite_p70/line_body.onnx",
+      "ver": "models/v4_clean_p70/ver.onnx"
+    }
+  }
+}

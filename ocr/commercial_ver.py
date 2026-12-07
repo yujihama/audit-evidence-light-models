@@ -55,7 +55,7 @@ def norm_norule(s):
 
 
 def hard_synth_line(rng):
-    """Generate a commercial-clean hard/degraded synthetic line (blur, fax, copy, dark, stamp, lowres)."""
+    """Generate a commercial-clean hard/degraded synthetic line (blur, motion, fax, dark, faint, jpg, stamp, lowres)."""
     text = CS.rand_line_clean(rng, p_code=0.45)
     a, lab = CS.line_sample_clean(rng, max_w=512, text=text, p_lowres=0.0)
     if lab == S.OTHER or not lab:
@@ -63,30 +63,42 @@ def hard_synth_line(rng):
     kind = rng.random()
     f = a.astype(np.float32)
     h, w = f.shape
-    if kind < 0.22:
-        # Blur
+    if kind < 0.16:
         f = cv2.GaussianBlur(f, (0, 0), rng.uniform(0.9, 1.8))
-    elif kind < 0.42:
-        # Lowres
+    elif kind < 0.26:
+        klen = int(rng.choice([3, 5, 7]))
+        ker = np.zeros((klen, klen), np.float32)
+        if rng.random() < 0.5:
+            ker[klen // 2, :] = 1.0 / klen
+        else:
+            ker[:, klen // 2] = 1.0 / klen
+        f = cv2.filter2D(f, -1, ker)
+    elif kind < 0.44:
         h2 = int(rng.integers(8, 16))
         w2 = max(8, int(round(w * h2 / 32)))
         f = cv2.resize(cv2.resize(f, (w2, h2), interpolation=cv2.INTER_AREA), (w, 32), interpolation=cv2.INTER_LINEAR)
-    elif kind < 0.60:
-        # Dark / low contrast
-        bg = rng.uniform(70, 145)
+    elif kind < 0.62:
+        bg = rng.uniform(60, 145)
         ink = rng.uniform(0, max(10.0, bg - 35.0))
-        f = ink + (f / 255.0) * (bg - ink) + rng.normal(0, rng.uniform(3, 10), f.shape)
-    elif kind < 0.78:
-        # Copy / fax noise via noisesynth OPS on page-sized canvas so full-page ops never underflow h=32
+        if rng.random() < 0.35:
+            # Faint light-ink scan
+            bg = float(np.percentile(f, 90))
+            f = bg - (bg - f) * rng.uniform(0.14, 0.52)
+        else:
+            f = ink + (f / 255.0) * (bg - ink) + rng.normal(0, rng.uniform(3, 10), f.shape)
+    elif kind < 0.80:
         ch, cw = max(256, h * 4), max(256, w)
         canvas = np.full((ch, cw), float(np.percentile(f, 90)), np.float32)
         y0 = (ch - h) // 2
         canvas[y0:y0 + h, :w] = f
-        for op_name in rng.choice(["specks", "grain", "texture", "streaks", "halftone", "crumple", "copyfx", "wet", "fade"], size=int(rng.integers(1, 3)), replace=False):
+        for op_name in rng.choice(["specks", "grain", "texture", "streaks", "halftone", "crumple", "copyfx", "wet", "fade", "shadow", "blots", "stain"], size=int(rng.integers(1, 3)), replace=False):
             canvas = NS.OPS[str(op_name)](rng, np.clip(canvas, 0, 255).astype(np.float32))
         f = canvas[y0:y0 + h, :w]
+    elif kind < 0.90:
+        q = int(rng.integers(15, 38))
+        enc = cv2.imencode(".jpg", np.clip(f, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, q])[1]
+        f = cv2.imdecode(enc, cv2.IMREAD_GRAYSCALE).astype(np.float32)
     else:
-        # Seal / stamp interference over text
         im, _, _ = Z.render_seal(rng, scale=rng.uniform(0.4, 0.8))
         sh, sw = im.shape
         x = int(rng.integers(-sw // 3, max(1, w - sw // 2)))
@@ -107,6 +119,7 @@ class BuildStream(torch.utils.data.IterableDataset):
 
     def __iter__(self):
         CS.verify_clean_lineage()
+        cv2.setNumThreads(1)
         teach, keys = CC.load_teach_clean(self.prep_pkl)
         tr_keys = [k for i, k in enumerate(keys) if i % 40 != 0]
         wi = torch.utils.data.get_worker_info()
@@ -150,11 +163,81 @@ def _collate_raw(b):
     return b
 
 
+class _CUDATeacherReader:
+    """Fast GPU batched equivalent of LineReader.run for line_body.onnx + line_head.npz."""
+    def __init__(self, body_onnx, cpu_fallback):
+        import onnx
+        import distill_net as DN
+        self.cpu = cpu_fallback
+        self.chars = cpu_fallback.chars
+        m = onnx.load(body_onnx)
+        md = {p.key: p.value for p in m.metadata_props}
+        head_rel = md.get("head", "line_head.npz")
+        hpath = head_rel if os.path.isabs(head_rel) else os.path.join(os.path.dirname(os.path.abspath(body_onnx)), head_rel)
+        h = np.load(hpath)
+        self.tau = float(md.get("tau", h["tau"]))
+        self.tea = DN.Teacher(body_onnx).to("cuda").eval()
+        self.W = torch.from_numpy(np.ascontiguousarray(h["W"].T)).to("cuda")
+        self.b = torch.from_numpy(np.ascontiguousarray(h["b"])).to("cuda")
+
+    @torch.no_grad()
+    def run(self, crops):
+        n_crops = len(crops)
+        if not n_crops:
+            return [], np.zeros(0), []
+        widths = [c.shape[1] for c in crops]
+        w_max = (max(widths) + 8 + 15) // 16 * 16
+        x = np.ones((n_crops, 1, 32, w_max), np.float32)
+        inv = np.float32(1.0 / 255.0)
+        for k, c in enumerate(crops):
+            np.multiply(c, inv, out=x[k, 0, :, :widths[k]], casting="unsafe")
+        xt = torch.from_numpy(x).to("cuda")
+        f, zb = self.tea.body(xt)
+        T = zb.shape[1]
+        m = zb > self.tau
+        ns = [min(T, (widths[k] * T + w_max - 1) // w_max + 1) for k in range(n_crops)]
+        for k, n_ in enumerate(ns):
+            m[k, n_:] = False
+        lg = torch.zeros((n_crops, T), dtype=torch.int64, device="cuda")
+        pm = torch.ones((n_crops, T), dtype=torch.float32, device="cuda")
+        if m.any():
+            z = f.permute(0, 2, 1)[m] @ self.W + self.b
+            pr = z.softmax(-1)
+            mx, j = pr.max(-1)
+            lg[m] = j
+            pm[m] = mx
+        lg_np = lg.cpu().numpy()
+        pm_np = pm.cpu().numpy()
+        out = [""] * n_crops
+        conf = np.zeros(n_crops)
+        raw_ = [None] * n_crops
+        for k, n_ in enumerate(ns):
+            row = lg_np[k][:n_]
+            nb = row > 0
+            first = nb.copy()
+            first[1:] &= row[1:] != row[:-1]
+            out[k] = "".join(self.chars[c - 1] for c in row[first])
+            raw_[k] = (row, pm_np[k][:n_])
+            conf[k] = float(pm_np[k][:n_][nb].mean()) if nb.any() else 0.0
+        return out, conf, raw_
+
+
+def _make_ver_reader(onnx_path):
+    cpu = LineReader(onnx_path, threads=max(2, min(4, os.cpu_count() or 2)), fix=False)
+    if torch.cuda.is_available() and cpu.head is not None and onnx_path.endswith("line_body.onnx"):
+        try:
+            gpu = _CUDATeacherReader(onnx_path, cpu)
+            return gpu
+        except Exception as e:
+            print(f"ver build CUDA reader fallback to CPU ({e})", flush=True)
+    return cpu
+
+
 def build_ver_data(main_onnx, second_onnx, prep_pkl, data_root, out_prefix, n_target, workers=8, seed=1):
     CS.verify_clean_lineage()
     os.makedirs(os.path.dirname(os.path.abspath(out_prefix)), exist_ok=True)
-    r1 = LineReader(main_onnx, threads=4, fix=False)
-    r2 = LineReader(second_onnx, threads=4, fix=False)
+    r1 = _make_ver_reader(main_onnx)
+    r2 = _make_ver_reader(second_onnx)
     chars1 = r1.chars
     charset_set = set(chars1)
     dl = torch.utils.data.DataLoader(
@@ -162,6 +245,7 @@ def build_ver_data(main_onnx, second_onnx, prep_pkl, data_root, out_prefix, n_ta
         batch_size=64,
         num_workers=workers,
         collate_fn=_collate_raw,
+        multiprocessing_context="spawn" if workers > 0 else None,
     )
     rows = []
     shard = 0

@@ -82,8 +82,8 @@ fi
 
 cd "$OCR"
 
-echo "=== [2/8] Train d4_clean (from-scratch commercial-clean line detector) ==="
-"$PY" commercial_det.py "$DATA_ROOT" "$PREP_PKL" "$OUT_MODELS/d4_clean" --steps "$DET_STEPS" --batch "$BS_DET" --workers "$WORKERS"
+echo "=== [2/8] Train d4_clean (from-scratch commercial-clean line detector + Noise-Anchor) ==="
+"$PY" commercial_det.py "$DATA_ROOT" "$PREP_PKL" "$OUT_MODELS/d4_clean" --steps "$DET_STEPS" --anchor-steps "${DET_ANCHOR:-8000}" --batch "$BS_DET" --workers "$WORKERS"
 
 echo "=== [3/8] Train g3f_clean (from-scratch contextual O/0 + homoglyph main reader) ==="
 "$PY" commercial_line.py train-main "$DATA_ROOT" "$PREP_PKL" "$OUT_MODELS/g3f_clean" --steps "$MAIN_STEPS" --batch "$BS_LINE" --workers "$WORKERS"
@@ -100,9 +100,14 @@ echo "=== [6/8] Train c2_clean (from-scratch commercial-clean line checker) ==="
 echo "=== [7/8] Train s3_clean (from-scratch commercial-clean seal verifier) ==="
 "$PY" commercial_seal.py pipeline "$DATA_ROOT" "$WORK/seal_work" "$OUT_MODELS/s3_clean" $SEAL_FLAG
 
-echo "=== [8/8] Build rule-free calibration data & train v4_clean ==="
+echo "=== [8/8] Build rule-free calibration data, train v4_clean, distill p70/p60, & calibrate student verifiers ==="
 "$PY" commercial_ver.py build "$OUT_MODELS/g3f_clean/line_body.onnx" "$OUT_MODELS/g1_clean/line_body.onnx" "$PREP_PKL" "$DATA_ROOT" "$WORK/ver_clean" "$VER_N" --workers "$WORKERS"
 "$PY" commercial_ver.py train "$WORK/ver_clean" "$OUT_MODELS/g3f_clean/line_body.onnx" "$OUT_MODELS/g1_clean/line_body.onnx" "$OUT_MODELS/v4_clean" --epochs "$VER_EPOCHS"
+"$PY" commercial_distill.py "$DATA_ROOT" "$PREP_PKL" "$OUT_MODELS" --g3f-teacher "$OUT_MODELS/g3f_clean" --g1-teacher "$OUT_MODELS/g1_clean" --ratios p70,p60 --steps "${DISTILL_STEPS:-24000}" --batch 192 --workers "$WORKERS"
+for RTAG in p70 p60; do
+  "$PY" commercial_ver.py build "$OUT_MODELS/g3f_clean_lite_${RTAG}/line_body.onnx" "$OUT_MODELS/g1_clean_lite_${RTAG}/line_body.onnx" "$PREP_PKL" "$DATA_ROOT" "$WORK/ver_clean_${RTAG}" "${VER_LITE_N:-80000}" --workers "$WORKERS"
+  "$PY" commercial_ver.py train "$WORK/ver_clean_${RTAG}" "$OUT_MODELS/g3f_clean_lite_${RTAG}/line_body.onnx" "$OUT_MODELS/g1_clean_lite_${RTAG}/line_body.onnx" "$OUT_MODELS/v4_clean_${RTAG}" --epochs "$VER_EPOCHS"
+done
 
 echo "=== Verify rule-free invariant & model exports ==="
 "$PY" chk_norule.py

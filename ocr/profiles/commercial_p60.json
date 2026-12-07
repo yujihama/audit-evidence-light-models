@@ -1,0 +1,13 @@
+{
+  "name": "commercial_p60",
+  "base": "commercial",
+  "説明": "100% commercial-clean distilled p60 student profile (channel-pruned & distilled from g3f_clean / g1_clean + student-calibrated v4_clean_p60).",
+  "read": {
+    "models": {
+      "main": "models/g3f_clean_lite_p60/line_body.onnx",
+      "hard": "models/h1_clean/line_body.onnx",
+      "second": "models/g1_clean_lite_p60/line_body.onnx",
+      "ver": "models/v4_clean_p60/ver.onnx"
+    }
+  }
+}

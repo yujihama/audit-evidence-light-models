@@ -336,6 +336,7 @@ class CleanCheckStream(torch.utils.data.IterableDataset):
 
     def __iter__(self):
         CS.verify_clean_lineage()
+        cv2.setNumThreads(1)
         teach, keys = load_teach_clean(self.prep_pkl)
         tr_keys = [k for i, k in enumerate(keys) if i % 40 != 0]
         wi = torch.utils.data.get_worker_info()
@@ -396,9 +397,10 @@ def train_c2(data_root, prep_pkl, out_dir, steps=24000, bs=192, width=1.0, worke
         collate_fn=collate,
         persistent_workers=workers > 0,
         prefetch_factor=4 if workers > 0 else None,
+        multiprocessing_context="spawn" if workers > 0 else None,
     )
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3, total_steps=steps, pct_start=0.05)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3, total_steps=max(steps, 4), pct_start=max(0.05, 2.0 / max(steps, 4)))
     scaler = torch.amp.GradScaler(enabled=(dev == "cuda"))
     t0 = time.time()
     tl = 0.0

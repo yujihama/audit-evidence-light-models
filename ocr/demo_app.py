@@ -41,7 +41,7 @@ _PORT, _arg, WORKERS = _parse_cli(sys.argv[1:]); AUTO = AP.is_auto(_arg)   # aut
 if AUTO: os.environ["OCR_PROFILE"] = "audit"   # 押印・苦手の目安・関連判定の書き方は、audit と general で同じなので、audit のものを使う
 PROF = domain.use_match("audit" if AUTO else _arg)   # 分野ごとの決めごと。関連判定の書き方の決めごとも、ここで切り替える(rel_demo を読み込む前に)
 PNAME = "auto" if AUTO else PROF["name"]
-PROFILES = ("audit", "general", "commercial")
+PROFILES = ("audit", "general", "commercial", "commercial_lite")
 import rel_demo as RD
 import threading
 import table_pipe as TP
@@ -64,13 +64,13 @@ TF = TP.TableFinder("models/t2/t2.onnx", threads=2, th_sep=0.45, q=0.75, th_reg=
 SAMPLES = sorted(glob.glob("try_final/*.jpg")) + sorted(glob.glob("demo_samples/*.jpg")) + sorted(glob.glob("demo_samples/*.png"))
 _w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(_w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3); OCR(_w); SEAL(_w); [OCRP(_w, force=n) for n in AP.NAMES] if AUTO else OCRP(_w); SEALP(_w); TF(_w)   # 初回だけ遅いので先に 1 回動かす
 _PIPES = {"audit": OCRP.pipes[0], "general": OCRP.pipes[1]} if AUTO else {PNAME: OCRP}
-_SEALS = ({"audit": SEALP, "general": SEALP} if (AUTO or PNAME in ("audit", "general")) else {PNAME: SEALP})
+_SEALS = ({"audit": SEALP, "general": SEALP} if (AUTO or PNAME in ("audit", "general")) else {"commercial": SEALP} if PNAME.startswith("commercial") else {PNAME: SEALP})
 _BASIC = {(_L0, _D0): OCR}
 _AUTO = [OCRP if AUTO else None]
 
 
 def _get_seal(name):
-    key = "audit" if name in ("audit", "general", "auto") else name
+    key = "audit" if name in ("audit", "general", "auto") else "commercial" if name.startswith("commercial") else name
     if key in _SEALS:
         return _SEALS[key]
     pr = domain.load("audit" if key == "audit" else key)
@@ -135,7 +135,7 @@ def _finish_tables(tables, g_tab, shape, lines, side, up):
 
 def run(data, plus, pool=False, force=None):
     """pool: 「まとめて読む」からの依頼(並べて読むプロセスがあれば、そちらで読む)。1 ページだけの依頼は、このプロセスの 4 スレッドで読む。
-    force: 実行時のプロファイル指定 ("auto" / "audit" / "general" / "commercial")。"""
+    force: 実行時のプロファイル指定 ("auto" / "audit" / "general" / "commercial" / "commercial_lite")。"""
     t0 = time.time(); img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像として読めませんでした(JPG・PNG に対応。PDF は画像にしてから入れてください)"}
     t_dec = time.time() - t0; info = {}
