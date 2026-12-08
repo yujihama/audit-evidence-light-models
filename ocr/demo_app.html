@@ -9,11 +9,13 @@ button:hover,label.btn:hover{background:#e8edf7}button.on,header select.on{backg
 .seg{display:inline-flex;border:1px solid #3c4a6b;border-radius:6px;overflow:hidden;background:#141c30}
 .seg button{border:0;border-radius:0;background:transparent;color:#c9d2e8;padding:6px 12px;font-size:13px}
 .seg button:hover{background:#2a3758}.seg button.on{background:#5cb88a;color:#0e251a;font-weight:700}
-.seg button.lite.on{background:#2ea39b;color:#fff}
+.seg button.lite.on{background:#2ea39b;color:#fff}.seg button.int8.on{background:#3b82f6;color:#fff}
+label.chk{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#dce3f3;background:#263352;border:1px solid #3c4a6b;border-radius:6px;padding:5px 9px;cursor:pointer;user-select:none}
+label.chk input{margin:0;cursor:pointer}
 #bar{margin:10px 18px 6px;display:flex;gap:8px;flex-wrap:wrap;align-items:stretch}
 #bar:empty,#note:empty,#batch:empty{display:none}
 .tile{background:#fff;border-radius:8px;padding:7px 12px;min-width:106px;border:1px solid #dfe3ec}
-.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.rt{border-width:2px}.tile.rt b{font-size:20px}.rt-commercial{background:#e3f6ee;border-color:#5cb88a}.rt-commercial_lite{background:#e0f7f5;border-color:#2ea39b}
+.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:#5b6680}.tile.main{background:#1f2a44;color:#fff}.tile.main span{color:#c9d2e8}.tile.rt{border-width:2px}.tile.rt b{font-size:20px}.rt-commercial{background:#e3f6ee;border-color:#5cb88a}.rt-commercial_lite{background:#e0f7f5;border-color:#2ea39b}.rt-commercial_lite_int8{background:#e4efff;border-color:#3b82f6}
 #note{margin:0 18px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:12px;color:#33405c}
 .chip{background:#fff;border:1px solid #d5dbe7;border-radius:12px;padding:2px 9px}.chip.warn{background:#fff4df;border-color:#e0a04a;color:#7a4a00}
 main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin:10px 18px 18px}
@@ -29,7 +31,7 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 #tables table{border-collapse:collapse;font-size:12px}#tables td{border:1px solid #b9c1d3;padding:2px 6px;height:20px;vertical-align:top;white-space:pre-wrap;min-width:24px}#tables td.mg{background:#f3effc}#tables .tb:hover table{outline:2px solid #c0392b}
 .t2{background:#d9f2df;color:#17602b}.t1{background:#fdecc8;color:#7a5200}#msg{margin:8px 18px;color:#b0492f}small{color:#5b6680;font-weight:400}
 </style></head><body>
-<header><h1>軽量 OCR・押印・表</h1><div class="seg" title="100% 商用クリーンモデルを切り替え"><button id="m-com" class="on" type="button">commercial (高精度)</button><button id="m-lite" class="lite" type="button">lite (蒸留・高速)</button></div><select id="samples" title="高難度のテスト見本を読み込み"><option value="">見本を選ぶ…</option></select><label class="btn">画像を選ぶ<input id="file" type="file" accept="image/*" hidden></label><label class="btn" title="複数ページを一括処理">まとめて読む<input id="files" type="file" accept="image/*" multiple hidden></label><a href="/rel" style="margin-left:auto;color:#ffd76a;font-size:13px">関連検索へ →</a></header>
+<header><h1>軽量 OCR・押印・表</h1><div class="seg" title="100% 商用クリーンモデルを切り替え"><button id="m-com" class="on" type="button">commercial (高精度)</button><button id="m-lite" class="lite" type="button">lite (蒸留・高速)</button><button id="m-int8" class="int8" type="button" title="INT8量子化読み取りモデル (0.80 MB) — 最小CPU負荷">lite-int8 (省CPU)</button></div><select id="workers" title="PDF・複数ページ処理時の CPU 並列数"></select><label class="chk" title="押印の検出・切り出しを実行 (OFFで高速化)"><input id="do-seal" type="checkbox" checked>押印</label><label class="chk" id="lbl-table" title="任意の表構造・CSV抽出モジュールを実行 (既定OFF・初回のみ遅延読込)"><input id="do-table" type="checkbox">表 (オプション)</label><select id="samples" title="高難度のテスト見本を読み込み"><option value="">見本を選ぶ…</option></select><label class="btn" title="画像 (JPG・PNG 等) や PDF (複数ページ・複数ファイル可) を選択、または画面へドロップ">画像 / PDF を選ぶ<input id="files" type="file" accept="image/*,.pdf,application/pdf" multiple hidden></label><a href="/rel" style="margin-left:auto;color:#ffd76a;font-size:13px">関連検索へ →</a></header>
 <div id="msg"></div><div id="batch" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 16px"></div><div id="bar"></div><div id="note"></div>
 <main><div class="card"><h2>ページ <small id="size"></small><span style="margin-left:auto"><button id="tb" class="on">行</button> <button id="ts" class="on">押印</button> <button id="tt" class="on">表</button></span></h2><div id="view"><div id="inner"><img id="img"><canvas id="cv"></canvas></div></div></div>
 <div><div class="card"><h2>読み取った行 <small id="nl"></small><span style="margin-left:auto"><button id="copy">コピー</button></span></h2>
@@ -37,9 +39,13 @@ main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:1
 <div class="card" style="margin-top:12px"><h2>表 <small id="nt"></small></h2><div id="tables"></div></div>
 <div class="card" style="margin-top:12px"><h2>押印の切り出し <small id="ns"></small></h2><div id="seals"></div></div></div></main>
 <script>
-const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,last=null,force="commercial",INFO={};
-const mLabel=k=>k==="commercial_lite"?"lite":"commercial";
-const setModeBtn=f=>{force=f;$("m-com").classList.toggle("on",f==="commercial");$("m-lite").classList.toggle("on",f==="commercial_lite")};
+const $=id=>document.getElementById(id);let R=null,hl=-1,ht=-1,showT=true,showB=true,showS=true,last=null,lastBatch=null,force="commercial",INFO={};
+const mLabel=k=>k==="commercial_lite_int8"?"lite-int8":(k==="commercial_lite"?"lite":"commercial");
+const mDesc=k=>k==="commercial_lite_int8"?"INT8・省CPU":(k==="commercial_lite"?"蒸留・高速":"高精度");
+const setModeBtn=f=>{force=f;$("m-com").classList.toggle("on",f==="commercial");$("m-lite").classList.toggle("on",f==="commercial_lite");$("m-int8").classList.toggle("on",f==="commercial_lite_int8")};
+const runOpts=()=>({seal:$("do-seal").checked,table:$("do-table").checked});
+const runQs=()=>{const o=runOpts();return `&seal=${o.seal?1:0}&table=${o.table?1:0}`};
+const isPdfFile=f=>/\.pdf$/i.test(f.name||"")||f.type==="application/pdf";
 const poly=(g,b)=>{g.beginPath();b.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath()};
 function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.width=R.w;c.height=R.h;const g=c.getContext("2d");g.clearRect(0,0,R.w,R.h);const lw=Math.max(1.5,R.w/700);
  if(showB){R.lines.forEach((o,k)=>{poly(g,o.box);if(k===hl){g.fillStyle="rgba(255,205,0,.35)";g.fill();g.strokeStyle="#d98a00";g.lineWidth=lw*2}else{g.strokeStyle="rgba(42,110,230,.8)";g.lineWidth=lw}g.stroke()})}
@@ -48,7 +54,7 @@ function draw(){const c=$("cv"),im=$("img");if(!R||!im.naturalWidth)return;c.wid
 function show(r){R=r;$("msg").textContent="";const m=r.ms,q=r.route,picked=(q&&q.picked)||r.profile||force,ti=r.table_info||{};
  const mt=r.models_used?Object.entries(r.models_used).map(([k,v])=>`${k}=${v}`).join("\n"):"";
  const bt=Object.entries(m).filter(([k])=>!k.endsWith("合計")&&k!=="表の構造").map(([k,v])=>`${k}: ${v} ms`).join("\n");
- $("bar").innerHTML=`<div class="tile rt rt-${picked}" title="${esc(mt)}"><b>${mLabel(picked)}</b><span>${picked==="commercial_lite"?"蒸留・高速":"高精度"}</span></div>`
+ $("bar").innerHTML=`<div class="tile rt rt-${picked}" title="${esc(mt)}"><b>${mLabel(picked)}</b><span>${mDesc(picked)}</span></div>`
   +`<div class="tile main" title="${esc(bt)}"><b>${m["OCR 合計"]} ms</b><span>OCR (${r.lines.length}行)</span></div>`
   +`<div class="tile"><b>${m["押印 合計"]} ms</b><span>押印 (${r.seals.length}個)</span></div>`
   +`<div class="tile"><b>${m["表の構造"]} ms</b><span>表 (${(r.tables||[]).length}個)</span></div>`;
@@ -65,24 +71,68 @@ const esc=s=>s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&qu
 function tableHtml(t){const rows=[];for(let r=0;r<t.n_rows;r++)rows.push(t.cells.filter(c=>c.r0===r).sort((a,b)=>a.c0-b.c0).map(c=>{const sp=(c.r1-c.r0>1?` rowspan="${c.r1-c.r0}"`:"")+(c.c1-c.c0>1?` colspan="${c.c1-c.c0}"`:"");return `<td${sp}${sp?' class="mg"':""}>${esc(c.text)}</td>`}).join(""));return "<table>"+rows.map(x=>`<tr>${x}</tr>`).join("")+"</table>"}
 function showTables(r){const T=r.tables||[];$("nt").textContent=`${T.length} 個`;$("tables").innerHTML=T.length?T.map((t,k)=>`<div class="tb" data-k="${k}"><div class="th">表 ${k+1}: ${t.n_rows} 行 × ${t.n_cols} 列(セル ${t.cells.length}、うち結合 ${t.cells.filter(c=>c.r1-c.r0>1||c.c1-c.c0>1).length})${t.ruled?'<span class="tg tr">罫線</span>':'<span class="tg tn">線の裏づけなし(参考)</span>'}<button data-csv="${k}">CSV をコピー</button></div>${tableHtml(t)}</div>`).join(""):'<span style="color:#5b6680">見つかりませんでした</span>';
  [...$("tables").querySelectorAll(".tb")].forEach(d=>{d.onmouseenter=()=>{ht=+d.dataset.k;draw()};d.onmouseleave=()=>{ht=-1;draw()}});[...$("tables").querySelectorAll("button[data-csv]")].forEach(b=>b.onclick=()=>navigator.clipboard.writeText(T[+b.dataset.csv].csv))}
-async function go(blob){last=blob;$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);try{const r=await(await fetch("/run"+(force?"?profile="+force:""),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r)}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
-async function many(fs){const B=$("batch");B.innerHTML="";const t0=performance.now(),res=[];let done=0;$("msg").textContent=`${fs.length} ページを読んでいます…`;   // まとめて読む: 選んだページを全部サーバに送り、読めた順に一覧のボタンにする
- await Promise.all(fs.map(async(f,k)=>{const b=document.createElement("button");b.textContent=`${k+1}. ${f.name} …`;B.appendChild(b);
-  try{const r=await(await fetch("/run?pool=1"+(force?"&profile="+force:""),{method:"POST",body:f})).json();if(r.error){b.textContent=`${k+1}. ${f.name}: ${r.error}`;return}
-   res[k]={name:f.name,r};done++;b.textContent=`${k+1}. ${f.name} (${r.lines.length}行`+(r.route?`・${mLabel(r.route.picked)}`:"")+")";if(r.route)b.style.borderColor=r.route.picked==="commercial_lite"?"#2ea39b":"#5cb88a";b.onclick=()=>{last=f;$("img").src=URL.createObjectURL(f);show(r)};$("msg").textContent=`${done} / ${fs.length} ページ完了…`;if(done===1)b.onclick()}
-  catch(e){b.textContent=`${k+1}. ${f.name}: サーバに届きませんでした`}}));
- const T=(performance.now()-t0)/1000;
- $("msg").textContent=`${done} ページを ${T.toFixed(1)} 秒で処理 (${(T/Math.max(done,1)).toFixed(2)} 秒/ページ)`;
- const s=document.createElement("button");s.textContent="全ページの文を保存";s.onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([res.filter(x=>x).map(x=>`===== ${x.name} =====\n`+x.r.lines.map(o=>o.text).join("\n")).join("\n\n")+"\n"],{type:"text/plain"}));a.download="ocr_pages.txt";a.click()};B.appendChild(s)}
-$("files").onchange=e=>e.target.files.length&&many([...e.target.files]);
-$("img").onload=draw;$("file").onchange=e=>e.target.files[0]&&go(e.target.files[0]);
+async function go(blob){lastBatch=null;last={blob};$("batch").innerHTML="";$("msg").textContent="処理中…";$("img").src=URL.createObjectURL(blob);try{const r=await(await fetch("/run?profile="+encodeURIComponent(force||"commercial")+runQs(),{method:"POST",body:blob})).json();if(r.error){$("msg").textContent=r.error;return}show(r)}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
+async function goDoc(j){lastBatch=null;last={doc:j.doc,page:j.page};$("batch").innerHTML="";$("msg").textContent="処理中…";$("img").src=`/doc/page/${j.doc}/${j.page}`;try{const r=await(await fetch(`/run?doc=${encodeURIComponent(j.doc)}&page=${j.page}&profile=${encodeURIComponent(force||"commercial")}${runQs()}`,{method:"POST"})).json();if(r.error){$("msg").textContent=r.error;return}show(r)}catch(e){$("msg").textContent="サーバに届きませんでした: "+e}}
+async function runBatch(jobs){
+ last=null;lastBatch=jobs;const B=$("batch");B.innerHTML="";const W=+$("workers").value||2,res=[];let done=0,firstShown=false,t0=performance.now();
+ const btns=jobs.map((j,k)=>{const b=document.createElement("button");b.textContent=`${k+1}. ${j.name} …`;B.appendChild(b);return b});
+ $("msg").textContent=`${jobs.length} ページを ${W} 並列で準備中…`;
+ const onEvt=ev=>{
+  if(ev.status==="ready"){t0=performance.now();$("msg").textContent=`${jobs.length} ページを ${ev.workers} 並列で処理中 (${done} / ${jobs.length})…`;return}
+  if(ev.error){$("msg").textContent=ev.error;return}
+  if(typeof ev.k==="number"){
+   const k=ev.k,j=jobs[k],r=ev.r,b=btns[k];
+   if(r.error){b.textContent=`${k+1}. ${j.name}: ${r.error}`;return}
+   res[k]={name:j.name,r};done++;
+   b.textContent=`${k+1}. ${j.name} (${r.lines.length}行`+(r.route?`・${mLabel(r.route.picked)}`:"")+")";
+   if(r.route)b.style.borderColor=r.route.picked==="commercial_lite_int8"?"#3b82f6":(r.route.picked==="commercial_lite"?"#2ea39b":"#5cb88a");
+   b.onclick=()=>{[...btns].forEach(x=>x.classList.remove("on"));b.classList.add("on");$("img").src=`/doc/page/${j.doc}/${j.page}`;show(r)};
+   $("msg").textContent=`${done} / ${jobs.length} ページ完了 (${W} 並列)…`;
+   if(!firstShown){firstShown=true;b.onclick()}
+  }
+ };
+ try{
+  const o=runOpts();
+  const resp=await fetch("/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobs,profile:force,workers:W,...o})});
+  const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
+  while(true){
+   const{value,done:eof}=await reader.read();
+   if(value){buf+=dec.decode(value,{stream:true});const lines=buf.split("\n");buf=lines.pop();for(const ln of lines)if(ln.trim())onEvt(JSON.parse(ln))}
+   if(eof)break;
+  }
+  if(buf.trim())onEvt(JSON.parse(buf));
+  const T=(performance.now()-t0)/1000;
+  $("msg").textContent=`${done} ページを ${W} 並列で ${T.toFixed(2)} 秒で処理 (${(T/Math.max(done,1)).toFixed(2)} 秒/ページ)`;
+  const s=document.createElement("button");s.textContent="全ページの文を保存";s.onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([res.filter(x=>x).map(x=>`===== ${x.name} =====\n`+x.r.lines.map(o=>o.text).join("\n")).join("\n\n")+"\n"],{type:"text/plain"}));a.download="ocr_pages.txt";a.click()};B.appendChild(s);
+  const rr=document.createElement("button");rr.textContent="この設定で再実行";rr.onclick=()=>runBatch(jobs);B.appendChild(rr);
+ }catch(e){$("msg").textContent="一括処理に失敗しました: "+e}
+}
+async function handleFiles(fs){
+ if(!fs||!fs.length)return;
+ if(fs.length===1&&!isPdfFile(fs[0])){go(fs[0]);return}
+ $("batch").innerHTML="";$("msg").textContent=`${fs.length} 件のファイルを開いています…`;
+ const jobs=[];
+ for(const f of fs){
+  try{
+   const o=await(await fetch("/doc/open?name="+encodeURIComponent(f.name||"upload"),{method:"POST",body:f})).json();
+   if(o.error){$("msg").textContent=`${f.name}: ${o.error}`;return}
+   for(let p=0;p<o.pages;p++)jobs.push({doc:o.doc_id,page:p,name:o.pages>1?`${o.name} p.${p+1}`:o.name});
+  }catch(e){$("msg").textContent=`${f.name}: サーバに届きませんでした (${e})`;return}
+ }
+ if(!jobs.length)return;
+ if(jobs.length===1)goDoc(jobs[0]);else runBatch(jobs);
+}
+$("files").onchange=e=>{const fs=[...e.target.files];e.target.value="";handleFiles(fs)};
+$("img").onload=draw;
 ["dragover","dragenter","dragleave","drop"].forEach(n=>addEventListener(n,e=>e.preventDefault()));
-addEventListener("drop",e=>{const f=e.dataTransfer.files[0];f&&go(f)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
+addEventListener("drop",e=>{const fs=[...e.dataTransfer.files];fs.length&&handleFiles(fs)});addEventListener("paste",e=>{for(const it of e.clipboardData.items)if(it.type.startsWith("image/")){go(it.getAsFile());break}});
 $("tb").onclick=e=>{showB=!showB;e.target.classList.toggle("on",showB);draw()};$("ts").onclick=e=>{showS=!showS;e.target.classList.toggle("on",showS);draw()};$("tt").onclick=e=>{showT=!showT;e.target.classList.toggle("on",showT);draw()};
 $("copy").onclick=()=>R&&navigator.clipboard.writeText(R.lines.map(o=>o.text).join("\n"));
-$("m-com").onclick=()=>{setModeBtn("commercial");last&&go(last)};
-$("m-lite").onclick=()=>{setModeBtn("commercial_lite");last&&go(last)};
-fetch("/info").then(r=>r.json()).then(i=>{INFO=i;setModeBtn(i.profile||"commercial")}).catch(()=>{});
+$("m-com").onclick=()=>{setModeBtn("commercial");if(!lastBatch&&last)(last.doc?goDoc(last):go(last.blob))};
+$("m-lite").onclick=()=>{setModeBtn("commercial_lite");if(!lastBatch&&last)(last.doc?goDoc(last):go(last.blob))};
+$("m-int8").onclick=()=>{setModeBtn("commercial_lite_int8");if(!lastBatch&&last)(last.doc?goDoc(last):go(last.blob))};
+["do-seal","do-table"].forEach(id=>{$(id).onchange=()=>{if(!lastBatch&&last)(last.doc?goDoc(last):go(last.blob))}});
+fetch("/info").then(r=>r.json()).then(i=>{INFO=i;setModeBtn(i.profile||"commercial");if($("do-table"))$("do-table").checked=!!i.table_default;if(i.table_available===false&&$("lbl-table"))$("lbl-table").style.display="none";const mx=i.max_workers||12,df=i.workers||2,cs=[1,2,3,4,6,8,12].filter(v=>v<=mx);if(!cs.includes(df)){cs.push(df);cs.sort((a,b)=>a-b)}$("workers").innerHTML=cs.map(v=>`<option value="${v}">${v===1?"並列: 1 (逐次)":`並列: ${v}`}</option>`).join("");$("workers").value=String(df)}).catch(()=>{});
 const SLAB={"01_print.jpg":["1. 複合表・細字 (請求書)","請求書兼検収明細書 — 結合セルを含む複合表・細字注記・0/O混在コード・微傾き"],"02_handwritten.jpg":["2. 手書き混在 (経費精算)","立替経費精算書 — 活字枠＋手書き記入・二重訂正線・マーカー・斜め認印"],"03_fax.jpg":["3. 強劣化FAX (注文請書)","FAX注文請書 — 横すじ・網点・感熱かすれ・ごま塩ノイズ"],"04_crumpled.jpg":["4. しわ・染み・水ぬれ (稟議書)","特別決裁稟議書 — 強い折りじわ・コーヒー染み・水ぬれにじみ・とじ穴影"],"05_seals.jpg":["5. 重なり押印 (検収確認書)","検収確認書 — 文字重なり角印・かすれ日付印・赤ロゴ等の非印影ダミー混在"],"06_seals_upside_down.jpg":["6. 上下逆・粗コピー (出荷伝票)","出荷検収伝票 — 180°上下逆・複写太り・低解像度JPEG・逆さ表と押印"],"07_dark_skewed_photo.jpg":["7. 暗所・斜め撮影 (工事報告)","工事出来高報告書 — 暗い机上での斜めスマホ撮影・照明むら・手ぶれ"],"08_sideways_log.jpg":["8. 横倒し・細字ログ (監査ログ)","監査ログ兼日次確認表 — 90°横倒し・極小等幅コード多数・確認印"]};
 fetch("/samples").then(r=>r.json()).then(a=>{$("samples").innerHTML='<option value="">見本を選ぶ…</option>'+a.map((n,k)=>{const [lb,tt]=SLAB[n]||[`見本 ${k+1}`,n];return `<option value="${k}" title="${esc(tt)}">${esc(lb)}</option>`}).join("");$("samples").onchange=async e=>{if(e.target.value!=="")go(await(await fetch("/sample/"+e.target.value)).blob())}});
 </script></body></html>

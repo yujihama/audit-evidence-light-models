@@ -28,6 +28,26 @@ class DetNet(nn.Module):
         return self.out(self.h2(torch.cat([up(self.h4(p4)), f2], 1)))
 
 
+class DetNetLite(nn.Module):
+    """軽量な行検出モデル(~2.4倍省計算量)。x: [B, 1, H, W](0〜1)→ [B, 2, H/2, W/2]。"""
+    def __init__(self, fpn=32):
+        super().__init__()
+        self.s2 = nn.Sequential(nn.Conv2d(1, 12, 3, 2, 1, bias=False), nn.BatchNorm2d(12), nn.ReLU(inplace=True))
+        self.s4 = nn.Sequential(ds(12, 24, 2), Res(24))
+        self.s8 = nn.Sequential(ds(24, 48, 2), Res(48))
+        self.s16 = nn.Sequential(ds(48, 96, 2), Res(96), Res(96))
+        self.s32 = nn.Sequential(ds(96, 128, 2), Res(128))
+        self.l4 = nn.Conv2d(24, fpn, 1); self.l8 = nn.Conv2d(48, fpn, 1); self.l16 = nn.Conv2d(96, fpn, 1); self.l32 = nn.Conv2d(128, fpn, 1)
+        self.m16 = ds(fpn, fpn); self.m8 = ds(fpn, fpn); self.m4 = ds(fpn, fpn)
+        self.h4 = ds(fpn, 20); self.h2 = ds(20 + 12, 16); self.out = nn.Conv2d(16, 2, 1)
+
+    def forward(self, x):
+        up = lambda t: F.interpolate(t, scale_factor=2.0, mode="nearest")
+        f2 = self.s2(x); f4 = self.s4(f2); f8 = self.s8(f4); f16 = self.s16(f8); f32 = self.s32(f16)
+        p16 = self.m16(self.l16(f16) + up(self.l32(f32))); p8 = self.m8(self.l8(f8) + up(p16)); p4 = self.m4(self.l4(f4) + up(p8))
+        return self.out(self.h2(torch.cat([up(self.h4(p4)), f2], 1)))
+
+
 class Export(nn.Module):
     def __init__(self, net): super().__init__(); self.net = net
     def forward(self, x): o = self.net(x); return torch.cat([o[:, :1].sigmoid(), o[:, 1:]], 1)

@@ -1,0 +1,30 @@
+[package]
+name = "ocr-rs"
+version = "0.1.0"
+edition = "2021"
+description = "100% commercial-clean single-process multi-threaded Rust inference engine for Audit Evidence OCR"
+
+[features]
+default = ["seal"]
+seal = []
+table = []
+full = ["seal", "table"]
+
+[dependencies]
+libloading = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+rayon = "1.10"
+matrixmultiply = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+unicode-normalization = "0.1"
+axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

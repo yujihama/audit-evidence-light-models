@@ -1,0 +1,10 @@
+{
+  "name": "commercial_lite_int8",
+  "base": "commercial_lite",
+  "説明": "100% commercial-clean INT8 lite profile (d4_clean_lite 359 KB detector + per-channel Static QDQ INT8 g3f_clean_lite_p70_int8 0.80 MB + code_clean, minimum CPU & memory load).",
+  "read": {
+    "models": {
+      "main": "models/g3f_clean_lite_p70_int8/line_body.onnx"
+    }
+  }
+}

@@ -75,6 +75,8 @@ def main():
     ap.add_argument("--teach-dir", default=None)
     ap.add_argument("--out-tar", default="/content/clean_models_v3.tar.gz")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--qat", action="store_true", help="Also train g4_clean_qat_int8 via commercial_qat.py")
+    ap.add_argument("--det-lite", action="store_true", help="Also distill d4_clean_lite via commercial_det_lite.py")
     args = ap.parse_args()
 
     py = sys.executable
@@ -159,6 +161,25 @@ def main():
             py, "commercial_rescore.py", os.path.join(out_models, "rescore_clean"),
             "--chars-from", os.path.join(out_models, "g4_clean", "chars.txt"),
             "--steps", str(cfg["rescore_steps"]), "--batch", str(cfg["bs_rescore"]),
+        ], env=env)
+
+    if args.qat and not have("g4_clean_qat_int8/line_body.onnx"):
+        print("=== [Optional Stage] Train g4_clean_qat_int8 (QAT-INT8) ===", flush=True)
+        qat_steps = 40 if args.smoke else 5000
+        _run([
+            py, "commercial_qat.py", data_root, prep_pkl, os.path.join(out_models, "g4_clean_qat_int8"),
+            "--teacher", os.path.join(out_models, "g4_clean"),
+            "--steps", str(qat_steps), "--batch", "64", "--workers", str(min(4, cfg["workers"])),
+        ], env=env)
+
+    if args.det_lite and os.path.exists(os.path.join(OCR, "models", "d4_clean", "det.onnx")) and not have("d4_clean_lite/det.onnx"):
+        print("=== [Optional Stage] Distill d4_clean_lite ===", flush=True)
+        d_steps = 40 if args.smoke else 10000
+        a_steps = 20 if args.smoke else 2500
+        _run([
+            py, "commercial_det_lite.py", data_root, prep_pkl, os.path.join(out_models, "d4_clean_lite"),
+            "--teacher", os.path.join(OCR, "models", "d4_clean", "det.onnx"),
+            "--steps", str(d_steps), "--anchor-steps", str(a_steps), "--batch", "16", "--workers", str(min(4, cfg["workers"])),
         ], env=env)
 
     _write_status(work, "6_verify_pack")

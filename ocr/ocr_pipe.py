@@ -202,6 +202,31 @@ def second_local(det, g, Q, mx=64, max_frac=0.5):
     return np.concatenate(out).astype(np.float32)
 
 
+def split_stuck(det, g, Q1):
+    """横長の枠のうち、中に横書き 2 段以上の行がくっついている枠(_two_rows)だけを局所 2 倍検出で分割する。分割できた枠が無ければ None。"""
+    if len(Q1) == 0: return None
+    H, W = g.shape; w = np.linalg.norm(Q1[:, 1] - Q1[:, 0], axis=1); h = np.linalg.norm(Q1[:, 3] - Q1[:, 0], axis=1)
+    cand = [int(i) for i in np.where((h >= 24) & (w > 1.5 * h))[0] if _two_rows(g, Q1[i])]
+    if not cand: return None
+    rects = []; bounds = []
+    for i in cand:
+        q = Q1[i]; hh = float(h[i]); m = max(16.0, 0.5 * hh)
+        b = (float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max()))
+        rects.append([max(0, int(b[0] - m)), max(0, int(b[1] - m)), min(W, int(np.ceil(b[2] + m))), min(H, int(np.ceil(b[3] + m)))])
+        bounds.append((i, b))
+    L = det.local(g, rects, up=2.0); keep1 = np.ones(len(Q1), bool); added = []
+    for (i, b), Q2 in zip(bounds, L):
+        if len(Q2) < 2: continue
+        cx, cy = Q2[:, :, 0].mean(1), Q2[:, :, 1].mean(1)
+        F = np.where((cx >= b[0]) & (cx <= b[2]) & (cy >= b[1]) & (cy <= b[3]))[0]
+        if len(F) < 2: continue
+        sub = Q2[F]; B2 = np.stack([sub[:, :, 0].min(1), sub[:, :, 1].min(1), sub[:, :, 0].max(1), sub[:, :, 1].max(1)], 1)
+        hm = float(np.median(B2[:, 3] - B2[:, 1])); rows = 1 + int((np.diff(np.sort(cy[F])) > 0.6 * hm).sum())
+        if rows >= 2 and (b[3] - b[1]) >= 1.55 * hm and float((B2[:, 2] - B2[:, 0]).sum()) / max(b[2] - b[0], 1.0) / rows >= 0.45:
+            keep1[i] = False; added.append(sub)
+    return np.concatenate([Q1[keep1]] + added).astype(np.float32) if added else None
+
+
 class PPDet:
     """比較用: PP-OCRv5 の検出(rapidocr)。"""
     def __init__(self, threads=4, limit=1280):
@@ -244,10 +269,61 @@ def tidy(a):
     return out if out.shape[0] >= 6 and out.shape[1] >= 6 else a
 
 
+def ocr_to_gray(bgr, pol="median"):
+    """OCR専用のグレースケール変換(押印検出には使わない)。pol=='color' のとき、中〜暗色の色背景上で明度が近い色文字(等輝度付近)のみ局所色差をコントラストに反映する。"""
+    if bgr.ndim == 2: return bgr
+    Y = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    if pol != "color": return Y
+    h, w = Y.shape
+    sm = cv2.resize(bgr, (max(16, w // 8), max(16, h // 8)), interpolation=cv2.INTER_AREA)
+    sat = sm.max(axis=2).astype(np.int16) - sm.min(axis=2).astype(np.int16)
+    sm_y = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
+    if float(((sat > 40) & (sm_y < 205)).mean()) < 0.003: return Y
+    bg_s = cv2.medianBlur(cv2.resize(bgr, (max(16, w // 2), max(16, h // 2)), interpolation=cv2.INTER_AREA), 15)
+    bg = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)
+    bg_y = cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY).astype(np.int16); yi = Y.astype(np.int16)
+    dy = np.abs(yi - bg_y); drgb = np.abs(bgr.astype(np.int16) - bg.astype(np.int16)).max(axis=2)
+    cond = (bg_y < 205) & (dy <= 28) & (drgb >= 75)
+    if not cond.any(): return Y
+    extra = np.where(cond, drgb - (dy * 2) - 30, 0)
+    return np.where(yi > bg_y + 12, np.minimum(255, yi + extra), np.maximum(0, yi - extra)).astype(np.uint8)
+
+
 def _polar(a, pol="median"):
-    """白抜き文字(暗い地に明るい字)なら白黒を返す。pol = "median": 明るさの中央値が 110 未満なら返す(今まで)/ "minority": 2 値に分けて、数の多い方を地とみる(中くらいの濃さの地でも外れない)。"""
+    """白抜き文字(暗い地に明るい字)なら白黒を返す。pol = "median" / "minority" / "color"(色背景・中間色バナー対応)。"""
     if pol == "minority": t = cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]; return 255 - a if (a <= t).mean() > 0.5 else a
-    return 255 - a if np.median(a) < 110 else a
+    if pol != "color": return 255 - a if np.median(a) < 110 else a
+    h, w = a.shape
+    if h < 6 or w < 6 or float(np.median(a)) >= 185.0: return a
+    iy0, iy1 = int(round(h * 0.12)), max(int(round(h * 0.12)) + 1, int(round(h * 0.88)))
+    ix0, ix1 = (int(round(w * 0.08)), max(int(round(w * 0.08)) + 1, int(round(w * 0.92)))) if w >= 24 else (0, w)
+    core = a[iy0:iy1, ix0:ix1]
+    if core.size < 16: core = a
+    hist = np.bincount(core.ravel() >> 3, minlength=32).astype(np.float32)
+    pk = int(np.convolve(hist, np.array([0.25, 0.5, 0.25], np.float32), mode="same").argmax())
+    lo_b, hi_b = max(0, (pk - 1) * 8), min(255, (pk + 2) * 8)
+    in_pk = core[(core >= lo_b) & (core <= hi_b)]
+    B = float(np.median(in_pk)) if in_pk.size else float(pk * 8 + 4)
+    dark_tail = float((core < B - 28.0).mean()); bright_tail = float((core > B + 28.0).mean())
+    inv = (B < 175.0) and (bright_tail >= 0.03) and (bright_tail > dark_tail * 1.25)
+    if not inv:
+        if B >= 205.0 or dark_tail < 0.02: return a
+        return np.clip(a.astype(np.float32) * min(2.3, 242.0 / max(B, 65.0)), 0, 255).astype(np.uint8)
+    work = a.copy(); fill_v = int(round(B))
+    bmask = (work > B + 24.0).astype(np.uint8)
+    n_cc, labels, _, _ = cv2.connectedComponentsWithStats(bmask, connectivity=8)
+    for cid in range(1, n_cc):
+        m = labels == cid
+        tc, bc, lc, rc = int(m[0, :].sum()), int(m[h - 1, :].sum()), int(m[:, 0].sum()), int(m[:, w - 1].sum())
+        if not (tc or bc or lc or rc): continue
+        if (lc >= max(4, int(0.45 * h)) or rc >= max(4, int(0.45 * h))
+                or tc >= max(6, int(0.28 * w)) or bc >= max(6, int(0.28 * w))
+                or (tc + bc + lc + rc) >= max(8, int(0.60 * h))):
+            work[m] = fill_v
+    bright_px = core[core > B + 24.0]
+    w_ink = max(float(np.percentile(bright_px, 90)) if bright_px.size else 255.0, B + 35.0)
+    out = 255.0 - np.clip((work.astype(np.float32) - B) / (w_ink - B), 0.0, 1.0) * 235.0
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1600)), 32), interpolation=cv2.INTER_AREA)
@@ -497,24 +573,26 @@ class LineReader:
                 if return_topk:
                     pos = np.nonzero(first)[0]
                     if len(self.fixes) == 0 and len(pos) == len(txt_s) and len(pos) > 0 and (f_emb is not None or raw_lg is not None):
-                        K = int(return_topk); tk = []
-                        t_bests = []
+                        K = int(return_topk); t_bests = []
                         for p0 in pos:
                             ch_id = int(row[p0]); p1 = int(p0) + 1
                             while p1 < n and row[p1] == ch_id: p1 += 1
                             tb = int(p0) + int(np.argmax(pm[k][p0:p1]))
-                            t_bests.append((tb, float(pm[k][tb])))
-                        if f_emb is not None:
-                            V_mat = f_emb[k, :, [x[0] for x in t_bests]] @ self.head[0] + self.head[1]
+                            t_bests.append((tb, float(pm[k][tb]), ch_id))
+                        unc_i = [ri for ri, (_, p1v, _) in enumerate(t_bests) if p1v < 0.96]
+                        if not unc_i:
+                            topks[i] = None
                         else:
-                            V_mat = raw_lg[k, :, [x[0] for x in t_bests]]
-                        for ri, (_, p1v) in enumerate(t_bests):
-                            v = V_mat[ri]
-                            mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
-                            ti = np.argpartition(v[1:], -K)[-K:] + 1
-                            ti = ti[np.argsort(-v[ti])]
-                            tk.append(([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v))
-                        topks[i] = tk
+                            t_unc = [t_bests[ri][0] for ri in unc_i]
+                            V_mat = (f_emb[k, :, t_unc] @ self.head[0] + self.head[1]) if f_emb is not None else raw_lg[k, :, t_unc]
+                            tk = [([cid], [0.0], p1v) for _, p1v, cid in t_bests]
+                            for u_pos, ri in enumerate(unc_i):
+                                v = V_mat[u_pos]; p1v = t_bests[ri][1]
+                                mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
+                                ti = np.argpartition(v[1:], -K)[-K:] + 1
+                                ti = ti[np.argsort(-v[ti])]
+                                tk[ri] = ([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v)
+                            topks[i] = tk
                     else:
                         topks[i] = None
         if self.pool is not None and len(buckets) > 1: list(self.pool.map(one, buckets))   # まとまりごとに同時に読む
@@ -525,14 +603,14 @@ class LineReader:
         return (out, conf, raw_)
 
 
-def read_page(g, boxes, reader, t=None, info=None):
+def read_page(g, boxes, reader, t=None, info=None, pol="median"):
     """g: 白黒のページ画像、boxes: 行の四角形(4 点)の一覧 → [{box, text, conf}](上から下、左から右の順)。
     横倒しのページ(縦に長い箱が大半)はページごと 90 度回してから読み、逆さまのページは上下を返して読む。箱の座標は元の画像のまま返す。"""
     Q = np.asarray(boxes, np.float32).reshape(-1, 4, 2)
     if len(Q) == 0: return []
     t0 = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q
     if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], g.shape[1] - 1 - q[:, 0]], 1)) for q in Q])   # 反時計回りに 90 度
-    cr = [crop(G, q) for q in R]; keep = [k for k, c in enumerate(cr) if c is not None]; cs = [cr[k] for k in keep]; t1 = time.time()
+    cr = [crop(G, q, pol) for q in R]; keep = [k for k, c in enumerate(cr) if c is not None]; cs = [cr[k] for k in keep]; t1 = time.time()
     if not keep: return []
     rd, cf = reader(cs); flip = lambda c: np.ascontiguousarray(c[::-1, ::-1]); o = np.argsort([-c.shape[1] for c in cs], kind="stable"); probe = o[np.unique(np.linspace(0, len(o) - 1, min(24, len(o))).round().astype(int))].tolist(); _, cf2 = reader([flip(cs[k]) for k in probe])   # 幅の広い行から狭い行まで 24 行だけで向きを決める
     up = (cf2 - cf[probe]).mean() > 0.03 and (cf2 > cf[probe]).mean() >= 0.6   # 数字ばかりのページは逆さでも自信が高く出るので、「返した方が高い行の割合」も見て決める
@@ -549,13 +627,17 @@ def read_page(g, boxes, reader, t=None, info=None):
 
 
 class OcrPipe:
-    def __init__(self, line_onnx, det_onnx, threads=4, det_limit=1280):
-        self.read = LineReader(line_onnx, threads); self.det = PPDet(threads, det_limit) if det_onnx == "pp" else LineDet(det_onnx, threads, det_limit); self.t = [0.0, 0.0, 0.0]
+    def __init__(self, line_onnx, det_onnx, threads=4, det_limit=1280, pol="median", two_scale=False):
+        self.read = LineReader(line_onnx, threads); self.det = PPDet(threads, det_limit) if det_onnx == "pp" else LineDet(det_onnx, threads, det_limit); self.pol = pol; self.two_scale = two_scale; self.t = [0.0, 0.0, 0.0]
 
     def __call__(self, bgr):
         """bgr: ページ画像(150dpi 程度)。返り値: [{box: 4 点, text, conf}]。"""
-        t = time.time(); boxes = self.det(bgr); self.t[0] += time.time() - t
-        return read_page(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr, boxes, self.read, self.t)
+        g = ocr_to_gray(bgr, self.pol) if bgr.ndim == 3 else bgr
+        t = time.time(); boxes = self.det(g)
+        if self.two_scale == "stuck" and isinstance(self.det, LineDet):
+            sp = split_stuck(self.det, g, boxes); boxes = sp if sp is not None else boxes
+        self.t[0] += time.time() - t
+        return read_page(g, boxes, self.read, self.t, pol=self.pol)
 
 
 if __name__ == "__main__":

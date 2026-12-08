@@ -13,3 +13,6 @@ data/
 venv/
 ocr/wordfreq.json
 ocr/fast/
+rust/target/
+*.exe
+*.dll

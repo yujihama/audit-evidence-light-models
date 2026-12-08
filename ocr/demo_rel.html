@@ -36,9 +36,9 @@ button{background:#1f2a44;color:#fff;border:0;border-radius:6px;padding:8px 20px
 </div></div>
 <div class="card"><h2>探す範囲</h2><div class="pad">
 <div class="row" style="margin-top:0"><label><input type="checkbox" id="useBase" checked> 検証データ(<span id="baseN">53 文書・425 ページ</span>)を含める</label></div>
-<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR モデル" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="commercial">OCR: commercial (高精度)</option><option value="commercial_lite">OCR: lite (蒸留・高速)</option></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像を選ぶ(複数可)<input id="files" type="file" accept="image/*" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
+<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR モデル" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="commercial">OCR: commercial (高精度)</option><option value="commercial_lite">OCR: lite (蒸留・高速)</option><option value="commercial_lite_int8">OCR: lite-int8 (INT8・省CPU)</option></select><select id="workers" title="PDF・複数ページ追加時の CPU 並列数" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像 / PDF を選ぶ(複数可)<input id="files" type="file" accept="image/*,.pdf,application/pdf" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
 <div id="added" style="margin-top:6px;font-size:13px"></div>
-<small>画像(JPG・PNG)を 1 枚 = 1 ページとして読み取り、探す範囲に加えます。同じ文書の名前で入れた画像は、入れた順に 1 つの文書のページになります。画像はこの PC の中だけで処理し、サーバを止めると消えます。</small>
+<small>画像(JPG・PNG)や PDF(各ページを自動展開)を読み取り、探す範囲に加えます。同じ文書の名前で入れたページは、1 つの文書のページになります。データはこの PC の中だけで処理し、サーバを止めると消えます。</small>
 </div></div>
 <div class="card" id="c-split" hidden><h2>クエリの抽出語</h2><div class="pad">
 <div id="split"></div>
@@ -65,11 +65,12 @@ function show(q,r){$("msg").textContent=r.error||"";
  $("c-res").hidden=false}
 async function refresh(){const a=await(await fetch("/rel/added")).json();$("baseN").textContent=`${a.base.files} 文書・${a.base.pages} ページ`;if(!a.base.pages){$("useBase").checked=false;$("useBase").disabled=true;$("baseN").textContent="このフォルダには置かれていません"}
  $("added").innerHTML=a.docs.length?"追加済み: "+a.docs.map(d=>`<span class="hit" style="font-size:12px">${esc(d.name)}(${d.pages} ページ・${d.lines} 行)</span>`).join(""):'<small>まだ追加していません。</small>'}
-$("files").onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;const name=$("doc").value.trim();let ok=0;
- for(const[k,f]of fs.entries()){$("addmsg").textContent=`読み取り中… ${k+1} / ${fs.length} 枚目(${f.name})`;
-  try{const r=await(await fetch("/rel/add?doc="+encodeURIComponent(name||f.name.replace(/\.[^.]+$/,""))+"&profile="+encodeURIComponent($("prof").value),{method:"POST",body:f})).json();if(r.error){$("addmsg").textContent=`${f.name}: ${r.error}`;await new Promise(z=>setTimeout(z,1500))}else ok++}catch(err){$("addmsg").textContent="エラー: "+err}}
- $("addmsg").textContent=`${ok} 枚を追加しました`;e.target.value="";refresh()};
+$("files").onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;const name=$("doc").value.trim(),w=$("workers").value||"2";let ok=0;
+ for(const[k,f]of fs.entries()){$("addmsg").textContent=`読み取り中… ${k+1} / ${fs.length} ファイル (${f.name})`;
+  try{const r=await(await fetch("/rel/add?doc="+encodeURIComponent(name||f.name.replace(/\.[^.]+$/,""))+"&profile="+encodeURIComponent($("prof").value)+"&workers="+encodeURIComponent(w),{method:"POST",body:f})).json();if(r.error){$("addmsg").textContent=`${f.name}: ${r.error}`;await new Promise(z=>setTimeout(z,1500))}else ok+=r.pages_added||1}catch(err){$("addmsg").textContent="エラー: "+err}}
+ $("addmsg").textContent=`${ok} ページを追加しました`;e.target.value="";refresh()};
 $("clear").onclick=async()=>{await fetch("/rel/clear",{method:"POST",body:"{}"});$("addmsg").textContent="追加したページを消しました";refresh()};
+fetch("/info").then(r=>r.json()).then(i=>{const mx=i.max_workers||12,df=i.workers||2,cs=[1,2,3,4,6,8,12].filter(v=>v<=mx);if(!cs.includes(df)){cs.push(df);cs.sort((a,b)=>a-b)}$("workers").innerHTML=cs.map(v=>`<option value="${v}">${v===1?"並列: 1 (逐次)":`並列: ${v}`}</option>`).join("");$("workers").value=String(df)}).catch(()=>{});
 refresh();
 $("go").onclick=run;$("q").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey))run()});
 </script></body></html>

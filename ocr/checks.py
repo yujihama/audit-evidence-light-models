@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)   # 行のまとまりを同時に読むためのスレッド(下の _POOL の中から使うので、別に持つ)
 _POOL = ThreadPoolExecutor(8)   # 並列に動かす段のためのスレッド(onnxruntime は計算中に他のスレッドを止めない)
 import numpy as np, cv2, onnxruntime as ort
-from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, merge_scales, need_second, order, ort_opts, second_local
+from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, merge_scales, need_second, ocr_to_gray, order, ort_opts, second_local, split_stuck
 
 
 def _nz(s):
@@ -49,9 +49,15 @@ class LineChecker:
         self.last = ex; return out
 
 
-def find_residual(g, boxes, max_cand=250):
+def find_residual(g, boxes, max_cand=250, max_side=1400):
     """g: 白黒のページ、boxes: 検出済みの行の四角形 [N, 4, 2] → 抽出漏れの候補の四角形 [M, 4, 2]。
     インク(まわりより暗い画素)から、長い罫線・検出済みの行・細かい点を除き、残りを横につないでかたまりにする。字の高さとかけ離れたものは捨てる。"""
+    h0, w0 = g.shape; s = min(1.0, max_side / max(h0, w0)) if max_side else 1.0
+    if s < 0.92:
+        g = cv2.resize(g, (max(16, int(round(w0 * s))), max(16, int(round(h0 * s)))), interpolation=cv2.INTER_AREA)
+        boxes = boxes * np.float32(s) if len(boxes) else boxes
+    else:
+        s = 1.0
     h, w = g.shape; ink = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 18); bh = np.linalg.norm(boxes[:, 3] - boxes[:, 0], axis=1) if len(boxes) else np.array([24.0]); th = float(np.clip(np.median(np.minimum(bh, np.linalg.norm(boxes[:, 1] - boxes[:, 0], axis=1)) if len(boxes) else bh), 12, 60))
     L = int(max(40, 2.5 * th)); lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, L), np.uint8)) | cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((L, 1), np.uint8)); ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
     if len(boxes):
@@ -63,7 +69,43 @@ def find_residual(g, boxes, max_cand=250):
         x, y, bw, bh_, _ = st[k]; sub = ink[y:y + bh_, x:x + bw] > 0; npx = int(sub.sum())
         if npx < 10 or bh_ > 2.2 * th or bw < 3 or bw > 30 * th: continue
         ys, xs = np.nonzero(sub); x0, x1, y0, y1 = x + xs.min(), x + xs.max() + 1, y + ys.min(), y + ys.max() + 1; hh = max(y1 - y0, 0.7 * th); cy = (y0 + y1) / 2; px = 0.25 * hh; out.append([[x0 - px, cy - hh * 0.6], [x1 + px, cy - hh * 0.6], [x1 + px, cy + hh * 0.6], [x0 - px, cy + hh * 0.6]])   # 「-」のような薄い字は、字の高さぶんの箱にする
-    return np.array(out[:max_cand], np.float32).reshape(-1, 4, 2)
+    res = np.array(out[:max_cand], np.float32).reshape(-1, 4, 2)
+    return res * np.float32(1.0 / s) if (s != 1.0 and len(res)) else res
+
+
+def _filter_dup_rec(det_lines, rec_lines, cov_th=0.75, min_det_conf=0.65):
+    """抽出漏れ補完(rec)のうち、十分な確信度を持つ既存検出枠(det)に大きく覆われている重複候補を除く。"""
+    if not det_lines or not rec_lines:
+        return rec_lines
+    db = np.array([[min(p[0] for p in o["box"]), min(p[1] for p in o["box"]),
+                    max(p[0] for p in o["box"]), max(p[1] for p in o["box"])] for o in det_lines], np.float32)
+    dc = np.array([float(o.get("conf", 0.0)) for o in det_lines], np.float32)
+    valid = dc >= min_det_conf
+    if not valid.any():
+        return rec_lines
+    db = db[valid]
+    kept = []
+    for r in rec_lines:
+        rx0 = min(p[0] for p in r["box"]); ry0 = min(p[1] for p in r["box"])
+        rx1 = max(p[0] for p in r["box"]); ry1 = max(p[1] for p in r["box"])
+        rw, rh = rx1 - rx0, ry1 - ry0
+        if rw <= 1e-3 or rh <= 1e-3:
+            continue
+        iw = np.maximum(0.0, np.minimum(rx1, db[:, 2]) - np.maximum(rx0, db[:, 0]))
+        ih = np.maximum(0.0, np.minimum(ry1, db[:, 3]) - np.maximum(ry0, db[:, 1]))
+        ov = np.where((iw > 0) & (ih > 0))[0]
+        if ov.size == 0:
+            kept.append(r); continue
+        gx = np.linspace(rx0, rx1, 21)[:-1] + rw / 40.0
+        gy = np.linspace(ry0, ry1, 11)[:-1] + rh / 20.0
+        GX, GY = np.meshgrid(gx, gy)
+        cov = np.zeros(GX.shape, bool)
+        for k in ov:
+            cov |= (GX >= db[k, 0]) & (GX <= db[k, 2]) & (GY >= db[k, 1]) & (GY <= db[k, 3])
+        if float(cov.mean()) >= cov_th:
+            continue
+        kept.append(r)
+    return kept
 
 
 _DASH = dict.fromkeys(map(ord, "‐‑‒–—―−─━"), "-"); _DASH.update({ord("〇"): "○", ord("〜"): "~", ord("∼"): "~", ord("’"): "'", ord("‘"): "'", ord("“"): '"', ord("”"): '"'})
@@ -281,7 +323,7 @@ class OcrPlus:
         import domain as _prof
         self.profile = P = _prof.load(profile); C = P["check"]; pick = lambda v, k: C[k] if v is None else v; fix = P["read"]["fixes"]; kw = P["read"].get("kana_words") or None
         self.pol = P["read"].get("polarity", "median"); self.vertical = P["read"].get("vertical", "rotate"); self.two_scale = P["detect"].get("two_scale", False)   # 白抜きの決め方、縦に長い枠の読み方(ocr_pipe.crop / crop_restack)、行を 2 つの大きさで探すか(ocr_pipe.merge_scales。"auto" なら要りそうなページだけ = ocr_pipe.need_second)
-        if self.two_scale not in (False, True, "auto", "local"): raise ValueError(f'detect.two_scale は false / true / "auto" / "local" のどれか: {self.two_scale!r}')
+        if self.two_scale not in (False, True, "auto", "local", "stuck"): raise ValueError(f'detect.two_scale は false / true / "auto" / "local" / "stuck" のどれか: {self.two_scale!r}')
         self.up = float(P["detect"].get("up") or 1.0); here = os.path.dirname(os.path.abspath(__file__)); rm = P["read"].get("models") or {}; mp = lambda q: q if os.path.isabs(q) else os.path.join(here, q)   # プロファイルがモデルを決めているとき(detect.model、check.model、read.models)は、呼び出し側が渡したものより優先する(分野ごとに、決めごととモデルの組を 1 か所で選ぶため)。パスは ocr/ から
         if not 0.5 <= self.up <= 4.0: raise ValueError(f"detect.up は 0.5〜4.0: {self.up!r}")
         if P["detect"].get("model"): det_onnx = mp(P["detect"]["model"])
@@ -319,8 +361,11 @@ class OcrPlus:
         return out
 
     def _second(self, g, Q):
-        """2 回目の行検出(2 倍の大きさ)。→ (理由, 枠) か None(しなかった)。two_scale: true いつもページ全体 / "auto" 要りそうなページだけ全体 / "local" 縦に長い枠・くっついた枠のまわりだけ"""
+        """2 回目の行検出(2 倍の大きさ)。→ (理由, 枠) か None(しなかった)。two_scale: true いつもページ全体 / "auto" 要りそうなページだけ全体 / "local" 縦に長い枠・くっついた枠のまわりだけ / "stuck" くっついた2段枠だけ局所分割"""
         t = time.time()
+        if self.two_scale == "stuck":
+            Q_sp = split_stuck(self.det, g, Q); self.t2 += time.time() - t
+            return ("stuck", Q_sp) if Q_sp is not None else None
         if self.two_scale == "local": Q2 = second_local(self.det, g, Q); out = None if Q2 is None else ("always", self.det(g, up=2.0)) if isinstance(Q2, str) else ("local", Q2)
         else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0)) if why else None
         self.t2 += time.time() - t; return out
@@ -346,7 +391,7 @@ class OcrPlus:
         return bad, need
 
     def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False):
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = merge_scales(Q, why[1]) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info.update(side=False, up=False, dropped=[], second_det=why)
+        g = ocr_to_gray(bgr, self.pol) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info.update(side=False, up=False, dropped=[], second_det=why)
         if len(Q) == 0: return None
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
@@ -452,6 +497,7 @@ class OcrPlus:
         out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]   # agree: 2 人目の読みと合ったか(2 人目が読んでいなければ None)。sim: 字の単位で同じ割合。diff: 2 人目と食い違う字の位置。vert: 縦組みの列として読んだ行
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
         if fseal is not None and "seals" not in info: info["seals"], info["t_seal"] = fseal.result()
+        rec = _filter_dup_rec(out, rec)
         info["quality"] = page_quality(out + rec, self.profile["quality"])   # このページがどれだけ苦手そうか(正解なしで分かる目安)
         return out + rec
 

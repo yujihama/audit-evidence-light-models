@@ -1,7 +1,11 @@
 {
   "name": "commercial_lite",
   "base": "commercial",
-  "説明": "100% commercial-clean lite profile (fast distilled p70 g3f_clean_lite_p70 + ASCII/digit/code specialist code_clean, no rescorer for minimum CPU latency).",
+  "説明": "100% commercial-clean lite profile (pruned+distilled d4_clean_lite 359 KB detector + fast distilled p70 g3f_clean_lite_p70 + ASCII/digit/code specialist code_clean, no rescorer for minimum CPU latency).",
+  "detect": {
+    "two_scale": "stuck",
+    "model": "models/d4_clean_lite/det.onnx"
+  },
   "read": {
     "models": {
       "main": "models/g3f_clean_lite_p70/line_body.onnx",

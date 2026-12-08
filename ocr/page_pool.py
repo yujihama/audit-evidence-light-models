@@ -164,7 +164,248 @@ def _plain(o):
     return o
 
 
-def reading_order(lines): return sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))   # 簡易アプリと同じ並べ方(上から、同じ高さなら左から)
+def png64(a):
+    import base64, cv2
+    return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", a)[1].tobytes()).decode()
+
+
+def rot_pts(pts, k, W, H):
+    import numpy as np
+    pts = np.array(pts, np.float32).reshape(-1, 2)
+    for _ in range(k % 4):
+        pts = np.stack([pts[:, 1], W - 1 - pts[:, 0]], 1)
+        W, H = H, W
+    return pts
+
+
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median"):
+    import table_pipe as TP
+    k = (1 if side else 0) + (2 if up else 0); H, W = shape; h2, w2 = g_tab.shape[:2]
+    back = lambda q: rot_pts(q, (4 - k) % 4, w2, h2).round(1).tolist()
+    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    ol = reading_order([{"box": rot_pts(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines])
+    grids = TP.assign(tables, ol)
+    if reader is not None and tables:
+        rec = TP.recover_empty_cells(g_tab, tables, grids, reader, pol=pol)
+        for o in rec:
+            lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
+    out = []
+    for t, gr in zip(tables, grids):
+        cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
+        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
+    return out
+
+
+def demo_models_dict(ocrp, sealp, do_seal=True, do_table=False, table_model="models/t2/t2.onnx"):
+    rel = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in v) if isinstance(v, (list, tuple)) else (v and os.path.relpath(v, HERE).replace("\\", "/"))
+    d = {k: rel(v) for k, v in ocrp.models.items() if v}
+    if do_seal and sealp is not None:
+        d["seal"] = rel(sealp.models)
+    if do_table and table_model:
+        d["table"] = table_model
+    return d
+
+
+def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers, do_seal=True, do_table=False):
+    import cv2
+    side, up = info.get("side", False), info.get("up", False)
+    seals = info.get("seals", []); t_seal = info.get("t_seal", 0.0)
+    ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "向き・行確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れ補完": ocrp.t[4]}
+    lines = reading_order(lines)
+    for tb in tables:
+        if "csv" not in tb:
+            import table_pipe as TP
+            tb["csv"] = TP.to_csv(tb)
+    return _plain({
+        "tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "lines": lines,
+        "side": side, "up": up, "profile": req, "route": {"picked": req, "mode": mode},
+        "models_used": demo_models_dict(ocrp, sealp, do_seal=do_seal, do_table=do_table), "workers": workers,
+        "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"),
+                   "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
+        "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000), "表の構造": round(t_tab * 1000)},
+    })
+
+
+def _demo_worker(qi, qo, qr):
+    try:
+        os.chdir(HERE); sys.path.insert(0, HERE)
+        import pin, cv2, numpy as np, domain
+        from checks import OcrPlus, SealPlus
+        pipes = {
+            pn: OcrPlus("models/g4_clean/line_body.onnx", "models/d4_clean/det.onnx", "models/c2_clean/check.onnx",
+                        threads=1, recover=True, second=None, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
+            for pn in ("commercial", "commercial_lite", "commercial_lite_int8")
+        }
+        sealp = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx"], threads=1, profile=domain.use_match("commercial"))
+        tf = None
+        table_enabled = os.environ.get("OCR_ENABLE_TABLE", "1") != "0"
+        w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3)
+        for p in pipes.values(): p(w)
+        sealp(w)
+        qr.put(("ready", os.getpid(), None))
+    except Exception as e:
+        qr.put(("ready", os.getpid(), repr(e)))
+        return
+    while True:
+        job = qi.get()
+        if job is None:
+            break
+        k, img_bytes, req, mode, wtag, ocr_only, do_seal, do_table = job
+        try:
+            img = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError("画像として読めませんでした")
+            ocrp = pipes.get(req, pipes["commercial"])
+            if ocr_only:
+                t0 = time.time(); lines = reading_order(ocrp(img)); ms = round((time.time() - t0) * 1000)
+                f = 1000 / max(img.shape[:2]); small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else img
+                jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+                qo.put((k, {"raw": "\n".join(o["text"] for o in lines), "jpg": jpg, "lines": len(lines), "ms": ms}, None))
+            else:
+                ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]; info = {}
+                t0 = time.time(); lines = ocrp(img, info, seal=sealp if do_seal else None); t_ocr = time.time() - t0
+                side, up = info.get("side", False), info.get("up", False)
+                use_tab = bool(do_table and table_enabled)
+                if use_tab:
+                    if tf is None:
+                        import table_pipe as TP
+                        tf = TP.TableFinder("models/t2/t2.onnx", threads=1, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
+                        tf(np.full((800, 600, 3), 255, np.uint8))
+                    t1 = time.time(); tables_raw, g_tab = tf.oriented(img, side, up); tinfo = dict(getattr(tf, "info", {}))
+                    tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=ocrp.read, pol=getattr(ocrp, "pol", "median")); t_tab = time.time() - t1
+                else:
+                    tables, tinfo, t_tab = [], {}, 0.0
+                qo.put((k, build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, wtag, do_seal=bool(do_seal), do_table=use_tab), None))
+        except Exception as e:
+            qo.put((k, None, repr(e)))
+
+
+class DemoPool:
+    """デモアプリ向けの弾力的なマルチプロセス並列プール(commercial / lite 両方保持し、必要なワーカー数だけオンデマンド起動)。"""
+
+    def __init__(self, initial_workers=0, max_workers=12):
+        self.max_workers = max(1, int(max_workers))
+        self.ctx = mp.get_context("spawn")
+        self.qi, self.qo, self.qr = self.ctx.Queue(), self.ctx.Queue(), self.ctx.Queue()
+        self.ps = []; self.fut = {}; self.k = itertools.count()
+        self.lock = threading.Lock(); self.spawn_lock = threading.Lock(); self._closed = False
+        self.th = threading.Thread(target=self._collect, daemon=True); self.th.start()
+        if initial_workers > 0:
+            self.ensure(initial_workers)
+
+    def _collect(self):
+        while True:
+            m = self.qo.get()
+            if m is None:
+                break
+            k, r, err = m
+            with self.lock:
+                f = self.fut.pop(k, None)
+            if f is not None:
+                f.set_exception(RuntimeError(err)) if err else f.set_result(r)
+
+    def ensure(self, n):
+        n = max(1, min(int(n), self.max_workers))
+        with self.spawn_lock:
+            self.ps = [p for p in self.ps if p.is_alive()]
+            need = n - len(self.ps)
+            if need <= 0:
+                return len(self.ps)
+            new_ps = [self.ctx.Process(target=_demo_worker, args=(self.qi, self.qo, self.qr), daemon=True) for _ in range(need)]
+            main = sys.modules.get("__main__"); hide = _demo_worker.__module__ != "__main__" and getattr(main, "__spec__", None) is None and hasattr(main, "__file__")
+            if hide:
+                mf = main.__file__; del main.__file__
+            try:
+                for p in new_ps:
+                    p.start()
+            finally:
+                if hide:
+                    main.__file__ = mf
+            errs = []
+            for _ in new_ps:
+                m = self.qr.get()
+                if m[2]:
+                    errs.append(m[2])
+            self.ps.extend(p for p in new_ps if p.is_alive())
+            if errs:
+                raise RuntimeError("読み取りのプロセスを始められませんでした: " + errs[0])
+            return len(self.ps)
+
+    def run_bounded(self, items, workers, req="commercial", mode="fixed", ocr_only=False, do_seal=True, do_table=True):
+        """同時に最大 workers 個まで投入し、完了した順に (index, result_dict) を返す。"""
+        import concurrent.futures as cf
+        w = max(1, min(int(workers), self.max_workers))
+        self.ensure(w)
+        it = enumerate(items)
+        inflight = {}
+
+        def _push():
+            idx, b = next(it)
+            f = Future(); k = next(self.k)
+            with self.lock:
+                self.fut[k] = f
+            self.qi.put((k, b, req, mode, w, ocr_only, bool(do_seal), bool(do_table)))
+            inflight[f] = idx
+
+        for _ in range(w):
+            try:
+                _push()
+            except StopIteration:
+                break
+        while inflight:
+            done, _ = cf.wait(inflight.keys(), return_when=cf.FIRST_COMPLETED)
+            for f in done:
+                idx = inflight.pop(f)
+                try:
+                    _push()
+                except StopIteration:
+                    pass
+                try:
+                    yield idx, f.result()
+                except Exception as e:
+                    yield idx, {"error": str(e)}
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        for _ in self.ps:
+            self.qi.put(None)
+        for p in self.ps:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+        self.qo.put(None)
+        if getattr(self, "th", None):
+            self.th.join(timeout=5)
+
+
+def reading_order(lines):
+    """行の中心 Y 座標で行まとまりを作り、上から下・同じ行は左から右へ並べる。"""
+    if not lines:
+        return []
+    import numpy as np
+    items = []
+    for o in lines:
+        xs = [p[0] for p in o["box"]]; ys = [p[1] for p in o["box"]]
+        y0, y1 = min(ys), max(ys)
+        items.append((0.5 * (y0 + y1), max(1.0, y1 - y0), min(xs), o))
+    items.sort(key=lambda z: z[0])
+    tol = max(8.0, 0.42 * float(np.median([z[1] for z in items])))
+    rows = []
+    for yc, h, x0, o in items:
+        if not rows or abs(yc - rows[-1][0]) > min(tol, 0.50 * min(h, rows[-1][1])):
+            rows.append([yc, h, [(x0, o)]])
+        else:
+            n = len(rows[-1][2])
+            rows[-1][0] = (rows[-1][0] * n + yc) / (n + 1)
+            rows[-1][1] = min(rows[-1][1], h)
+            rows[-1][2].append((x0, o))
+    out = []
+    for _, _, ritems in rows:
+        ritems.sort(key=lambda z: z[0])
+        out.extend(o for _, o in ritems)
+    return out
 
 
 if __name__ == "__main__":

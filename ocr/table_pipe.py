@@ -383,8 +383,8 @@ def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
     """OCR が拾い漏らした表内の極小・1 文字セル(空白かつインクあり)を直接切り出して補完する。"""
     if not tables or not grids or reader is None:
         return []
-    from ocr_pipe import crop as _crop_line
-    gray = cv2.cvtColor(g_oriented, cv2.COLOR_BGR2GRAY) if g_oriented.ndim == 3 else g_oriented
+    from ocr_pipe import crop as _crop_line, ocr_to_gray
+    gray = ocr_to_gray(g_oriented, pol) if g_oriented.ndim == 3 else g_oriented
     H, W = gray.shape[:2]
     cand = []; seen = set()
     for t_idx, (t, gr) in enumerate(zip(tables, grids)):
@@ -431,15 +431,15 @@ def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
     return extra
 
 
-def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None):
+def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None, pol="median"):
     """ページ画像(元の向き)と OCR の行(元の画像の座標)から、表を読んで文字を入れる。OCR が決めたページの向きを使う。
       → [{box: 4 隅, n_rows, n_cols, cells: [{r0, c0, r1, c1, poly: 4 隅, text}], grid: [[文字]]}](座標はすべて元の画像)"""
     k = (1 if side else 0) + (2 if up else 0); H, W = img.shape[:2]; tables, g = tf.oriented(img, side, up); h2, w2 = g.shape[:2]
     back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
     rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    ol = sorted(({"box": _rot(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (min(p[1] for p in o["box"]), min(p[0] for p in o["box"]))); grids = assign(tables, ol)
+    ol = sorted(({"box": _rot(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (0.5 * (min(p[1] for p in o["box"]) + max(p[1] for p in o["box"])), min(p[0] for p in o["box"]))); grids = assign(tables, ol)
     if reader is not None and tables:
-        rec = recover_empty_cells(g, tables, grids, reader)
+        rec = recover_empty_cells(g, tables, grids, reader, pol=pol)
         if extra_lines is not None and rec:
             for o in rec:
                 extra_lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
@@ -456,6 +456,27 @@ def to_csv(t):
     return "\n".join(",".join(q(v) for v in row) for row in t["grid"])
 
 
+def _order_cell_items(items):
+    """セル内の複数行・複数断片を中心 Y で同じ行ごとにまとめ、左から右→上から下へ並べる。"""
+    if len(items) <= 1:
+        return " ".join(x[3] for x in items).strip()
+    items = sorted(items, key=lambda z: z[0])
+    rows = []
+    for yc, h, x0, txt in items:
+        if not rows or abs(yc - rows[-1][0]) > max(6.0, 0.45 * min(h, rows[-1][1])):
+            rows.append([yc, h, [(x0, txt)]])
+        else:
+            n = len(rows[-1][2])
+            rows[-1][0] = (rows[-1][0] * n + yc) / (n + 1)
+            rows[-1][1] = min(rows[-1][1], h)
+            rows[-1][2].append((x0, txt))
+    parts = []
+    for _, _, ritems in rows:
+        ritems.sort(key=lambda z: z[0])
+        parts.extend(t for _, t in ritems if t)
+    return " ".join(parts).strip()
+
+
 def assign(tables, lines):
     """OCR の行([{box: 4 点, text}])を、重なりのいちばん大きいセルに入れる。→ 表ごとに {n_rows, n_cols, grid: [[文字...]]}(結合セルは左上のマスに入れる)"""
     if not lines or not tables:
@@ -467,6 +488,7 @@ def assign(tables, lines):
     la = (L[:, 2] - L[:, 0]) * (L[:, 3] - L[:, 1])
     out = []
     for t in tables:
+        buckets = {}
         grid = [["" for _ in range(t["n_cols"])] for _ in range(t["n_rows"])]
         cells = t["cells"]
         if cells:
@@ -479,7 +501,10 @@ def assign(tables, lines):
                 ih = np.maximum(0.0, np.minimum(Lk[:, 3:4], C[:, 3]) - np.maximum(Lk[:, 1:2], C[:, 1]))
                 ia = iw * ih; best = ia.argmax(axis=1); ba = ia[np.arange(keep.size), best]
                 for k_ in np.where((ba > 0.0) & (ba >= 0.5 * la[keep]))[0]:
-                    c = cells[int(best[k_])]; r, col = c[0], c[1]; txt = lines[int(keep[k_])]["text"]
-                    grid[r][col] = (grid[r][col] + " " + txt).strip()
+                    li = int(keep[k_]); c = cells[int(best[k_])]; r, col = c[0], c[1]
+                    x0, y0, _, y1 = L[li]
+                    buckets.setdefault((r, col), []).append((0.5 * float(y0 + y1), max(1.0, float(y1 - y0)), float(x0), lines[li]["text"]))
+        for (r, col), items in buckets.items():
+            grid[r][col] = _order_cell_items(items)
         out.append({"n_rows": t["n_rows"], "n_cols": t["n_cols"], "grid": grid})
     return out
