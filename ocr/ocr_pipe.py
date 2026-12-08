@@ -222,8 +222,11 @@ def tidy(a):
     if h < 10 or w < 10: return a
     thr = min(cv2.threshold(a, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0], 200); b = a < thr
     if not b.any() or b.all(): return a
-    k = max(1, int(0.3 * h)); rows = (b.mean(1) > 0.7) & b[:, :2].any(1) & b[:, -2:].any(1); rows[k:h - k] = False   # 「一」などを消さないよう、上下 3 割の範囲だけ見る
-    k2 = max(1, int(0.2 * w)); cols = (b.mean(0) > 0.9) & b[:2].any(0) & b[-2:].any(0); cols[k2:w - k2] = False
+    k = max(1, int(0.3 * h)); rows = (b.mean(1) > 0.75) & b[:, :2].any(1) & b[:, -2:].any(1); rows[k:h - k] = False   # 「一」などを消さないよう、上下 3 割の範囲だけ見る
+    if w >= int(1.6 * h):
+        k2 = max(1, int(0.15 * w)); cols = (b.mean(0) > 0.92) & b[:2].any(0) & b[-2:].any(0); cols[k2:w - k2] = False
+    else:
+        cols = np.zeros(w, bool)
     if rows.any() or cols.any():
         bg = int(np.median(a[~b])); a = a.copy()
         if rows.any(): rows = np.convolve(rows, np.ones(3), "same") > 0; a[rows] = bg; b[rows] = False
@@ -247,7 +250,7 @@ def _polar(a, pol="median"):
     return 255 - a if np.median(a) < 110 else a
 
 
-def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1024)), 32), interpolation=cv2.INTER_AREA)
+def _finish(a): a = tidy(a); return cv2.resize(a, (int(np.clip(round(a.shape[1] * 32 / a.shape[0]), 16, 1600)), 32), interpolation=cv2.INTER_AREA)
 
 
 def _warp(g, q, short_pad):
@@ -431,14 +434,17 @@ class LineReader:
 
     def __call__(self, crops): out, conf, self.raw = self.run(crops); return out, conf
 
-    def run(self, crops, return_margin=False):
-        """→ (文字の一覧, 自信の一覧, コマごとの (字種の番号, 自信) の一覧)。return_margin=True のとき各行の最小 top-2 ロジット差の一覧も返す。複数のスレッドから同時に呼んでよい。"""
+    def run(self, crops, return_margin=False, return_topk=0):
+        """→ (文字の一覧, 自信の一覧, コマごとの (字種の番号, 自信) の一覧)。return_margin=True で最小 top-2 ロジット差、return_topk>0 で文字ごとの上位 K 候補も返す。複数のスレッドから同時に呼んでよい。"""
         n_crops = len(crops)
         if not n_crops:
             res = ([], np.zeros(0), [])
-            return (*res, np.zeros(0, np.float32)) if return_margin else res
+            if return_margin and return_topk: return (*res, np.zeros(0, np.float32), [])
+            if return_margin: return (*res, np.zeros(0, np.float32))
+            if return_topk: return (*res, [])
+            return res
         widths = [c.shape[1] for c in crops]
-        out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None
+        out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None; topks = [None] * n_crops if return_topk else None
         order_ = np.argsort(widths, kind="stable")
         pad = 8 if self.head is not None else 0
         buckets = []; idx = 0; PIX_BUDGET = 8192; MAX_B = 64; MAX_WASTE = 0.16
@@ -456,9 +462,9 @@ class LineReader:
             ids, w = bucket; x = np.ones((len(ids), 1, 32, w), np.float32)
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             o = self.sess.run(None, {"image": x})
-            mg = None
+            mg = None; f_emb = None; raw_lg = None
             if self.head is not None:
-                f, zb = o; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)   # 門番が通さなかったコマは「自信のある空白」とみなす(振り分け v3 の入力を全コマ計算の版に近づける)
+                f, zb = o; f_emb = f; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)   # 門番が通さなかったコマは「自信のある空白」とみなす(振り分け v3 の入力を全コマ計算の版に近づける)
                 m = zb > tau
                 ns = [min(T, (widths[i] * T + w - 1) // w + 1) for i in ids]
                 for k, n in enumerate(ns): m[k, n:] = False
@@ -474,7 +480,7 @@ class LineReader:
                     j = z.argmax(1); z -= mx; np.exp(z, out=z); lg[m] = j; pm[m] = np.float32(1.0) / z.sum(1)
             elif len(o) == 2: lg, pm = o
             else:
-                raw = o[0]
+                raw = o[0]; raw_lg = raw
                 if return_margin:
                     top2 = np.partition(raw, -2, axis=1)[:, -2:, :]
                     mg = top2[:, 1, :] - top2[:, 0, :]
@@ -485,12 +491,38 @@ class LineReader:
             T = lg.shape[1]
             for k, i in enumerate(ids):
                 n = min(T, (widths[i] * T + w - 1) // w + 1); row = lg[k][:n]; nb = row > 0; first = nb.copy(); first[1:] &= row[1:] != row[:-1]; t = [self.chars[c - 1] for c in row[first]]   # 同じ字種が続くコマは 1 字にまとめる
-                raw_[i] = (row, pm[k][:n]); out[i] = self._fix("".join(t)); conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
+                raw_[i] = (row, pm[k][:n]); txt_s = self._fix("".join(t)); out[i] = txt_s; conf[i] = float(pm[k][:n][nb].mean()) if nb.any() else 0.0
                 if return_margin:
                     margins[i] = float(mg[k][:n][nb].min()) if (mg is not None and nb.any()) else 0.0
+                if return_topk:
+                    pos = np.nonzero(first)[0]
+                    if len(self.fixes) == 0 and len(pos) == len(txt_s) and len(pos) > 0 and (f_emb is not None or raw_lg is not None):
+                        K = int(return_topk); tk = []
+                        t_bests = []
+                        for p0 in pos:
+                            ch_id = int(row[p0]); p1 = int(p0) + 1
+                            while p1 < n and row[p1] == ch_id: p1 += 1
+                            tb = int(p0) + int(np.argmax(pm[k][p0:p1]))
+                            t_bests.append((tb, float(pm[k][tb])))
+                        if f_emb is not None:
+                            V_mat = f_emb[k, :, [x[0] for x in t_bests]] @ self.head[0] + self.head[1]
+                        else:
+                            V_mat = raw_lg[k, :, [x[0] for x in t_bests]]
+                        for ri, (_, p1v) in enumerate(t_bests):
+                            v = V_mat[ri]
+                            mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
+                            ti = np.argpartition(v[1:], -K)[-K:] + 1
+                            ti = ti[np.argsort(-v[ti])]
+                            tk.append(([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v))
+                        topks[i] = tk
+                    else:
+                        topks[i] = None
         if self.pool is not None and len(buckets) > 1: list(self.pool.map(one, buckets))   # まとまりごとに同時に読む
         else: [one(b) for b in buckets]
-        return (out, conf, raw_, margins) if return_margin else (out, conf, raw_)
+        if return_margin and return_topk: return (out, conf, raw_, margins, topks)
+        if return_margin: return (out, conf, raw_, margins)
+        if return_topk: return (out, conf, raw_, topks)
+        return (out, conf, raw_)
 
 
 def read_page(g, boxes, reader, t=None, info=None):

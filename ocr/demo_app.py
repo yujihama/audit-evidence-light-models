@@ -1,6 +1,6 @@
 """軽量 OCR(行の検出 + 読み取り)・押印・表を CPU で試す簡易デモ(100% 商用クリーン: commercial / lite 専用)。
-  commercial      : 教師モデル一式 (d4_clean / g3f_clean / c2_clean / s3_clean / t2)
-  commercial_lite : p70 チャネル枝刈り+蒸留モデル一式 (g3f_clean_lite_p70 / d4_clean / c2_clean / s3_clean / t2)
+  commercial      : 教師モデル一式 (d4_clean / g4_clean / code_clean / rescore_clean / c2_clean / s3_clean / t2)
+  commercial_lite : 軽量モデル一式 (g3f_clean_lite_p70 / code_clean / d4_clean / c2_clean / s3_clean / t2)
 usage: python demo_app.py [PORT=8765] [PROFILE=commercial] [WORKERS=0] → http://localhost:8765"""
 import base64, glob, json, os, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +43,7 @@ AUTO = False
 PNAME = _norm_prof(_arg)
 PROF = domain.use_match(PNAME)
 LITE = os.environ.get("LITE", "")
-L, D = (f"models/g3f_clean_lite_{LITE}/line_body.onnx" if LITE else "models/g3f_clean/line_body.onnx"), "models/d4_clean/det.onnx"
+L, D = (f"models/g3f_clean_lite_{LITE}/line_body.onnx" if LITE else "models/g4_clean/line_body.onnx"), "models/d4_clean/det.onnx"
 S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
 LOCK = threading.Lock()
 _prof = lambda p: domain.without_models(p) if LITE else p
@@ -92,12 +92,17 @@ def _rot_pts(pts, k, W, H):
     return pts
 
 
-def _finish_tables(tables, g_tab, shape, lines, side, up):
+def _finish_tables(tables, g_tab, shape, lines, side, up, reader=None):
     k = (1 if side else 0) + (2 if up else 0); H, W = shape; h2, w2 = g_tab.shape[:2]
     back = lambda q: _rot_pts(q, (4 - k) % 4, w2, h2).round(1).tolist()
     rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     ol = sorted(({"box": _rot_pts(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (min(p[1] for p in o["box"]), min(p[0] for p in o["box"])))
-    grids = TP.assign(tables, ol); out = []
+    grids = TP.assign(tables, ol)
+    if reader is not None and tables:
+        rec = TP.recover_empty_cells(g_tab, tables, grids, reader)
+        for o in rec:
+            lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
+    out = []
     for t, gr in zip(tables, grids):
         cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
         out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
@@ -116,6 +121,7 @@ def run(data, pool=False, force=None):
         t = time.time(); r = PP.submit(data).result(); t_ocr = time.time() - t; lines, info, T = r["lines"], r["info"], r["t"]; seals = info["seals"]; t_seal = info["t_seal"]
         ms = {"行の検出": T[0], "切り抜き": T[1], "向き・行確認": T[2], "読み取り": T[3], "抽出漏れ補完": T[4]}
         p_used, s_used = _get_plus(req)
+        reader_used = p_used.read
         models_used = _models(p_used, s_used)
     else:
       def _on_orient(side, up):
@@ -128,18 +134,19 @@ def run(data, pool=False, force=None):
         ocrp, sealp = _get_plus(req)
         ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]; t = time.time(); lines = ocrp(img, info, seal=sealp, on_orient=_on_orient); t_ocr = time.time() - t; seals = info["seals"]; t_seal = info["t_seal"]
         ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "向き・行確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れ補完": ocrp.t[4]}
+        reader_used = ocrp.read
         models_used = _models(ocrp, sealp)
-    lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
     route = {"picked": req, "mode": "forced" if (force and req != PNAME) else "fixed"}
     side, up = info.get("side", False), info.get("up", False)
     if tab_state[0] is not None and tab_state[1] == (bool(side), bool(up)):
         tables_raw, g_tab, tinfo, t_tab = tab_state[0].result()
-        t_a = time.time(); tables = _finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up); t_tab += time.time() - t_a
+        t_a = time.time(); tables = _finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=reader_used); t_tab += time.time() - t_a
     else:
         if tab_state[0] is not None: tab_state[0].result()
         t = time.time()
-        with TF_LOCK: tables = TP.extract(TF, img, lines, side, up); tinfo = dict(getattr(TF, "info", {}))
+        with TF_LOCK: tables = TP.extract(TF, img, lines, side, up, reader=reader_used, extra_lines=lines); tinfo = dict(getattr(TF, "info", {}))
         t_tab = time.time() - t
+    lines = sorted(lines, key=lambda o: (round(min(p[1] for p in o["box"]) / 12), min(p[0] for p in o["box"])))
     for tb in tables: tb["csv"] = TP.to_csv(tb)
     return {"tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "lines": lines, "side": side, "up": up, "profile": req, "route": route, "models_used": models_used, "workers": WORKERS if pooled else 0,
             "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"), "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],

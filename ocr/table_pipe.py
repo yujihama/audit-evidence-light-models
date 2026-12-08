@@ -379,13 +379,71 @@ def _rot(pts, k, W, H):
     return pts
 
 
-def extract(tf, img, lines, side=False, up=False):
+def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
+    """OCR が拾い漏らした表内の極小・1 文字セル(空白かつインクあり)を直接切り出して補完する。"""
+    if not tables or not grids or reader is None:
+        return []
+    from ocr_pipe import crop as _crop_line
+    gray = cv2.cvtColor(g_oriented, cv2.COLOR_BGR2GRAY) if g_oriented.ndim == 3 else g_oriented
+    H, W = gray.shape[:2]
+    cand = []; seen = set()
+    for t_idx, (t, gr) in enumerate(zip(tables, grids)):
+        for c in t["cells"]:
+            r0, c0, r1, c1, x0, y0, x1, y1 = c[:8]
+            if (t_idx, r0, c0) in seen or gr["grid"][r0][c0]:
+                continue
+            seen.add((t_idx, r0, c0))
+            cw, ch = float(x1 - x0), float(y1 - y0)
+            if not (10 <= cw <= 320 and 10 <= ch <= 96):
+                continue
+            mx, my = max(3, int(0.14 * min(cw, ch))), max(3, int(0.16 * ch))
+            ix0, iy0 = max(0, int(round(x0)) + mx), max(0, int(round(y0)) + my)
+            ix1, iy1 = min(W, int(round(x1)) - mx), min(H, int(round(y1)) - my)
+            if ix1 - ix0 < 4 or iy1 - iy0 < 4:
+                continue
+            sub = gray[iy0:iy1, ix0:ix1]
+            if sub.size < 24:
+                continue
+            bg = float(np.percentile(sub, 88))
+            if bg - float(sub.min()) < 45:
+                continue
+            ink = sub < (bg - 38)
+            n_ink = int(ink.sum())
+            if not (4 <= n_ink <= int(0.38 * sub.size)):
+                continue
+            ys, xs = np.nonzero(ink)
+            bx0, bx1 = ix0 + float(xs.min()), ix0 + float(xs.max() + 1)
+            by0, by1 = iy0 + float(ys.min()), iy0 + float(ys.max() + 1)
+            hh = max(by1 - by0, 0.65 * ch); cy = 0.5 * (by0 + by1); px = 0.25 * hh
+            q = [[bx0 - px, cy - 0.6 * hh], [bx1 + px, cy - 0.6 * hh], [bx1 + px, cy + 0.6 * hh], [bx0 - px, cy + 0.6 * hh]]
+            img_crop = _crop_line(gray, q, pol)
+            if img_crop is not None:
+                cand.append((gr, r0, c0, q, img_crop))
+    if not cand:
+        return []
+    texts, confs = reader([x[4] for x in cand])
+    extra = []
+    for (gr, r0, c0, q, _), txt, cf in zip(cand, texts, confs):
+        txt = (txt or "").strip()
+        if txt and float(cf) >= 0.55 and not gr["grid"][r0][c0]:
+            gr["grid"][r0][c0] = txt
+            extra.append({"box": q, "text": txt, "conf": round(float(cf), 3)})
+    return extra
+
+
+def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None):
     """ページ画像(元の向き)と OCR の行(元の画像の座標)から、表を読んで文字を入れる。OCR が決めたページの向きを使う。
       → [{box: 4 隅, n_rows, n_cols, cells: [{r0, c0, r1, c1, poly: 4 隅, text}], grid: [[文字]]}](座標はすべて元の画像)"""
     k = (1 if side else 0) + (2 if up else 0); H, W = img.shape[:2]; tables, g = tf.oriented(img, side, up); h2, w2 = g.shape[:2]
     back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
     rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    ol = sorted(({"box": _rot(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (min(p[1] for p in o["box"]), min(p[0] for p in o["box"]))); grids = assign(tables, ol); out = []
+    ol = sorted(({"box": _rot(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (min(p[1] for p in o["box"]), min(p[0] for p in o["box"]))); grids = assign(tables, ol)
+    if reader is not None and tables:
+        rec = recover_empty_cells(g, tables, grids, reader)
+        if extra_lines is not None and rec:
+            for o in rec:
+                extra_lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
+    out = []
     for t, gr in zip(tables, grids):
         cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
         out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})   # ruled: 罫線のまとまりから読んだ表(False = 線の裏づけがなく、モデルの領域だけが根拠)

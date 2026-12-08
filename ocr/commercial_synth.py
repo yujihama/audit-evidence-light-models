@@ -96,6 +96,13 @@ CLEAN_CHARS = (
     + S.OTHER
 )
 
+CLEAN_V2_EXTRA = (
+    "糀髙﨑麴學體關煕堯瑤鷗楷曖炒傲刹睨揉罠埃瞼餡餃壺〆〇"
+    "δεζηθικλνξοπρστυχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΧΨ≤≥∞∴∵‰"
+)
+_seen_v2 = set(CLEAN_CHARS)
+CLEAN_V2_CHARS = CLEAN_CHARS[:-1] + "".join(c for c in CLEAN_V2_EXTRA if not (c in _seen_v2 or _seen_v2.add(c))) + S.OTHER
+
 _seen_full = set(S.KEEP)
 CLEAN_FULL_CHARS = (
     S.KEEP
@@ -109,13 +116,17 @@ CLEAN_FULL_CHARS = (
 
 def set_clean_charset(mode="clean"):
     """Configure ocrsynth charset without touching wordfreq.json.
-    mode='clean': 3,595 chars (uppercase + lowercase + symbols + kana + JIS-1 + NAME_EXTRA + □)
-    mode='full':  3,297 chars (uppercase + symbols + kana + JIS-1 + NAME_EXTRA + □, for g1 diversity)
-    mode='digit': 59 chars
+    mode='clean':    3,595 chars (uppercase + lowercase + symbols + kana + JIS-1 + NAME_EXTRA + □)
+    mode='clean_v2': 3,693 chars (+ circled 1..20 + verified modern JIS-2/name/business symbols)
+    mode='full':     3,297 chars (uppercase + symbols + kana + JIS-1 + NAME_EXTRA + □, for g1 diversity)
+    mode='digit':    59 chars
     """
     if mode == "clean":
         S.MODE = "v3"
         S.CHARS = CLEAN_CHARS
+    elif mode == "clean_v2":
+        S.MODE = "v3"
+        S.CHARS = CLEAN_V2_CHARS
     elif mode == "full":
         S.MODE = "full"
         S.CHARS = CLEAN_FULL_CHARS
@@ -389,16 +400,65 @@ _SHORT_CELLS = [
 ]
 
 
+_CONF_JP = [
+    "ポート状態:閉", "ポート状態:開", "バルブ閉鎖確認", "シャッター閉", "開閉確認:閉", "開閉確認:開",
+    "FW01:遮断", "不正通信遮断", "外部アクセス遮断", "区画間の通信許可", "接続元", "接続元固定",
+    "出力元:FW01", "順番が前後", "順番が前後しているものがあります。", "備考", "業務サーバ区画",
+    "未適用", "今期末", "ボールねじ", "パルス計数", "関連規約", "添付別紙", "団体登録",
+    "エラー=0", "エラー=1", "件数=0", "差分=0", "結果=0", "判定=OK", "状態=閉", "状態=開",
+    "東糀谷九丁目", "物流センター(東京都大田区東糀谷九丁目88番1号)",
+]
+_CONF_CODE = [
+    "BK_APP01", "DB_PRD01", "SV_002", "APP_01", "SYS_LOG_01", "NETBIOS-SSN", "HTTP-ALT",
+    "MS-WBT-SERVER", "MS-SQL-S", "SUBMISSION", "SMTP", "IMAP", "VNC", "SNMP(161)・ICMP",
+    "JMP01(10.10.90.5)", "DMZ(172.16.10.0/24)", "LAN(10.10.50.0/24)", "APP01:8443", "MX01",
+    "01:19:06", "02:54:38", "23:59:59", "1,234.56", "12,345", "32,800", "15", "35", "-",
+]
+_CIRCLED = list("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
+
+
+def hard_confusion_line(rng, max_chars=48):
+    """Target top Audit C confusion pairs (閉/開/関, 遮/進, B/8, 0/O, =/-, _, 1/T/I, circled numbers, JIS-2)."""
+    k = rng.random()
+    if k < 0.34:
+        s = str(rng.choice(_CONF_JP))
+        if rng.random() < 0.4:
+            s = s + " " + str(rng.choice(_CONF_CODE))
+    elif k < 0.62:
+        p1 = str(rng.choice(_CONF_CODE))
+        p2 = str(rng.choice(_CONF_CODE))
+        sep = str(rng.choice([" ", "・", " / ", "=", ":"]))
+        s = f"{p1}{sep}{p2}" if rng.random() < 0.65 else p1
+    elif k < 0.80:
+        # Synthetic high-confusion codes targeting 0/O, B/8, 1/I/T, X/K, M/N, P/D, _, =, ,/.
+        cset = list("0123456789OBITXKMNPDB800-_=/.,:")
+        pre = "".join(rng.choice(list("ABDFGHIKMNOPRSTVWXYZ018"), int(rng.integers(2, 5))))
+        mid = "".join(rng.choice(["_", "-", "=", ":", "."], 1))
+        suf = "".join(rng.choice(cset, int(rng.integers(2, 7))))
+        s = f"{pre}{mid}{suf}"
+    else:
+        cn = str(rng.choice(_CIRCLED))
+        if rng.random() < 0.35:
+            s = cn
+        else:
+            s = f"{cn} {str(rng.choice(_CONF_JP + _CONF_CODE))}"
+    if any(S.OTHER == c or c not in S.KEEPSET for c in S.to_label(s)):
+        s = "".join(c for c in s if S.to_label(c) and S.OTHER not in S.to_label(c)) or code_clean(rng)
+    return s[:max_chars]
+
+
 def rand_line_clean(rng, max_chars=38, p_code=0.42):
     """Generate a single commercial-clean synthetic text line."""
     k = rng.random()
+    if k < 0.24:
+        return hard_confusion_line(rng, max_chars=max_chars)
     sp = lambda: " " * int(rng.choice([0, 1, 1, 2]))
-    if k < 0.025:
+    if k < 0.265:
         kat = "".join(str(rng.choice(KATA_WORDS)) if rng.random() < 0.7 else "".join(rng.choice(S.KANA[83:], int(rng.integers(2, 7)))) for _ in range(int(rng.integers(1, 4))))
         return S.to_half(str(rng.choice(["カ)", "(カ)", "ユ)", "", "フリコミ "])) + kat)[:max_chars]
-    if k < 0.085:
+    if k < 0.32:
         return str(rng.choice(_SHORT_CELLS))
-    if k < p_code * 0.55:
+    if k < 0.32 + p_code * 0.45:
         # Pure O/0 code or spaced list of codes (very common in Audit C tables)
         parts = [ident_o0(rng) for _ in range(int(rng.integers(1, 4)))]
         s = (" " * int(rng.choice([1, 2, 3]))).join(parts)
@@ -435,10 +495,10 @@ def lowres(rng, a, hi=20):
     return cv2.resize(cv2.resize(a, (w2, h2), interpolation=cv2.INTER_AREA), (a.shape[1], 32), interpolation=cv2.INTER_AREA)
 
 
-def line_sample_clean(rng, H=32, max_w=640, text=None, p_code=0.42, p_lowres=0.18, p_o0_font=0.45):
+def line_sample_clean(rng, H=32, max_w=640, text=None, p_code=0.42, p_lowres=0.18, p_o0_font=0.45, max_chars=38):
     """Render a commercial-clean synthetic line image [32, w] + label string."""
     orig_jp, orig_lat = S.JP_FONTS, S.LAT_FONTS
-    s = text if text is not None else rand_line_clean(rng, p_code=p_code)
+    s = text if text is not None else rand_line_clean(rng, max_chars=max_chars, p_code=p_code)
     has_o0 = any(c in "O0o" for c in s)
     if has_o0 and rng.random() < p_o0_font:
         # Bias toward fonts where O and 0 are visually ambiguous so context must disambiguate

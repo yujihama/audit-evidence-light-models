@@ -181,8 +181,96 @@ def doc_quality(pages, th=None):
 _HOMOGLYPHS = frozenset("Oo0Il1|ー一カ力口ロタ夕")
 
 
+class CodeSpecialist:
+    """ASCII・数字・コード・記号専門の小型読み取りモデル。英数字・記号のみの低信頼行だけを再読する。"""
+    def __init__(self, onnx_path, threads=2, pool=None, conf_th=0.985):
+        self.read = LineReader(onnx_path, threads, fix=False, pool=pool)
+        self.char_set = set(self.read.chars) - {"□"}
+        self.conf_th = conf_th
+
+    def eligible(self, text, min_conf):
+        if not text or len(text) > 56 or min_conf >= self.conf_th:
+            return False
+        return any(c.isdigit() or (c.isascii() and c.isalpha()) for c in text) and all(c in self.char_set for c in text)
+
+    def __call__(self, crops):
+        if not crops:
+            return [], []
+        txts, cfs, _ = self.read.run(crops)
+        return txts, cfs
+
+
+class CTCRescorer:
+    """INT8 量子化文字単位双方向 Transformer による安全な CTC Top-K 候補リスコアラ。
+    文字 1/2 位がともに数字のみの箇所は対象外とし、金額・数量の捏造を原理的に防ぐ。"""
+    def __init__(self, onnx_path, chars_path, reader_chars, threads=2, alpha=0.10, prob_th=0.96, second_prob_th=0.015):
+        self.sess = ort.InferenceSession(onnx_path, ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
+        self.chars = open(chars_path, encoding="utf-8").read().rstrip("\n")
+        self.rchars = reader_chars
+        self.c2i = {c: i + 1 for i, c in enumerate(self.chars)}
+        self.mask_id = len(self.chars) + 1
+        self.alpha = float(alpha)
+        self.prob_th = float(prob_th)
+        self.second_prob_th = float(second_prob_th)
+
+    def rescore_lines(self, texts, topks):
+        cands = []
+        for idx, (txt, tk) in enumerate(zip(texts, topks)):
+            if not tk or not (3 <= len(txt) <= 96) or len(tk) != len(txt):
+                continue
+            if any(ch not in self.c2i for ch in txt):
+                continue
+            unc = []
+            for p, (ids_k, logp_k, p1) in enumerate(tk):
+                if p1 >= self.prob_th or len(ids_k) < 2:
+                    continue
+                if np.exp(logp_k[1]) < self.second_prob_th:
+                    continue
+                c0, c1 = self.rchars[ids_k[0] - 1], self.rchars[ids_k[1] - 1]
+                if c0.isdigit() and c1.isdigit():
+                    continue
+                if c0 in self.c2i and c1 in self.c2i:
+                    unc.append((p, ids_k, logp_k))
+            if 1 <= len(unc) <= 6:
+                cands.append((idx, txt, unc))
+        if not cands:
+            return texts
+        max_l = max(len(x[1]) for x in cands)
+        inp = np.zeros((len(cands), max_l), dtype=np.int64)
+        for bi, (_, txt, unc) in enumerate(cands):
+            inp[bi, :len(txt)] = [self.c2i[c] for c in txt]
+            for p, _, _ in unc:
+                inp[bi, p] = self.mask_id
+        lg = self.sess.run(None, {"ids": inp})[0]
+        out = list(texts)
+        for bi, (idx, txt, unc) in enumerate(cands):
+            chars_out = list(txt)
+            changed = False
+            for p, ids_k, logp_k in unc:
+                v = lg[bi, p]
+                mx = float(v.max())
+                lse = mx + float(np.log(np.exp(v - mx).sum()))
+                best_sc = -1e18
+                best_ch = chars_out[p]
+                for ci, lp_ctc in zip(ids_k, logp_k):
+                    ch = self.rchars[ci - 1]
+                    lm_id = self.c2i.get(ch)
+                    if lm_id is None:
+                        continue
+                    sc = lp_ctc + self.alpha * float(v[lm_id] - lse)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_ch = ch
+                if best_ch != chars_out[p]:
+                    chars_out[p] = best_ch
+                    changed = True
+            if changed:
+                out[idx] = "".join(chars_out)
+        return out
+
+
 class OcrPlus:
-    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None, smart_skip=None):
+    def __init__(self, line_onnx, det_onnx, check_onnx, threads=4, drop=None, accept=None, recover=True, drop_conf=None, second=None, flag_conf=None, flip=None, p_hand=None, loose=None, route=None, tau=None, par=None, read_threads=None, batch_par=False, route_skip=None, second_skip=None, profile=None, det_limit=None, smart_skip=None, code=None, rescore=None):
         """profile: 分野ごとの決めごと(domain.py)。名前 / JSON のパス / dict。None なら環境変数 OCR_PROFILE、無ければ audit = 今までの値)。
           プロファイルが detect.model・check.model・read.models(main / hard / second / ver) でモデルを決めているときは、呼び出し側が渡したものより、そちらを使う(general や commercial がそう。audit は決めていないので、渡したものを使う)。
           渡した読み手を必ず使いたいとき(軽い読み手の試しなど)は、profile に domain.without_models(プロファイル) を渡す。
@@ -201,7 +289,11 @@ class OcrPlus:
         if rm.get("main"): line_onnx = mp(rm["main"])
         if rm.get("second") and second: second = mp(rm["second"])                      # 2 人目・読み直しは、呼び出し側が使うと言ったときだけ(使う / 使わないは今までどおり引数で決まる)
         if route: route = (mp(rm["ver"]) if rm.get("ver") else route[0], mp(rm["hard"]) if rm.get("hard") else route[1])
-        self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None, "check": check_onnx, "ver": route[0] if route else None}   # 実際に使うモデル(確かめ用)
+        if code is False: code = None
+        elif code is None and rm.get("code"): code = mp(rm["code"])
+        if rescore is False: rescore = None
+        elif rescore is None and rm.get("rescore"): rescore = mp(rm["rescore"])
+        self.models = {"det": det_onnx, "main": line_onnx, "second": second, "hard": route[1] if route else None, "check": check_onnx, "ver": route[0] if route else None, "code": code, "rescore": rescore}   # 実際に使うモデル(確かめ用)
         rt = read_threads or threads; bp = _BPOOL if batch_par else None; self.route_skip = route_skip; self.second_skip = second_skip; self.nsec = [0, 0]; self.t = [0.0] * 7; self.nroute = [0, 0]; self.t2 = 0.0   # t2: 2 回目の行検出にかかった時間(判定を含む)
         if smart_skip is None:
             env_ss = os.environ.get("OCR_SMART_SKIP", "")
@@ -212,6 +304,12 @@ class OcrPlus:
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
         self.second = LineReader(second, rt, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
         self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, pick(tau, "tau"), pool=bp, fix=fix, words=kw) if route and self.second else None
+        self.code = CodeSpecialist(code, max(1, min(threads, 4)), pool=bp) if code else None
+        if rescore:
+            rdir = os.path.dirname(os.path.abspath(rescore))
+            self.rescore = CTCRescorer(rescore, os.path.join(rdir, "chars.txt"), self.read.chars, max(1, min(threads, 4)), alpha=float(rm.get("rescore_alpha", 0.10)))
+        else:
+            self.rescore = None
 
     def __call__(self, bgr, info=None, seal=None, on_orient=None):
         """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。
@@ -275,7 +373,8 @@ class OcrPlus:
         if on_orient is not None: on_orient(bool(side), bool(up))
 
         want_margin = bool(self.smart_skip and self.second and self.second_skip is None)
-        def f_main(): t = time.time(); r = self.read.run(cs, return_margin=want_margin); self.t[3] += time.time() - t; return r
+        want_topk = 4 if self.rescore is not None else 0
+        def f_main(): t = time.time(); r = self.read.run(cs, return_margin=want_margin, return_topk=want_topk); self.t[3] += time.time() - t; return r
 
         def f_second():
             if not self.second: return None
@@ -302,14 +401,16 @@ class OcrPlus:
                 mres, rec = fm.result(), fr.result(); sec = None
         else:
             mres = f_main(); sec = f_second() if run_sec_par else None; rec = f_recover()
-        if want_margin: rd0, cf0, raw1, margins = mres
-        else: rd0, cf0, raw1 = mres; margins = None
-        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, sec=sec, rec=rec, fseal=fseal, side=bool(side), up=bool(up))
+        if want_margin and want_topk: rd0, cf0, raw1, margins, topks = mres
+        elif want_margin: rd0, cf0, raw1, margins = mres; topks = None
+        elif want_topk: rd0, cf0, raw1, topks = mres; margins = None
+        else: rd0, cf0, raw1 = mres; margins = None; topks = None
+        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, fseal=fseal, side=bool(side), up=bool(up))
 
     def _run_stage2(self, st, info):
         if st is None: return []
         Q, keep, P, EX, cs, vert = st["Q"], st["keep"], st["P"], st["EX"], st["cs"], st["vert"]
-        rd0, cf0, raw1, margins, sec, rec, fseal = st["rd0"], st["cf0"], st["raw1"], st["margins"], st["sec"], st["rec"], st["fseal"]
+        rd0, cf0, raw1, margins, topks, sec, rec, fseal = st["rd0"], st["cf0"], st["raw1"], st["margins"], st.get("topks"), st["sec"], st["rec"], st["fseal"]
         if sec is None and self.second:
             bad, need = self._select_second(cs, P, EX, rd0, cf0, raw1, margins)
             t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t
@@ -334,6 +435,20 @@ class OcrPlus:
                 for j, a, b in zip(use, rh, ch):
                     if a: rd[j] = vf(good[j], a); cf[j] = b; who[j] = "hard"
             self.t[6] += time.time() - t
+        if self.rescore is not None and topks is not None and good:
+            t_r = time.time()
+            tk_good = [topks[k] if (who[j] == "main" and not vert[k]) else None for j, k in enumerate(good)]
+            rd = self.rescore.rescore_lines(rd, tk_good)
+            self.t[6] += time.time() - t_r
+        if self.code is not None and good:
+            t_c = time.time()
+            code_idx = [j for j, k in enumerate(good) if who[j] == "main" and not vert[k] and self.code.eligible(rd[j], mc[j])]
+            if code_idx:
+                ct, cc = self.code([cs[good[j]] for j in code_idx])
+                for j, a, b in zip(code_idx, ct, cc):
+                    if a and b >= cf[j] - 0.02:
+                        rd[j] = a; cf[j] = float(b); who[j] = "code"
+            self.t[5] += time.time() - t_c
         out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]   # agree: 2 人目の読みと合ったか(2 人目が読んでいなければ None)。sim: 字の単位で同じ割合。diff: 2 人目と食い違う字の位置。vert: 縦組みの列として読んだ行
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
         if fseal is not None and "seals" not in info: info["seals"], info["t_seal"] = fseal.result()

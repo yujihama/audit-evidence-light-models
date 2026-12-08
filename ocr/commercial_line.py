@@ -99,6 +99,36 @@ class LineNetClean(nn.Module):
         return self.out(self.feat(x))
 
 
+class LineNetCleanV2(nn.Module):
+    """Full-res 32px stem + wider width + 7-layer dilated T1d context (g4_clean), using only Conv/BN/ReLU/Add/Squeeze."""
+    def __init__(self, w=2.25, emb=224, nc=None, dilations=(1, 2, 4, 8, 12, 16, 1)):
+        super().__init__()
+        c = lambda n: int(round(n * w / 8) * 8)
+        self.cnn = nn.Sequential(
+            nn.Conv2d(1, c(16), 3, 1, 1, bias=False),
+            nn.BatchNorm2d(c(16)),
+            nn.ReLU(inplace=True),
+            ds(c(16), c(32), (2, 2)),
+            ds(c(32), c(64), (2, 1)),
+            ds(c(64), c(64)),
+            ds(c(64), c(128), (2, 1)),
+            ds(c(128), c(128)),
+            ds(c(128), c(192), (2, 1)),
+            nn.Conv2d(c(192), c(192), (2, 1), bias=False),
+            nn.BatchNorm2d(c(192)),
+            nn.ReLU(inplace=True),
+        )
+        self.seq = nn.Sequential(*[T1d(c(192), k=7, d=d) for d in dilations])
+        self.emb = nn.Sequential(nn.Conv1d(c(192), emb, 1, bias=False), nn.BatchNorm1d(emb), nn.ReLU(inplace=True))
+        self.out = nn.Conv1d(emb, nc, 1)
+
+    def feat(self, x):
+        return self.emb(self.seq(self.cnn(x).squeeze(2)))
+
+    def forward(self, x):
+        return self.out(self.feat(x))
+
+
 class LineNetSecondClean(nn.Module):
     """4px-stride CTC line reader (g1_clean) for second-opinion diversity."""
     def __init__(self, w=2.5, nc=None):
@@ -159,7 +189,7 @@ def load_teach_clean(prep_pkl):
     return teach, sorted(teach)
 
 
-def real_lines_clean(rng, teach, key, data_root, stride=2, n=24, aug=True, ts=0.95):
+def real_lines_clean(rng, teach, key, data_root, stride=2, n=24, aug=True, ts=0.95, max_w=640):
     v = teach[key]
     tm = v.get("tm")
     ok = [
@@ -194,7 +224,7 @@ def real_lines_clean(rng, teach, key, data_root, stride=2, n=24, aug=True, ts=0.
         if aug:
             q = q + rng.normal(0, 0.02, (4, 2)).astype(np.float32) * np.linalg.norm(q[3] - q[0])
         a = pipe_crop(g, q)
-        if a is None or a.shape[1] > 640 or S.ctc_len(lab) * stride > a.shape[1] - 2:
+        if a is None or a.shape[1] > max_w or S.ctc_len(lab) * stride > a.shape[1] - 2:
             continue
         if aug and rng.random() < 0.3:
             a = S.degrade(rng, a, 0.5)
@@ -212,7 +242,7 @@ def collate(b):
 
 
 class CleanLineStream(torch.utils.data.IterableDataset):
-    def __init__(self, seed, bs, data_root, prep_pkl, mode="clean", real_frac=0.30, hard_frac=0.0, stride=2, p_code=0.45):
+    def __init__(self, seed, bs, data_root, prep_pkl, mode="clean", real_frac=0.30, hard_frac=0.0, stride=2, p_code=0.45, max_w=640, max_chars=38):
         self.seed = seed
         self.bs = bs
         self.data_root = data_root
@@ -222,6 +252,8 @@ class CleanLineStream(torch.utils.data.IterableDataset):
         self.hard_frac = hard_frac
         self.stride = stride
         self.p_code = p_code
+        self.max_w = max_w
+        self.max_chars = max_chars
 
     def __iter__(self):
         CS.verify_clean_lineage()
@@ -245,11 +277,12 @@ class CleanLineStream(torch.utils.data.IterableDataset):
                 it = (a, lab)
             elif pool_keys and r < self.hard_frac + self.real_frac:
                 while not buf:
-                    buf = real_lines_clean(rng, teach, pool_keys[int(rng.integers(len(pool_keys)))], self.data_root, stride=self.stride)
+                    buf = real_lines_clean(rng, teach, pool_keys[int(rng.integers(len(pool_keys)))], self.data_root, stride=self.stride, max_w=self.max_w)
                 it = buf.pop()
             else:
-                it = CS.line_sample_clean(rng, p_code=self.p_code)
-                if self.stride > 2 and S.ctc_len(it[1]) * self.stride > it[0].shape[1] - 2:
+                mc = int(rng.choice([self.max_chars, 38, 48])) if self.max_chars > 38 else self.max_chars
+                it = CS.line_sample_clean(rng, max_w=self.max_w, p_code=self.p_code, max_chars=mc)
+                if S.ctc_len(it[1]) * self.stride > it[0].shape[1] - 2:
                     continue
             k = (it[0].shape[1] + 63) // 64
             bk.setdefault(k, []).append(it)
@@ -398,8 +431,10 @@ def train_ctc(
 ):
     CS.verify_clean_lineage()
     os.makedirs(out_dir, exist_ok=True)
-    mode = "full" if arch == "second" else "clean"
+    mode = "full" if arch == "second" else ("clean_v2" if arch == "g4" else "clean")
     stride = 4 if arch == "second" else 2
+    max_w = 960 if arch == "g4" else 640
+    max_chars = 52 if arch == "g4" else 38
     chars = CS.set_clean_charset(mode)
     nc = len(chars) + 1
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -407,6 +442,8 @@ def train_ctc(
 
     if arch == "second":
         net = LineNetSecondClean(2.5, nc=nc).to(dev)
+    elif arch == "g4":
+        net = LineNetCleanV2(2.25, 224, nc=nc, dilations=(1, 2, 4, 8, 12, 16, 1)).to(dev)
     else:
         net = LineNetClean(2.0, 192, nc=nc, dilations=(1, 2, 4)).to(dev)
 
@@ -421,12 +458,12 @@ def train_ctc(
     if stride > 2:
         val_s = [x for x in val_s if S.ctc_len(x[1]) * stride <= x[0].shape[1] - 2]
     val_o0 = [CS.line_sample_clean(rng, text=CS.ident_o0(rng), p_code=1.0, p_lowres=0.25, p_o0_font=0.8) for _ in range(min(800, max(100, steps // 2)))]
-    val_r = [x for k in val_keys[:120] for x in real_lines_clean(rng, teach, k, data_root, stride=stride, n=25, aug=False)][:2500]
+    val_r = [x for k in val_keys[:120] for x in real_lines_clean(rng, teach, k, data_root, stride=stride, n=25, aug=False, max_w=max_w)][:2500]
     open(os.path.join(out_dir, "chars.txt"), "w", encoding="utf-8").write(chars)
     print(f"train_ctc({arch}): classes={nc} params={sum(p.numel() for p in net.parameters())} real_val={len(val_r)} steps={steps} replay={replay}", flush=True)
 
     dl = torch.utils.data.DataLoader(
-        CleanLineStream(1 if arch != "hard" else 11, bs, data_root, prep_pkl, mode=mode, real_frac=real_frac, hard_frac=hard_frac, stride=stride),
+        CleanLineStream(1 if arch != "hard" else 11, bs, data_root, prep_pkl, mode=mode, real_frac=real_frac, hard_frac=hard_frac, stride=stride, max_w=max_w, max_chars=max_chars),
         batch_size=None,
         num_workers=workers,
         persistent_workers=workers > 0,
@@ -677,7 +714,7 @@ def ablate_o0_g3f(data_root, prep_pkl, out_dir, steps=8000, bs=160, lr=1.5e-4, w
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for nm, def_steps in [("train-main", 40000), ("train-second", 30000)]:
+    for nm, def_steps in [("train-main", 40000), ("train-g4", 60000), ("train-second", 30000)]:
         p = sub.add_parser(nm)
         p.add_argument("data_root")
         p.add_argument("prep_pkl")
@@ -704,7 +741,7 @@ if __name__ == "__main__":
     pe.add_argument("out_dir")
     pe.add_argument("data_root")
     pe.add_argument("prep_pkl")
-    pe.add_argument("--arch", choices=("main", "second"), default="main")
+    pe.add_argument("--arch", choices=("main", "g4", "second"), default="main")
 
     pa = sub.add_parser("ablate-o0")
     pa.add_argument("data_root")
@@ -718,14 +755,21 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if args.cmd == "train-main":
         train_ctc("main", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, hard_frac=0.12, replay=args.replay)
+    elif args.cmd == "train-g4":
+        train_ctc("g4", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, hard_frac=0.16, replay=args.replay)
     elif args.cmd == "train-second":
         train_ctc("second", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, hard_frac=0.10, replay=args.replay)
     elif args.cmd == "train-hard":
         train_ctc("hard", args.data_root, args.prep_pkl, args.out_dir, args.steps, args.batch, args.lr, args.workers, init_pt=args.init_pt, hard_frac=0.55, real_frac=0.20, replay=args.replay)
     elif args.cmd == "export-sparse":
-        mode = "full" if args.arch == "second" else "clean"
+        mode = "full" if args.arch == "second" else ("clean_v2" if args.arch == "g4" else "clean")
         chars = CS.set_clean_charset(mode)
-        net = LineNetSecondClean(2.5, len(chars) + 1) if args.arch == "second" else LineNetClean(2.0, 192, len(chars) + 1, dilations=(1, 2, 4))
+        if args.arch == "second":
+            net = LineNetSecondClean(2.5, len(chars) + 1)
+        elif args.arch == "g4":
+            net = LineNetCleanV2(2.25, 224, len(chars) + 1, dilations=(1, 2, 4, 8, 12, 16, 1))
+        else:
+            net = LineNetClean(2.0, 192, len(chars) + 1, dilations=(1, 2, 4))
         net.load_state_dict(torch.load(args.line_pt, map_location="cpu"))
         export_sparse_model(net, chars, args.out_dir, args.data_root, args.prep_pkl, stride=4 if args.arch == "second" else 2, mode=mode)
     elif args.cmd == "ablate-o0":

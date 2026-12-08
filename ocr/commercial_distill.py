@@ -42,7 +42,7 @@ def _resolve_body(p):
 
 
 class CleanDistillStream(torch.utils.data.IterableDataset):
-    def __init__(self, seed, bs, data_root, prep_pkl, real_frac=0.35, hard_frac=0.15, p_code=0.45):
+    def __init__(self, seed, bs, data_root, prep_pkl, real_frac=0.35, hard_frac=0.15, p_code=0.45, charset_mode="clean"):
         self.seed = seed
         self.bs = bs
         self.data_root = data_root
@@ -50,11 +50,12 @@ class CleanDistillStream(torch.utils.data.IterableDataset):
         self.real_frac = real_frac
         self.hard_frac = hard_frac
         self.p_code = p_code
+        self.charset_mode = charset_mode
 
     def __iter__(self):
         CS.verify_clean_lineage()
         cv2.setNumThreads(1)
-        CS.set_clean_charset("clean")
+        CS.set_clean_charset(self.charset_mode)
         teach, keys = CL.load_teach_clean(self.prep_pkl)
         tr_keys = [k for i, k in enumerate(keys) if i % 40 != 0]
         jp_keys = [k for k in tr_keys if k[0] in ("u_pol", "u_invjp")]
@@ -105,10 +106,11 @@ def _greedy_seqs(idx, m):
 
 
 class StudentPair:
-    def __init__(self, tname, shape, T, stat, dev, lr=5e-4, mse_w=1.0, steps=24000):
+    def __init__(self, tname, shape, T, stat, dev, lr=5e-4, mse_w=1.0, steps=24000, out_prefix=None):
         self.t = tname
         self.shape = shape
-        self.name = f"{tname}_clean_lite_{shape}"
+        pref = out_prefix or tname
+        self.name = f"{pref}_clean_lite_{shape}"
         ratio = int(shape[1:]) / 100.0
         hW = T.W if tname == "g1" else None
         self.net, self.ke = D.prune_teacher(T.body_path, ratio, stat, head_W=hW, device=dev)
@@ -173,13 +175,14 @@ def distill_clean(
     prep_pkl,
     out_dir,
     g3f_teacher,
-    g1_teacher,
+    g1_teacher="none",
     ratios=("p70", "p60"),
     steps=24000,
     bs=192,
     workers=4,
     replay=2,
     lr=5e-4,
+    out_prefix="g3f",
 ):
     CS.verify_clean_lineage()
     os.makedirs(out_dir, exist_ok=True)
@@ -187,7 +190,9 @@ def distill_clean(
     use_bf16 = (dev == "cuda") and torch.cuda.is_bf16_supported()
     torch.backends.cudnn.benchmark = (dev == "cuda")
 
-    t_paths = {"g3f": _resolve_body(g3f_teacher), "g1": _resolve_body(g1_teacher)}
+    t_paths = {"g3f": _resolve_body(g3f_teacher)}
+    if g1_teacher and str(g1_teacher).lower() != "none":
+        t_paths["g1"] = _resolve_body(g1_teacher)
     T_ = {}
     t_chars = {}
     for k, bp in t_paths.items():
@@ -195,6 +200,8 @@ def distill_clean(
         t.body_path = bp
         T_[k] = t
         t_chars[k] = open(os.path.join(os.path.dirname(os.path.abspath(bp)), "chars.txt"), encoding="utf-8").read().rstrip("\n")
+    charset_mode = "clean_v2" if len(t_chars["g3f"]) > 3620 else "clean"
+    CS.set_clean_charset(charset_mode)
 
     teach, keys = CL.load_teach_clean(prep_pkl)
     val_keys = [k for i, k in enumerate(keys) if i % 40 == 0]
@@ -206,7 +213,7 @@ def distill_clean(
     }
 
     dl = torch.utils.data.DataLoader(
-        CleanDistillStream(7, bs, data_root, prep_pkl),
+        CleanDistillStream(7, bs, data_root, prep_pkl, charset_mode=charset_mode),
         batch_size=None,
         num_workers=workers,
         prefetch_factor=4 if workers > 0 else None,
@@ -218,9 +225,10 @@ def distill_clean(
     stat = [next(it)[0] for _ in range(stat_batches)]
 
     pairs = []
-    for tn in ("g3f", "g1"):
+    for tn in tuple(T_.keys()):
+        pref = out_prefix if tn == "g3f" else tn
         for sh in ratios:
-            pairs.append(StudentPair(tn, sh, T_[tn], stat, dev, lr=lr, mse_w=1.0, steps=steps))
+            pairs.append(StudentPair(tn, sh, T_[tn], stat, dev, lr=lr, mse_w=1.0, steps=steps, out_prefix=pref))
     for p in pairs:
         print(f"{p.name}: params={sum(v.numel() for v in p.net.parameters()) / 1e6:.2f}M emb={p.W.shape[1]}", flush=True)
 
@@ -377,7 +385,8 @@ if __name__ == "__main__":
     ap.add_argument("prep_pkl")
     ap.add_argument("out_dir")
     ap.add_argument("--g3f-teacher", required=True)
-    ap.add_argument("--g1-teacher", required=True)
+    ap.add_argument("--g1-teacher", default="none")
+    ap.add_argument("--out-prefix", default="g3f")
     ap.add_argument("--ratios", default="p70,p60")
     ap.add_argument("--steps", type=int, default=24000)
     ap.add_argument("--batch", type=int, default=192)
@@ -386,4 +395,4 @@ if __name__ == "__main__":
     ap.add_argument("--lr", type=float, default=5e-4)
     args = ap.parse_args()
     ratios = tuple(s.strip() for s in args.ratios.split(",") if s.strip())
-    distill_clean(args.data_root, args.prep_pkl, args.out_dir, args.g3f_teacher, args.g1_teacher, ratios, args.steps, args.batch, args.workers, args.replay, args.lr)
+    distill_clean(args.data_root, args.prep_pkl, args.out_dir, args.g3f_teacher, args.g1_teacher, ratios, args.steps, args.batch, args.workers, args.replay, args.lr, out_prefix=args.out_prefix)

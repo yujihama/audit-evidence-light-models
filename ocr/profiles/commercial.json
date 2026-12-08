@@ -1,13 +1,16 @@
 {
   "name": "commercial",
   "base": "audit",
-  "説明": "100% commercial-clean from-scratch model profile (SIL OFL-1.1 / Apache-2.0 fonts via free_fonts.py, permissive real pools excluding u_ir/u_rvl/u_jdoc, zero wordfreq, zero post-processing rules). Switches det=d4_clean, main=g3f_clean, second=g1_clean, hard=h1_clean, check=c2_clean, ver=v4_clean, seal=[s3_clean, s3_clean_s1].",
+  "説明": "100% commercial-clean v3 model profile (SIL OFL-1.1 / Apache-2.0 fonts via free_fonts.py, permissive real pools excluding u_ir/u_rvl/u_jdoc, zero wordfreq, zero post-processing rules). Uses det=d4_clean, main=g4_clean (LineNetCleanV2 + clean_v2), code=code_clean, rescore=rescore_clean (INT8 Char Transformer, alpha=0.10), second=g1_clean, hard=h1_clean, check=c2_clean, ver=v4_clean, seal=[s3_clean, s3_clean_s1].",
   "detect": {
     "model": "models/d4_clean/det.onnx"
   },
   "read": {
     "models": {
-      "main": "models/g3f_clean/line_body.onnx",
+      "main": "models/g4_clean/line_body.onnx",
+      "code": "models/code_clean/line_body.onnx",
+      "rescore": "models/rescore_clean/rescore.onnx",
+      "rescore_alpha": 0.10,
       "hard": "models/h1_clean/line_body.onnx",
       "second": "models/g1_clean/line_body.onnx",
       "ver": "models/v4_clean/ver.onnx"
