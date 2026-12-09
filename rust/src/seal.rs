@@ -304,34 +304,50 @@ impl SealPlus {
                 }
             }
             let pieces: Vec<Vec<bool>> = if sel_cores.len() >= 2 {
-                let mut pcs = vec![vec![false; lbw * lbh]; sel_cores.len()];
-                for y in 0..lbh {
-                    for x in 0..lbw {
-                        let l_idx = y * lbw + x;
-                        if !comp[l_idx] {
+                // Linear-time multi-source BFS Euclidean Voronoi propagation
+                let mut owner = vec![usize::MAX; lbw * lbh];
+                let mut best_d = vec![i32::MAX; lbw * lbh];
+                let mut orig = vec![(0i32, 0i32); lbw * lbh];
+                let mut q_bfs = std::collections::VecDeque::new();
+                for (c_idx, c_info) in sel_cores.iter().enumerate() {
+                    for &(py, px) in &c_info.pts {
+                        let idx = py * lbw + px;
+                        owner[idx] = c_idx;
+                        best_d[idx] = 0;
+                        orig[idx] = (py as i32, px as i32);
+                        q_bfs.push_back((py, px));
+                    }
+                }
+                const DIRS: [(isize, isize); 8] = [
+                    (-1, 0), (1, 0), (0, -1), (0, 1),
+                    (-1, -1), (-1, 1), (1, -1), (1, 1),
+                ];
+                while let Some((cy, cx)) = q_bfs.pop_front() {
+                    let cur_i = cy * lbw + cx;
+                    let (oy, ox) = orig[cur_i];
+                    let co = owner[cur_i];
+                    for &(dy, dx) in &DIRS {
+                        let ny = cy as isize + dy;
+                        let nx = cx as isize + dx;
+                        if ny < 0 || ny >= lbh as isize || nx < 0 || nx >= lbw as isize {
                             continue;
                         }
-                        let mut best_idx = 0usize;
-                        let mut best_d = i32::MAX;
-                        for (c_idx, c_info) in sel_cores.iter().enumerate() {
-                            let mut min_d = i32::MAX;
-                            for &(py, px) in &c_info.pts {
-                                let dy = y as i32 - py as i32;
-                                let dx = x as i32 - px as i32;
-                                let d = dy * dy + dx * dx;
-                                if d < min_d {
-                                    min_d = d;
-                                    if d == 0 {
-                                        break;
-                                    }
-                                }
-                            }
-                            if min_d < best_d {
-                                best_d = min_d;
-                                best_idx = c_idx;
-                            }
+                        let nyu = ny as usize;
+                        let nxu = nx as usize;
+                        let ni = nyu * lbw + nxu;
+                        let d2 = (ny as i32 - oy).pow(2) + (nx as i32 - ox).pow(2);
+                        if d2 < best_d[ni] {
+                            best_d[ni] = d2;
+                            owner[ni] = co;
+                            orig[ni] = (oy, ox);
+                            q_bfs.push_back((nyu, nxu));
                         }
-                        pcs[best_idx][l_idx] = true;
+                    }
+                }
+                let mut pcs = vec![vec![false; lbw * lbh]; sel_cores.len()];
+                for i in 0..lbw * lbh {
+                    if comp[i] && owner[i] < sel_cores.len() {
+                        pcs[owner[i]][i] = true;
                     }
                 }
                 pcs.into_iter().filter(|pm| pm.iter().any(|&v| v)).collect()
@@ -479,8 +495,97 @@ impl SealPlus {
                 .data
                 .chunks_exact(3)
                 .any(|c| (c[0] as i32 - c[2] as i32).abs() >= 18);
+        if is_color && !cand.is_empty() {
+            let max_s1_span = ((0.26 * sw.min(sh) as f32 / 4.0).round() as usize).max(32);
+            let mut refined = Vec::new();
+            for (x0, y0, bw, bh, sub_t, sc) in cand {
+                if bw.max(bh) <= max_s1_span {
+                    refined.push((x0, y0, bw, bh, sub_t, sc));
+                } else {
+                    let sx0 = 4 * x0;
+                    let sy0 = 4 * y0;
+                    let sx1 = (4 * (x0 + bw)).min(sw);
+                    let sy1 = (4 * (y0 + bh)).min(sh);
+                    if sx1 <= sx0 || sy1 <= sy0 {
+                        continue;
+                    }
+                    let cw_s = sx1 - sx0;
+                    let ch_s = sy1 - sy0;
+                    let mut c_ink = vec![0u8; cw_s * ch_s];
+                    for y in 0..ch_s {
+                        let dy = y * bh / ch_s;
+                        for x in 0..cw_s {
+                            let dx = x * bw / cw_s;
+                            if !sub_t[dy * bw + dx] {
+                                continue;
+                            }
+                            let s_idx = ((sy0 + y) * sw + (sx0 + x)) * 3;
+                            let r = small.data[s_idx] as i32;
+                            let g = small.data[s_idx + 1] as i32;
+                            let b = small.data[s_idx + 2] as i32;
+                            let t_red = (r - g >= 26) && (r - b >= 20) && (r >= 70) && (3 * (r - g) >= 2 * (r - b));
+                            let t_blu = (b - r >= 22) && (b - g >= 12) && (b >= 65);
+                            if t_red || t_blu {
+                                c_ink[y * cw_s + x] = 255;
+                            }
+                        }
+                    }
+                    let closed = morph_close_bin(&c_ink, cw_s, ch_s, 9, 9);
+                    let (nci, _, sti) = connected_components_8(&closed, cw_s, ch_s);
+                    for ki in 1..nci {
+                        let [ix0, iy0, ibw, ibh, iarea] = sti[ki];
+                        if iarea < 25 || ibw < 8 || ibh < 8 {
+                            continue;
+                        }
+                        let mx0 = (sx0 + ix0 as usize) / 4;
+                        let my0 = (sy0 + iy0 as usize) / 4;
+                        let mx1 = ((sx0 + (ix0 + ibw) as usize + 3) / 4).min(mw);
+                        let my1 = ((sy0 + (iy0 + ibh) as usize + 3) / 4).min(mh);
+                        if mx1 >= mx0 + 3 && my1 >= my0 + 3 && (mx1 - mx0).max(my1 - my0) <= max_s1_span {
+                            let mbw = mx1 - mx0;
+                            let mbh = my1 - my0;
+                            let mut psum_m = 0.0f32;
+                            for yy in my0..my1 {
+                                for xx in mx0..mx1 {
+                                    psum_m += p[yy * mw + xx];
+                                }
+                            }
+                            refined.push((mx0, my0, mbw, mbh, vec![true; mbw * mbh], psum_m / (mbw * mbh) as f32));
+                        }
+                    }
+                }
+            }
+            cand = refined;
+        }
+        let owner_map: Option<Vec<i32>> = if is_color && cand.len() >= 2 {
+            let mut om = vec![0i32; sw * sh];
+            for (ci_idx, &(x0, y0, bw, bh, ref sub_t, _)) in cand.iter().enumerate() {
+                let id_v = (ci_idx + 1) as i32;
+                let sx0 = 4 * x0;
+                let sy0 = 4 * y0;
+                let sx1 = (4 * (x0 + bw)).min(sw);
+                let sy1 = (4 * (y0 + bh)).min(sh);
+                let cw_s = sx1.saturating_sub(sx0);
+                let ch_s = sy1.saturating_sub(sy0);
+                if cw_s > 0 && ch_s > 0 {
+                    for y in sy0..sy1 {
+                        let dy = (y - sy0) * bh / ch_s;
+                        for x in sx0..sx1 {
+                            let dx = (x - sx0) * bw / cw_s;
+                            if sub_t[dy * bw + dx] {
+                                om[y * sw + x] = id_v;
+                            }
+                        }
+                    }
+                }
+            }
+            Some(om)
+        } else {
+            None
+        };
         let mut items = Vec::new();
-        for (x0, y0, bw, bh, sub_t, sc) in cand {
+        for (ci_idx, (x0, y0, bw, bh, sub_t, sc)) in cand.into_iter().enumerate() {
+            let id_v = (ci_idx + 1) as i32;
             let mut sx0 = 4 * x0;
             let mut sy0 = 4 * y0;
             let mut sx1 = (4 * (x0 + bw)).min(sw);
@@ -489,7 +594,7 @@ impl SealPlus {
                 let cw_s = sx1 - sx0;
                 let ch_s = sy1 - sy0;
                 let span0 = cw_s.max(ch_s);
-                let pad = (0.60 * span0 as f32).round() as usize + 12;
+                let pad = (0.85 * span0 as f32).round() as usize + 16;
                 let wx0 = sx0.saturating_sub(pad);
                 let wy0 = sy0.saturating_sub(pad);
                 let wx1 = (sx1 + pad).min(sw);
@@ -499,6 +604,8 @@ impl SealPlus {
                 let mut red = vec![false; ww * wh];
                 let mut blu = vec![false; ww * wh];
                 let mut seed_w = vec![false; ww * wh];
+                let mut other_u8 = vec![0u8; ww * wh];
+                let mut any_other = false;
                 let mut seed_cnt = 0usize;
                 for y in wy0..wy1 {
                     let ly = y - wy0;
@@ -509,28 +616,59 @@ impl SealPlus {
                         let g = small.data[s_idx + 1] as i32;
                         let b = small.data[s_idx + 2] as i32;
                         let w_idx = ly * ww + lx;
-                        red[w_idx] = (r - g >= 22) && (r - b >= 16) && (r >= 70);
+                        red[w_idx] = (r - g >= 22) && (r - b >= 16) && (r >= 70) && (3 * (r - g) >= 2 * (r - b));
                         blu[w_idx] = (b - r >= 22) && (b - g >= 12) && (b >= 65);
-                    }
-                }
-                for y in sy0..sy1 {
-                    let dy = (y - sy0) * bh / ch_s;
-                    let ly = y - wy0;
-                    for x in sx0..sx1 {
-                        let dx = (x - sx0) * bw / cw_s;
-                        if sub_t[dy * bw + dx] {
-                            seed_w[ly * ww + (x - wx0)] = true;
-                            seed_cnt += 1;
+                        if let Some(ref om) = owner_map {
+                            let ov = om[y * sw + x];
+                            if ov == id_v {
+                                seed_w[w_idx] = true;
+                                seed_cnt += 1;
+                            } else if ov > 0 {
+                                other_u8[w_idx] = 255;
+                                any_other = true;
+                            }
                         }
                     }
                 }
+                if owner_map.is_none() {
+                    for y in sy0..sy1 {
+                        let dy = (y - sy0) * bh / ch_s;
+                        let ly = y - wy0;
+                        for x in sx0..sx1 {
+                            let dx = (x - sx0) * bw / cw_s;
+                            if sub_t[dy * bw + dx] {
+                                seed_w[ly * ww + (x - wx0)] = true;
+                                seed_cnt += 1;
+                            }
+                        }
+                    }
+                }
+                let other_guard = if any_other {
+                    Some(crate::imgproc::dilate_rect_bin(&other_u8, ww, wh, 5, 5))
+                } else {
+                    None
+                };
                 let n_red = (0..ww * wh).filter(|&i| red[i] && seed_w[i]).count();
                 let n_blu = (0..ww * wh).filter(|&i| blu[i] && seed_w[i]).count();
-                let ink = if n_red >= n_blu { &red } else { &blu };
+                let src_ink = if n_red >= n_blu { &red } else { &blu };
                 let n_hit = n_red.max(n_blu);
                 if n_hit >= 16 && n_hit >= ((0.05 * seed_cnt.max(1) as f32) as usize) {
-                    let ink_u8: Vec<u8> = ink.iter().map(|&v| u8::from(v) * 255).collect();
-                    let bridged = morph_close_bin(&ink_u8, ww, wh, 7, 7);
+                    let mut ink_u8: Vec<u8> = src_ink.iter().map(|&v| u8::from(v) * 255).collect();
+                    if let Some(ref og) = other_guard {
+                        for i in 0..ww * wh {
+                            if og[i] > 0 {
+                                ink_u8[i] = 0;
+                            }
+                        }
+                    }
+                    let mut bridged = morph_close_bin(&ink_u8, ww, wh, 7, 7);
+                    if let Some(ref og) = other_guard {
+                        for i in 0..ww * wh {
+                            if og[i] > 0 {
+                                bridged[i] = 0;
+                            }
+                        }
+                    }
                     let (nb, lab_b, _) = connected_components_8(&bridged, ww, wh);
                     let mut hits_b = vec![false; nb];
                     let mut any_hit = false;
@@ -546,7 +684,7 @@ impl SealPlus {
                             for x in 0..ww {
                                 let i = y * ww + x;
                                 let l = lab_b[i] as usize;
-                                if ink[i] && l > 0 && hits_b[l] {
+                                if ink_u8[i] > 0 && l > 0 && hits_b[l] {
                                     gx0 = gx0.min(x);
                                     gy0 = gy0.min(y);
                                     gx1 = gx1.max(x + 1);
@@ -561,7 +699,7 @@ impl SealPlus {
                             let gy1_s = wy0 + gy1;
                             let cx_s = 0.5 * (sx0 + sx1) as f32;
                             let cy_s = 0.5 * (sy0 + sy1) as f32;
-                            let lim = 0.925 * span0 as f32;
+                            let lim = 1.45 * span0 as f32;
                             sx0 = sx0.min(gx0_s.max(((cx_s - lim).round() as isize).max(0) as usize));
                             sy0 = sy0.min(gy0_s.max(((cy_s - lim).round() as isize).max(0) as usize));
                             sx1 = sx1.max(gx1_s.min(((cx_s + lim).round() as usize).min(sw)));
@@ -576,7 +714,7 @@ impl SealPlus {
             let fx1 = ((sx1 as f32 + ms) / f).round() as i32;
             let fy1 = ((sy1 as f32 + ms) / f).round() as i32;
             let side = (fx1 - fx0).max(fy1 - fy0);
-            if side <= 0 {
+            if side <= 0 || (is_color && side > (0.42 * w_big.min(h_big) as f32) as i32) {
                 continue;
             }
             let cx = (fx0 + fx1) / 2;
@@ -621,45 +759,89 @@ impl SealPlus {
 
         let n_items = items.len();
         let mut p_acc = vec![0.0f32; n_items];
+        let mut x128_shared: Option<Vec<f32>> = None;
         for checker in &self.s3 {
             let r = checker.res;
             let pl = r * r;
-            let mut x3 = vec![0.0f32; n_items * 3 * pl];
-            for (k, it) in items.iter().enumerate() {
-                let im_r = if it.crop_img.w == r && it.crop_img.h == r {
-                    it.crop_img.clone()
-                } else {
-                    resize_area_rgb(&it.crop_img, r, r)
-                };
-                for y in 0..r {
-                    for col in 0..r {
-                        let s = (y * r + col) * 3;
-                        let d = k * 3 * pl + y * r + col;
-                        x3[d] = im_r.data[s] as f32 * inv255;
-                        x3[d + pl] = im_r.data[s + 1] as f32 * inv255;
-                        x3[d + 2 * pl] = im_r.data[s + 2] as f32 * inv255;
+            let pout = if r == 128 {
+                let x_ref = x128_shared.get_or_insert_with(|| {
+                    let mut buf = vec![0.0f32; n_items * 3 * pl];
+                    for (k, it) in items.iter().enumerate() {
+                        for y in 0..128 {
+                            for col in 0..128 {
+                                let s = (y * 128 + col) * 3;
+                                let d = k * 3 * pl + y * 128 + col;
+                                buf[d] = it.crop_128.data[s] as f32 * inv255;
+                                buf[d + pl] = it.crop_128.data[s + 1] as f32 * inv255;
+                                buf[d + 2 * pl] = it.crop_128.data[s + 2] as f32 * inv255;
+                            }
+                        }
+                    }
+                    buf
+                });
+                checker.sess.run_f32(x_ref, &[n_items as i64, 3, 128, 128])?
+            } else {
+                let mut x3 = vec![0.0f32; n_items * 3 * pl];
+                for (k, it) in items.iter().enumerate() {
+                    let im_r = resize_area_rgb(&it.crop_img, r, r);
+                    for y in 0..r {
+                        for col in 0..r {
+                            let s = (y * r + col) * 3;
+                            let d = k * 3 * pl + y * r + col;
+                            x3[d] = im_r.data[s] as f32 * inv255;
+                            x3[d + pl] = im_r.data[s + 1] as f32 * inv255;
+                            x3[d + 2 * pl] = im_r.data[s + 2] as f32 * inv255;
+                        }
                     }
                 }
-            }
-            let pout = &checker.sess.run_f32(&x3, &[n_items as i64, 3, r as i64, r as i64])?[0];
+                checker.sess.run_f32(&x3, &[n_items as i64, 3, r as i64, r as i64])?
+            };
             for k in 0..n_items {
-                p_acc[k] += pout.data[k];
+                p_acc[k] += pout[0].data[k];
             }
         }
         let n_s3 = self.s3.len() as f32;
-        let mut kept = Vec::new();
+        let mut cands_ok = Vec::new();
         for (k, mut it) in items.into_iter().enumerate() {
             let ps = ((p_acc[k] / n_s3) * 1000.0).round() / 1000.0;
             if ps >= self.p_cand {
                 it.p_seal = ps;
-                kept.push(it);
+                cands_ok.push(it);
             }
         }
-        if kept.is_empty() {
+        if cands_ok.is_empty() {
             return Ok(Vec::new());
         }
 
-        // Run s2 cleaner on kept candidates
+        // Run NMS BEFORE s2 cleaner and PNG Base64 encoding
+        cands_ok.sort_by(|a, b| {
+            (b.p_seal >= self.p_sure)
+                .cmp(&(a.p_seal >= self.p_sure))
+                .then_with(|| b.p_seal.total_cmp(&a.p_seal))
+                .then_with(|| b.score.total_cmp(&a.score))
+        });
+        let mut kept: Vec<CandItem> = Vec::with_capacity(cands_ok.len());
+        for o in cands_ok {
+            let a = o.box_px;
+            let aa = ((a[2] - a[0]).max(0) as f32 * (a[3] - a[1]).max(0) as f32).max(1.0);
+            let mut drop = false;
+            for k in &kept {
+                let b = k.box_px;
+                let iw = (a[2].min(b[2]) - a[0].max(b[0])).max(0) as f32;
+                let ih = (a[3].min(b[3]) - a[1].max(b[1])).max(0) as f32;
+                let inter = iw * ih;
+                let ab = ((b[2] - b[0]).max(0) as f32 * (b[3] - b[1]).max(0) as f32).max(1.0);
+                if inter / (aa + ab - inter) > 0.55 || (inter / aa > 0.80 && ab <= 3.2 * aa) {
+                    drop = true;
+                    break;
+                }
+            }
+            if !drop {
+                kept.push(o);
+            }
+        }
+
+        // Run s2 cleaner & PNG encode ONLY on NMS survivors
         let nk = kept.len();
         let pl128 = 128 * 128;
         let mut x2 = vec![0.0f32; nk * 3 * pl128];
@@ -675,7 +857,7 @@ impl SealPlus {
             }
         }
         let ink_out = &self.s2.run_f32(&x2, &[nk as i64, 3, 128, 128])?[0];
-        let mut out = Vec::with_capacity(nk);
+        let mut nms_kept = Vec::with_capacity(nk);
         for (k, it) in kept.into_iter().enumerate() {
             let a = &ink_out.data[k * pl128..(k + 1) * pl128];
             let strong = a.iter().filter(|&&v| v > 0.7).count() as f32 / pl128 as f32;
@@ -683,11 +865,11 @@ impl SealPlus {
             let mut clean_rgb = vec![255u8; pl128 * 3];
             for i in 0..pl128 {
                 let g = (255.0 - a[i].clamp(0.0, 1.0) * 255.0) as u8;
-                clean_rgb[i * 3] = 255;   // R = 255 (red ink on white!)
-                clean_rgb[i * 3 + 1] = g; // G = g
-                clean_rgb[i * 3 + 2] = g; // B = g
+                clean_rgb[i * 3] = 255;
+                clean_rgb[i * 3 + 1] = g;
+                clean_rgb[i * 3 + 2] = g;
             }
-            out.push(SealResult {
+            nms_kept.push(SealResult {
                 box_px: it.box_px,
                 score: it.score,
                 level,
@@ -697,32 +879,6 @@ impl SealPlus {
                 clean: encode_rgb_png_b64(128, 128, &clean_rgb),
             });
         }
-        out.sort_by(|a, b| {
-            b.sure
-                .cmp(&a.sure)
-                .then_with(|| b.p_seal.total_cmp(&a.p_seal))
-                .then_with(|| b.score.total_cmp(&a.score))
-        });
-        let mut nms_kept: Vec<SealResult> = Vec::with_capacity(out.len());
-        for o in out {
-            let a = o.box_px;
-            let aa = ((a[2] - a[0]).max(0) as f32 * (a[3] - a[1]).max(0) as f32).max(1.0);
-            let mut drop = false;
-            for k in &nms_kept {
-                let b = k.box_px;
-                let iw = (a[2].min(b[2]) - a[0].max(b[0])).max(0) as f32;
-                let ih = (a[3].min(b[3]) - a[1].max(b[1])).max(0) as f32;
-                let inter = iw * ih;
-                let ab = ((b[2] - b[0]).max(0) as f32 * (b[3] - b[1]).max(0) as f32).max(1.0);
-                if inter / (aa + ab - inter) > 0.55 || (inter / aa > 0.80 && ab <= 3.2 * aa) {
-                    drop = true;
-                    break;
-                }
-            }
-            if !drop {
-                nms_kept.push(o);
-            }
-        }
         Ok(nms_kept)
     }
 
@@ -730,8 +886,9 @@ impl SealPlus {
         let h0 = rgb.h as i32;
         let w0 = rgb.w as i32;
         let k = usize::from(side) + if up { 2 } else { 0 };
-        let rot = if k > 0 { rot90_rgb(rgb, k) } else { rgb.clone() };
-        let mut out = self.detect(&rot)?;
+        let rot_owned = if k > 0 { Some(rot90_rgb(rgb, k)) } else { None };
+        let rot_ref = rot_owned.as_ref().unwrap_or(rgb);
+        let mut out = self.detect(rot_ref)?;
         for o in &mut out {
             let mut b = o.box_px;
             for j in (1..=k).rev() {

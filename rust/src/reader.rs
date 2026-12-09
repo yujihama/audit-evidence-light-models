@@ -329,6 +329,7 @@ pub struct SparseHead {
     pub b: Vec<f32>,   // [nc]
     pub tau: f32,
     pub nc: usize,
+    #[allow(dead_code)]
     pub emb: usize,
 }
 
@@ -395,7 +396,7 @@ impl LineReader {
         let mut order_: Vec<usize> = (0..n_crops).collect();
         order_.sort_by_key(|&i| widths[i]);
         let pad = if self.head.is_some() { 8usize } else { 0usize };
-        const PIX_BUDGET: usize = 8192;
+        const PIX_BUDGET: usize = 32768;
         const MAX_B: usize = 64;
         const MAX_WASTE: f64 = 0.16;
 
@@ -440,14 +441,14 @@ impl LineReader {
                 }
             }
             let outs = self.sess.run_f32(&x, &[bs as i64, 1, 32, w as i64])?;
-            let (lg_all, pm_all, mg_all, emb_opt, t_len) = if let Some(head) = &self.head {
+            let (lg_all, pm_all, mg_all, topk_cache, t_len) = if let Some(head) = &self.head {
                 let f_out = &outs[0]; // [bs, E, T]
                 let zb_out = &outs[1]; // [bs, T]
                 let emb_dim = f_out.shape[1] as usize;
                 let t_len = f_out.shape[2] as usize;
                 let mut lg = vec![0usize; bs * t_len];
                 let mut pm = vec![1.0f32; bs * t_len];
-                let mut mg = vec![1e9f32; bs * t_len];
+                let mut mg = if return_margin { vec![1e9f32; bs * t_len] } else { Vec::new() };
 
                 let mut act_coords = Vec::new();
                 for k in 0..bs {
@@ -461,6 +462,7 @@ impl LineReader {
                 }
 
                 let n_act = act_coords.len();
+                let mut cache_opt: Option<(Vec<f32>, Vec<f32>, Vec<i32>)> = None;
                 if n_act > 0 {
                     let mut f_act = vec![0.0f32; n_act * emb_dim];
                     for (r, &(k, t)) in act_coords.iter().enumerate() {
@@ -488,6 +490,8 @@ impl LineReader {
                             1,
                         );
                     }
+                    let mut lse_vec = if return_topk > 0 { vec![0.0f32; n_act] } else { Vec::new() };
+                    let mut act_map = if return_topk > 0 { vec![-1i32; bs * t_len] } else { Vec::new() };
                     for (r, &(k, t)) in act_coords.iter().enumerate() {
                         let row = &mut z[r * head.nc..(r + 1) * head.nc];
                         let mut mx1 = f32::NEG_INFINITY;
@@ -505,7 +509,10 @@ impl LineReader {
                         }
                         let mut sum_e = 0.0f32;
                         for &v in row.iter() {
-                            sum_e += (v - mx1).exp();
+                            let d = v - mx1;
+                            if d > -20.0 {
+                                sum_e += d.exp();
+                            }
                         }
                         let idx_flat = k * t_len + t;
                         lg[idx_flat] = argmax;
@@ -513,9 +520,16 @@ impl LineReader {
                         if return_margin {
                             mg[idx_flat] = mx1 - mx2;
                         }
+                        if return_topk > 0 {
+                            lse_vec[r] = mx1 + sum_e.ln();
+                            act_map[idx_flat] = r as i32;
+                        }
+                    }
+                    if return_topk > 0 {
+                        cache_opt = Some((z, lse_vec, act_map));
                     }
                 }
-                (lg, pm, mg, Some(f_out.data.clone()), t_len)
+                (lg, pm, mg, cache_opt, t_len)
             } else {
                 // Full-logit model [bs, nc, T]
                 let raw = &outs[0];
@@ -523,9 +537,11 @@ impl LineReader {
                 let t_len = raw.shape[2] as usize;
                 let mut lg = vec![0usize; bs * t_len];
                 let mut pm = vec![1.0f32; bs * t_len];
-                let mut mg = vec![1e9f32; bs * t_len];
+                let mut mg = if return_margin { vec![1e9f32; bs * t_len] } else { Vec::new() };
                 for k in 0..bs {
-                    for t in 0..t_len {
+                    let wi = widths[ids[k]];
+                    let n_lim = ((wi * t_len + w - 1) / w + 1).min(t_len);
+                    for t in 0..n_lim {
                         let mut mx1 = f32::NEG_INFINITY;
                         let mut mx2 = f32::NEG_INFINITY;
                         let mut argmax = 0usize;
@@ -541,7 +557,10 @@ impl LineReader {
                         }
                         let mut sum_e = 0.0f32;
                         for c in 0..nc {
-                            sum_e += (raw.data[(k * nc + c) * t_len + t] - mx1).exp();
+                            let d = raw.data[(k * nc + c) * t_len + t] - mx1;
+                            if d > -20.0 {
+                                sum_e += d.exp();
+                            }
                         }
                         lg[k * t_len + t] = argmax;
                         pm[k * t_len + t] = 1.0f32 / sum_e;
@@ -558,7 +577,7 @@ impl LineReader {
                 let n = ((widths[i] * t_len + w - 1) / w + 1).min(t_len);
                 let row = &lg_all[k * t_len..k * t_len + n];
                 let p_row = &pm_all[k * t_len..k * t_len + n];
-                let m_row = &mg_all[k * t_len..k * t_len + n];
+                let m_row = if return_margin { &mg_all[k * t_len..k * t_len + n] } else { &[][..] };
 
                 let mut text = String::new();
                 let mut pos = Vec::new();
@@ -612,34 +631,8 @@ impl LineReader {
                         .collect();
                     if unc_i.is_empty() {
                         None
-                    } else if let (Some(head), Some(f_data)) = (&self.head, &emb_opt) {
-                        let nu = unc_i.len();
-                        let mut f_unc = vec![0.0f32; nu * head.emb];
-                        for (u_pos, &ri) in unc_i.iter().enumerate() {
-                            let tb = t_bests[ri].0;
-                            for c in 0..head.emb {
-                                f_unc[u_pos * head.emb + c] = f_data[(k * head.emb + c) * t_len + tb];
-                            }
-                        }
-                        let mut vmat = vec![0.0f32; nu * head.nc];
-                        unsafe {
-                            matrixmultiply::sgemm(
-                                nu,
-                                head.emb,
-                                head.nc,
-                                1.0,
-                                f_unc.as_ptr(),
-                                head.emb as isize,
-                                1,
-                                head.w_t.as_ptr(),
-                                1,
-                                head.emb as isize,
-                                0.0,
-                                vmat.as_mut_ptr(),
-                                head.nc as isize,
-                                1,
-                            );
-                        }
+                    } else if let (Some(head), Some((z_cached, lse_cached, act_map))) = (&self.head, &topk_cache) {
+                        let k_cap = return_topk.min(8);
                         let mut tk: Vec<TopKItem> = t_bests
                             .iter()
                             .map(|&(_, p1v, cid)| TopKItem {
@@ -648,23 +641,30 @@ impl LineReader {
                                 p1: p1v,
                             })
                             .collect();
-                        for (u_pos, &ri) in unc_i.iter().enumerate() {
-                            let v = &mut vmat[u_pos * head.nc..(u_pos + 1) * head.nc];
-                            let mut mxv = f32::NEG_INFINITY;
-                            for (c, val) in v.iter_mut().enumerate() {
-                                *val += head.b[c];
-                                if *val > mxv {
-                                    mxv = *val;
+                        for &ri in &unc_i {
+                            let tb = t_bests[ri].0;
+                            let r_idx = act_map[k * t_len + tb];
+                            if r_idx < 0 {
+                                continue;
+                            }
+                            let ru = r_idx as usize;
+                            let v = &z_cached[ru * head.nc..(ru + 1) * head.nc];
+                            let lse = lse_cached[ru];
+                            let mut top_arr = [(0usize, f32::NEG_INFINITY); 8];
+                            for c in 1..head.nc {
+                                let val = v[c];
+                                if val > top_arr[k_cap - 1].1 {
+                                    let mut pos_ins = k_cap - 1;
+                                    while pos_ins > 0 && val > top_arr[pos_ins - 1].1 {
+                                        top_arr[pos_ins] = top_arr[pos_ins - 1];
+                                        pos_ins -= 1;
+                                    }
+                                    top_arr[pos_ins] = (c, val);
                                 }
                             }
-                            let sum_e: f32 = v.iter().map(|&val| (val - mxv).exp()).sum();
-                            let lse = mxv + sum_e.ln();
-                            let mut idx_s: Vec<(usize, f32)> = (1..head.nc).map(|c| (c, v[c])).collect();
-                            idx_s.sort_by(|a, b| b.1.total_cmp(&a.1));
-                            idx_s.truncate(return_topk);
                             tk[ri] = TopKItem {
-                                ids: idx_s.iter().map(|&(c, _)| c).collect(),
-                                logps: idx_s.iter().map(|&(_, val)| val - lse).collect(),
+                                ids: top_arr[..k_cap].iter().map(|&(c, _)| c).collect(),
+                                logps: top_arr[..k_cap].iter().map(|&(_, val)| val - lse).collect(),
                                 p1: t_bests[ri].1,
                             };
                         }
@@ -742,13 +742,20 @@ impl LineChecker {
         let mut idx = 0usize;
         while idx < n {
             let s = idx;
-            let mut w_cur = (widths[order_[idx]] + 15) / 16 * 16;
+            let mut sum_w = widths[order_[idx]];
+            let mut w_cur = (sum_w + 15) / 16 * 16;
             idx += 1;
             while idx < n && (idx - s) < 64 {
-                let nw = (widths[order_[idx]] + 15) / 16 * 16;
-                if (idx - s + 1) * nw > 16384 {
+                let wi = widths[order_[idx]];
+                let nw = (wi + 15) / 16 * 16;
+                let cnt = idx - s + 1;
+                if cnt * nw > 16384 {
                     break;
                 }
+                if nw > w_cur && cnt >= 4 && ((cnt * nw - (sum_w + wi)) as f64) > 0.20 * ((sum_w + wi) as f64) {
+                    break;
+                }
+                sum_w += wi;
                 w_cur = nw;
                 idx += 1;
             }
@@ -823,8 +830,140 @@ impl CodeSpecialist {
         if text.is_empty() || text.chars().count() > 56 || min_conf >= self.conf_th {
             return false;
         }
-        let has_alnum = text.chars().any(|c| c.is_ascii_digit() || c.is_ascii_alphabetic());
-        has_alnum && text.chars().all(|c| self.char_set.contains(&c))
+        if !text.chars().all(|c| self.char_set.contains(&c)) {
+            return false;
+        }
+        if text.chars().any(|c| c.is_ascii_alphabetic()) {
+            return true;
+        }
+        text.chars().any(|c| c.is_ascii_digit()) && min_conf < 0.96
+    }
+
+    pub fn extract_subspans(
+        &self,
+        text: &str,
+        raw_ids: &[usize],
+        raw_probs: &[f32],
+        crop_img: &GrayImage,
+    ) -> Vec<(usize, usize, Vec<char>, Vec<f32>, GrayImage)> {
+        let tchars: Vec<char> = text.chars().collect();
+        let l_len = tchars.len();
+        if l_len < 5 || raw_ids.is_empty() {
+            return Vec::new();
+        }
+        let n = raw_ids.len();
+        let mut chars_t: Vec<(usize, usize, f32)> = Vec::new();
+        let mut t = 0usize;
+        while t < n {
+            let cid = raw_ids[t];
+            if cid > 0 {
+                let t0 = t;
+                let mut pmin = raw_probs[t];
+                t += 1;
+                while t < n && raw_ids[t] == cid {
+                    if raw_probs[t] < pmin {
+                        pmin = raw_probs[t];
+                    }
+                    t += 1;
+                }
+                chars_t.push((t0, t, pmin));
+            } else {
+                t += 1;
+            }
+        }
+        if chars_t.len() != l_len {
+            return Vec::new();
+        }
+        let w = crop_img.w;
+        let scale = w as f32 / n.max(1) as f32;
+        let mut sorted_px: Vec<u8> = crop_img.data.clone();
+        sorted_px.sort_unstable();
+        let bg = sorted_px[((sorted_px.len() * 85) / 100).min(sorted_px.len().saturating_sub(1))];
+
+        let mut spans = Vec::new();
+        let mut i = 0usize;
+        while i < l_len {
+            if tchars[i] == ' ' || !self.char_set.contains(&tchars[i]) {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < l_len && tchars[j] != ' ' && self.char_set.contains(&tchars[j]) {
+                j += 1;
+            }
+            let mut a = i;
+            let mut b = j;
+            while a < b && matches!(tchars[a], ':' | ',' | '.' | '/') {
+                a += 1;
+            }
+            while b > a && matches!(tchars[b - 1], ':' | ',' | '.' | '/') {
+                b -= 1;
+            }
+            if b - a >= 4 {
+                let sub = &tchars[a..b];
+                let has_alpha = sub.iter().any(|c| c.is_ascii_alphabetic());
+                let has_dig_sep = sub.iter().any(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '/'));
+                if has_alpha && has_dig_sep {
+                    let probs: Vec<f32> = (a..b).map(|p| chars_t[p].2).collect();
+                    let min_p = probs.iter().copied().fold(f32::INFINITY, f32::min);
+                    if min_p < self.conf_th {
+                        let fa = if a > 0 {
+                            0.5 * (chars_t[a - 1].1 + chars_t[a].0) as f32
+                        } else {
+                            (chars_t[a].0 as f32 - 2.5).max(0.0)
+                        };
+                        let fb = if b < l_len {
+                            0.5 * (chars_t[b - 1].1 + chars_t[b].0) as f32
+                        } else {
+                            (chars_t[b - 1].1 as f32 + 2.5).min(n as f32)
+                        };
+                        let px0 = ((fa * scale).floor() as isize - 1).max(0) as usize;
+                        let px1 = (((fb * scale).ceil() as usize) + 1).min(w);
+                        if px1 >= px0 + 12 {
+                            let sub_im = crop_img.crop_rect(px0, 0, px1, crop_img.h);
+                            let padded = crate::imgproc::copy_make_border_const(&sub_im, 0, 0, 8, 8, bg);
+                            spans.push((a, b, sub.to_vec(), probs, padded));
+                        }
+                    }
+                }
+            }
+            i = j;
+        }
+        spans
+    }
+
+    pub fn apply_subspan(
+        sub: &[char],
+        probs: &[f32],
+        cand_txt: &str,
+        cand_cf: f32,
+        left_adj: bool,
+        right_adj: bool,
+    ) -> Vec<char> {
+        let cchars: Vec<char> = cand_txt.chars().collect();
+        if cchars.is_empty() || cchars.len() != sub.len() {
+            return sub.to_vec();
+        }
+        let mean_orig: f32 = probs.iter().sum::<f32>() / probs.len().max(1) as f32;
+        if cand_cf < mean_orig - 0.02 {
+            return sub.to_vec();
+        }
+        let is_homo = |c: char| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6');
+        let mut out = sub.to_vec();
+        let n = sub.len();
+        for p in 0..n {
+            let c_old = sub[p];
+            let c_new = cchars[p];
+            if c_old == c_new || probs[p] >= 0.90 {
+                continue;
+            }
+            let _ = (left_adj, right_adj);
+            if !(is_homo(c_old) && is_homo(c_new)) {
+                continue;
+            }
+            out[p] = c_new;
+        }
+        out
     }
 }
 
@@ -887,7 +1026,10 @@ impl CTCRescorer {
                 }
                 let c0 = self.rchars.get(item.ids[0] - 1).copied().unwrap_or('\0');
                 let c1 = self.rchars.get(item.ids[1] - 1).copied().unwrap_or('\0');
-                if c0.is_ascii_digit() && c1.is_ascii_digit() {
+                let is_homo = |c: char| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6');
+                if (c0.is_ascii_digit() || c1.is_ascii_digit())
+                    && !(is_homo(c0) && is_homo(c1) && !(c0.is_ascii_digit() && c1.is_ascii_digit()))
+                {
                     continue;
                 }
                 if self.c2i.contains_key(&c0) && self.c2i.contains_key(&c1) {
@@ -901,49 +1043,86 @@ impl CTCRescorer {
         if cands.is_empty() {
             return Ok(texts.to_vec());
         }
-        let max_l = cands.iter().map(|c| c.1.len()).max().unwrap_or(1);
-        let bs = cands.len();
-        let mut inp = vec![0i64; bs * max_l];
-        for (bi, (_, tchars, unc)) in cands.iter().enumerate() {
-            for (p, ch) in tchars.iter().enumerate() {
-                inp[bi * max_l + p] = self.c2i[ch] as i64;
-            }
-            for &(p, _) in unc {
-                inp[bi * max_l + p] = self.mask_id as i64;
-            }
-        }
-        let lg = &self.sess.run_i64(&inp, &[bs as i64, max_l as i64])?[0];
-        let t_dim = lg.shape[1] as usize;
-        let v_dim = lg.shape[2] as usize;
+        cands.sort_by_key(|c| c.1.len());
         let mut out = texts.to_vec();
-        for (bi, (idx, mut chars_out, unc)) in cands.into_iter().enumerate() {
-            let mut changed = false;
-            for (p, item) in unc {
-                let base = (bi * t_dim + p) * v_dim;
-                let v = &lg.data[base..base + v_dim];
-                let mx = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let lse = mx + v.iter().map(|&val| (val - mx).exp()).sum::<f32>().ln();
-                let mut best_sc = f32::NEG_INFINITY;
-                let mut best_ch = chars_out[p];
-                for (&ci, &lp_ctc) in item.ids.iter().zip(item.logps.iter()) {
-                    if let Some(&ch) = self.rchars.get(ci - 1) {
-                        if let Some(&lm_id) = self.c2i.get(&ch) {
-                            let sc = lp_ctc + self.alpha * (v[lm_id] - lse);
-                            if sc > best_sc {
-                                best_sc = sc;
-                                best_ch = ch;
+        let n_c = cands.len();
+        let mut s = 0usize;
+        while s < n_c {
+            let min_l = cands[s].1.len();
+            let mut sum_l = min_l;
+            let mut e = s + 1;
+            while e < n_c && (e - s) < 32 {
+                let le = cands[e].1.len();
+                let cnt = e - s + 1;
+                if le - min_l > 16 || (cnt >= 4 && ((cnt * le - (sum_l + le)) as f64) > 0.25 * ((sum_l + le) as f64)) {
+                    break;
+                }
+                sum_l += le;
+                e += 1;
+            }
+            let batch = &cands[s..e];
+            let bs = batch.len();
+            let max_l = batch.last().unwrap().1.len().max(1);
+            let mut inp = vec![0i64; bs * max_l];
+            for (bi, (_, tchars, unc)) in batch.iter().enumerate() {
+                for (p, ch) in tchars.iter().enumerate() {
+                    inp[bi * max_l + p] = self.c2i[ch] as i64;
+                }
+                for &(p, _) in unc {
+                    inp[bi * max_l + p] = self.mask_id as i64;
+                }
+            }
+            let lg = &self.sess.run_i64(&inp, &[bs as i64, max_l as i64])?[0];
+            let t_dim = lg.shape[1] as usize;
+            let v_dim = lg.shape[2] as usize;
+            for (bi, (idx, tchars, unc)) in batch.iter().enumerate() {
+                let mut chars_out = tchars.clone();
+                let mut changed = false;
+                for &(p, item) in unc {
+                    let base = (bi * t_dim + p) * v_dim;
+                    let v = &lg.data[base..base + v_dim];
+                    let mx = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let mut sum_e = 0.0f32;
+                    for &val in v {
+                        let d = val - mx;
+                        if d > -20.0 {
+                            sum_e += d.exp();
+                        }
+                    }
+                    let lse = mx + sum_e.ln();
+                    let c0_ch = chars_out[p];
+                    let lm_c0 = match self.c2i.get(&c0_ch) {
+                        Some(&id) => id,
+                        None => continue,
+                    };
+                    let v_c0 = v[lm_c0];
+                    let c0_sc = item.logps[0] + self.alpha * (v_c0 - lse);
+                    let mut best_sc = c0_sc;
+                    let mut best_ch = c0_ch;
+                    let mut best_v = v_c0;
+                    for (&ci, &lp_ctc) in item.ids.iter().zip(item.logps.iter()) {
+                        if let Some(&ch) = self.rchars.get(ci - 1) {
+                            if let Some(&lm_id) = self.c2i.get(&ch) {
+                                let vv = v[lm_id];
+                                let sc = lp_ctc + self.alpha * (vv - lse);
+                                if sc > best_sc {
+                                    best_sc = sc;
+                                    best_ch = ch;
+                                    best_v = vv;
+                                }
                             }
                         }
                     }
+                    if best_ch != c0_ch && best_sc >= c0_sc + 0.03 && (best_v - v_c0) >= 2.5 {
+                        chars_out[p] = best_ch;
+                        changed = true;
+                    }
                 }
-                if best_ch != chars_out[p] {
-                    chars_out[p] = best_ch;
-                    changed = true;
+                if changed {
+                    out[*idx] = chars_out.into_iter().collect();
                 }
             }
-            if changed {
-                out[idx] = chars_out.into_iter().collect();
-            }
+            s = e;
         }
         Ok(out)
     }

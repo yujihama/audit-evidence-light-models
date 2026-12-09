@@ -116,24 +116,78 @@ class SealPipe:
             cand.append((lx0, ly0, lbw, lbh, comp, float(p_sub[comp].mean())))
         small_i = small.astype(np.int16) if cand else None
         is_color = bool(small.size and int(np.abs(small_i[:, :, 0] - small_i[:, :, 2]).max()) >= 18) if small_i is not None else False
+        if is_color and cand:
+            max_s1_span = max(32, int(round(0.26 * min(w, h) / 4.0)))
+            refined_cand = []
+            _k9 = np.ones((9, 9), np.uint8)
+            for x0, y0, bw, bh, sub_t, sc in cand:
+                if max(bw, bh) <= max_s1_span:
+                    refined_cand.append((x0, y0, bw, bh, sub_t, sc))
+                else:
+                    # Oversized s1 region (e.g. coffee/paper stain merged with a real seal): split by non-brown chromatic seal ink
+                    sx0, sy0, sx1, sy1 = 4 * x0, 4 * y0, min(w, 4 * (x0 + bw)), min(h, 4 * (y0 + bh))
+                    if sx1 <= sx0 or sy1 <= sy0:
+                        continue
+                    win = small_i[sy0:sy1, sx0:sx1]
+                    R, G, B = win[:, :, 0], win[:, :, 1], win[:, :, 2]
+                    t_red = (R - G >= 26) & (R - B >= 20) & (R >= 70) & (3 * (R - G) >= 2 * (R - B))
+                    t_blu = (B - R >= 22) & (B - G >= 12) & (B >= 65)
+                    seed_s = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
+                    c_ink = ((t_red | t_blu) & seed_s).astype(np.uint8)
+                    closed = cv2.morphologyEx(c_ink, cv2.MORPH_CLOSE, _k9)
+                    nc_i, lab_i, st_i, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+                    for ki in range(1, nc_i):
+                        ix0, iy0, ibw, ibh, iarea = [int(v) for v in st_i[ki]]
+                        if iarea < 25 or ibw < 8 or ibh < 8:
+                            continue
+                        mx0 = max(0, (sx0 + ix0) // 4)
+                        my0 = max(0, (sy0 + iy0) // 4)
+                        mx1 = min(p.shape[1], (sx0 + ix0 + ibw + 3) // 4)
+                        my1 = min(p.shape[0], (sy0 + iy0 + ibh + 3) // 4)
+                        if mx1 - mx0 >= 3 and my1 - my0 >= 3 and max(mx1 - mx0, my1 - my0) <= max_s1_span:
+                            sm_mask = np.ones((my1 - my0, mx1 - mx0), bool)
+                            sub_p = p[my0:my1, mx0:mx1]
+                            refined_cand.append((mx0, my0, mx1 - mx0, my1 - my0, sm_mask, float(sub_p.mean())))
+            cand = refined_cand
+        owner_map = None
+        if is_color and len(cand) >= 2:
+            owner_map = np.zeros((h, w), np.int32)
+            for ci_idx, (x0, y0, bw, bh, sub_t, _) in enumerate(cand, start=1):
+                sx0, sy0, sx1, sy1 = 4 * x0, 4 * y0, min(w, 4 * (x0 + bw)), min(h, 4 * (y0 + bh))
+                if sx1 > sx0 and sy1 > sy0:
+                    ss = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
+                    owner_map[sy0:sy1, sx0:sx1][ss] = ci_idx
         _k7 = np.ones((7, 7), np.uint8) if is_color else None
-        for x0, y0, bw, bh, sub_t, sc in cand:
+        _k5 = np.ones((5, 5), np.uint8) if is_color else None
+        for ci_idx, (x0, y0, bw, bh, sub_t, sc) in enumerate(cand, start=1):
             sx0, sy0, sx1, sy1 = 4 * x0, 4 * y0, min(w, 4 * (x0 + bw)), min(h, 4 * (y0 + bh))
             if is_color and sx1 > sx0 and sy1 > sy0:
                 span0 = max(sx1 - sx0, sy1 - sy0)
-                pad = int(round(0.60 * span0)) + 12
+                pad = int(round(0.85 * span0)) + 16
                 wx0, wy0, wx1, wy1 = max(0, sx0 - pad), max(0, sy0 - pad), min(w, sx1 + pad), min(h, sy1 + pad)
                 win = small_i[wy0:wy1, wx0:wx1]
                 R, G, B = win[:, :, 0], win[:, :, 1], win[:, :, 2]
-                red = (R - G >= 22) & (R - B >= 16) & (R >= 70)
+                red = (R - G >= 22) & (R - B >= 16) & (R >= 70) & (3 * (R - G) >= 2 * (R - B))
                 blu = (B - R >= 22) & (B - G >= 12) & (B >= 65)
-                seed_w = np.zeros((wy1 - wy0, wx1 - wx0), bool)
-                seed_sub = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
-                seed_w[sy0 - wy0:sy1 - wy0, sx0 - wx0:sx1 - wx0] = seed_sub
+                if owner_map is not None:
+                    ow_win = owner_map[wy0:wy1, wx0:wx1]
+                    seed_w = ow_win == ci_idx
+                    other_w = (ow_win > 0) & ~seed_w
+                    other_guard = (cv2.dilate(other_w.astype(np.uint8), _k5) > 0) if other_w.any() else None
+                else:
+                    seed_w = np.zeros((wy1 - wy0, wx1 - wx0), bool)
+                    seed_sub = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
+                    seed_w[sy0 - wy0:sy1 - wy0, sx0 - wx0:sx1 - wx0] = seed_sub
+                    other_guard = None
                 n_red = int((red & seed_w).sum()); n_blu = int((blu & seed_w).sum())
-                ink = red if n_red >= n_blu else blu; n_hit = max(n_red, n_blu)
+                ink = (red if n_red >= n_blu else blu).copy()
+                if other_guard is not None:
+                    ink &= ~other_guard
+                n_hit = max(n_red, n_blu)
                 if n_hit >= 16 and n_hit >= int(0.05 * max(1, int(seed_w.sum()))):
                     bridged = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_CLOSE, _k7)
+                    if other_guard is not None:
+                        bridged[other_guard] = 0
                     _, lab_b = cv2.connectedComponents(bridged, connectivity=8)
                     hits_b = set(np.unique(lab_b[seed_w & (lab_b > 0)]).tolist())
                     if hits_b:
@@ -142,14 +196,17 @@ class SealPipe:
                         if len(xs_g) > 0:
                             gx0, gy0, gx1, gy1 = wx0 + int(xs_g.min()), wy0 + int(ys_g.min()), wx0 + int(xs_g.max()) + 1, wy0 + int(ys_g.max()) + 1
                             cx_s, cy_s = 0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1)
-                            lim = 0.925 * span0
+                            lim = 1.45 * span0
                             sx0 = min(sx0, max(gx0, int(round(cx_s - lim))))
                             sy0 = min(sy0, max(gy0, int(round(cy_s - lim))))
                             sx1 = max(sx1, min(gx1, int(round(cx_s + lim))))
                             sy1 = max(sy1, min(gy1, int(round(cy_s + lim))))
             ms = 0.16 * max(sx1 - sx0, sy1 - sy0) + 4.0
             X0, Y0, X1, Y1 = [int(round(v / f)) for v in (sx0 - ms, sy0 - ms, sx1 + ms, sy1 + ms)]
-            side = max(X1 - X0, Y1 - Y0); cx, cy = (X0 + X1) // 2, (Y0 + Y1) // 2
+            side = max(X1 - X0, Y1 - Y0)
+            if is_color and side > int(0.42 * min(W, H)):
+                continue
+            cx, cy = (X0 + X1) // 2, (Y0 + Y1) // 2
             X0, Y0 = cx - side // 2, cy - side // 2; X1, Y1 = X0 + side, Y0 + side; canvas = np.full((side, side, 3), 255, np.uint8); xa, ya, xb, yb = max(X0, 0), max(Y0, 0), min(X1, W), min(Y1, H)
             if xa >= xb or ya >= yb: continue
             canvas[ya - Y0:yb - Y0, xa - X0:xb - X0] = rgb[ya:yb, xa:xb]; out.append({"box": [xa, ya, xb, yb], "score": round(sc, 3), "crop": cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR), "_c128": cv2.resize(canvas, (128, 128), interpolation=cv2.INTER_AREA)})
