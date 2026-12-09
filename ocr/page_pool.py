@@ -178,9 +178,113 @@ def rot_pts(pts, k, W, H):
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0):
     import table_pipe as TP
-    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code)
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale)
+
+
+def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=True):
+    """ActiveView と混在ページ局所縦補正(M2-local)を含む Python 共通 OCR・押印・表抽出パス。"""
+    import math, cv2, numpy as np
+    from ocr_pipe import prepare_active_view, map_quad_view
+    import table_pipe as TP
+
+    ocrp.t = [0.0] * 7
+    if sealp is not None:
+        sealp.pipe.t = [0.0, 0.0]
+    info = {}
+    base_tf_long = tf.long if tf is not None else 1024
+    view = prepare_active_view(img, getattr(ocrp, "pol", "median"), ocrp.det.limit, base_tf_long)
+    work = view["work_bgr"]
+
+    t0 = time.time()
+    lines = ocrp(work, info, seal=sealp if do_seal else None, auto_view=False,
+                 det_limit_override=view["det_limit"], seal_bgr=img)
+    t_ocr = time.time() - t0
+    side, up = bool(info.get("side", False)), bool(info.get("up", False))
+    pol = getattr(ocrp, "pol", "median")
+    code = getattr(ocrp, "code", None)
+
+    tables, tinfo, t_tab = [], {}, 0.0
+    if do_table and tf is not None:
+        t1 = time.time()
+        tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
+        tinfo = dict(getattr(tf, "info", {}))
+        tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
+                               reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"])
+
+        # Mixed-page local squashed-table refinement (M2-local)
+        if abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
+            k_rot = (1 if side else 0) + (2 if up else 0)
+            g_or_tab = g_tab if g_tab.ndim == 2 else cv2.cvtColor(g_tab, cv2.COLOR_BGR2GRAY)
+            work_or = np.ascontiguousarray(np.rot90(work, k_rot)) if k_rot else work
+            H_or, W_or = g_or_tab.shape[:2]
+            for ti, rt in enumerate(tables_raw):
+                bx0, by0, bx1, by1 = rt["box"]
+                tw, th = float(bx1 - bx0), float(by1 - by0)
+                rows_y = rt.get("rows") or []
+                row_hs = [rows_y[i + 1] - rows_y[i] for i in range(len(rows_y) - 1)]
+                med_rh = float(np.median(row_hs)) if row_hs else 0.0
+                if rt["n_rows"] >= 4 and rt["n_cols"] >= 6 and tw / max(th, 1.0) >= 2.35 and 0.0 < med_rh < 26.0:
+                    pad = 16
+                    sx0 = max(0, int(math.floor(bx0)) - pad)
+                    sy0 = max(0, int(math.floor(by0)) - pad)
+                    sx1 = min(W_or, int(math.ceil(bx1)) + pad)
+                    sy1 = min(H_or, int(math.ceil(by1)) + pad)
+                    sw, sh = sx1 - sx0, sy1 - sy0
+                    if sw >= 120 and sh >= 32:
+                        ys_loc = float(np.clip(34.0 / max(med_rh, 10.0), 1.35, 1.75))
+                        sh_up = max(32, int(round(sh * ys_loc)))
+                        sub_bgr = cv2.resize(work_or[sy0:sy1, sx0:sx1], (sw, sh_up), interpolation=cv2.INTER_CUBIC)
+                        sub_tab = cv2.resize(g_or_tab[sy0:sy1, sx0:sx1], (sw, sh_up), interpolation=cv2.INTER_CUBIC)
+                        max_px_det = float(ocrp.det.limit) * (float(ocrp.det.limit) * 0.72)
+                        loc_det_lim = int(min(2240, max(ocrp.det.limit, round(math.sqrt(max_px_det * sw / max(sh_up, 1))))))
+                        max_px_tf = 1024.0 * (1024.0 * 0.72)
+                        loc_tf_long = int(min(1920, max(1024, round(math.sqrt(max_px_tf * sw / max(sh_up, 1))))))
+                        loc_raw = tf(sub_tab, long_side=loc_tf_long)
+                        loc_info = {}
+                        old_t = list(ocrp.t)
+                        loc_lines = ocrp(sub_bgr, loc_info, seal=None, auto_view=False, det_limit_override=loc_det_lim)
+                        ocrp.t = old_t
+                        # Local region is already upright; only keep if OCR stayed unrotated
+                        if not loc_info.get("side") and not loc_info.get("up"):
+                            loc_tabs = TP.finish_tables_oriented(
+                                loc_raw, sub_tab, sub_tab.shape[:2], loc_lines, False, False,
+                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc,
+                            )
+                            cands_loc = [lt for lt in loc_tabs if lt["n_cols"] >= rt["n_cols"]]
+                            if cands_loc:
+                                best_loc = max(cands_loc, key=lambda lt: lt["n_rows"] * lt["n_cols"])
+                                def _unmap_loc(q_loc):
+                                    pts = [[sx0 + float(p[0]), sy0 + float(p[1]) / ys_loc] for p in q_loc]
+                                    return TP._rot(pts, (4 - k_rot) % 4, W_or, H_or).round(1).tolist()
+                                best_loc["box"] = _unmap_loc(best_loc["box"])
+                                for c in best_loc["cells"]:
+                                    c["poly"] = _unmap_loc(c["poly"])
+                                best_loc["csv"] = TP.to_csv(best_loc)
+                                tables[ti] = best_loc
+                                kept_lines = []
+                                for o in lines:
+                                    oq = TP._rot(o["box"], k_rot, work.shape[1], work.shape[0])
+                                    cx, cy = float(oq[:, 0].mean()), float(oq[:, 1].mean())
+                                    if not (bx0 - 4.0 <= cx <= bx1 + 4.0 and by0 - 4.0 <= cy <= by1 + 4.0):
+                                        kept_lines.append(o)
+                                for lo in loc_lines:
+                                    lo["box"] = _unmap_loc(lo["box"])
+                                    kept_lines.append(lo)
+                                lines = kept_lines
+        t_tab = time.time() - t1
+
+    if view["is_active"]:
+        for o in lines:
+            o["box"] = map_quad_view(o["box"], view)
+        if info.get("dropped"):
+            info["dropped"] = [map_quad_view(q, view) for q in info["dropped"]]
+        for tb in tables:
+            tb["box"] = map_quad_view(tb["box"], view)
+            for c in tb["cells"]:
+                c["poly"] = map_quad_view(c["poly"], view)
+    return lines, info, tables, tinfo, t_ocr, t_tab
 
 
 def demo_models_dict(ocrp, sealp, do_seal=True, do_table=False, table_model="models/t2/t2.onnx"):
@@ -249,19 +353,14 @@ def _demo_worker(qi, qo, qr):
                 jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 qo.put((k, {"raw": "\n".join(o["text"] for o in lines), "jpg": jpg, "lines": len(lines), "ms": ms}, None))
             else:
-                ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]; info = {}
-                t0 = time.time(); lines = ocrp(img, info, seal=sealp if do_seal else None); t_ocr = time.time() - t0
-                side, up = info.get("side", False), info.get("up", False)
                 use_tab = bool(do_table and table_enabled)
-                if use_tab:
-                    if tf is None:
-                        import table_pipe as TP
-                        tf = TP.TableFinder("models/t2/t2.onnx", threads=1, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
-                        tf(np.full((800, 600, 3), 255, np.uint8))
-                    t1 = time.time(); tables_raw, g_tab = tf.oriented(img, side, up); tinfo = dict(getattr(tf, "info", {}))
-                    tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=ocrp.read, pol=getattr(ocrp, "pol", "median"), code=getattr(ocrp, "code", None)); t_tab = time.time() - t1
-                else:
-                    tables, tinfo, t_tab = [], {}, 0.0
+                if use_tab and tf is None:
+                    import table_pipe as TP
+                    tf = TP.TableFinder("models/t2/t2.onnx", threads=1, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
+                    tf(np.full((800, 600, 3), 255, np.uint8))
+                lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(
+                    img, ocrp, tf=tf if use_tab else None, sealp=sealp, do_seal=bool(do_seal), do_table=use_tab
+                )
                 qo.put((k, build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, wtag, do_seal=bool(do_seal), do_table=use_tab), None))
         except Exception as e:
             qo.put((k, None, repr(e)))

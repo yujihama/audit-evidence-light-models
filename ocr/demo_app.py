@@ -207,33 +207,16 @@ def run(data, pool=False, force=None, workers_tag=1, do_seal=True, do_table=Fals
             return {"error": f"Rust 推論サーバ呼び出しエラー: {e}"}
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像または PDF として読めませんでした(JPG・PNG・PDF に対応)"}
-    info = {}
-    tab_state = [None, None]
-    def _on_orient(side, up):
-        def _tf_job():
-            t1 = time.time()
-            tf = _get_tf()
-            with TF_LOCK: res = tf.oriented(img, side, up); ti = dict(getattr(tf, "info", {}))
-            return res[0], res[1], ti, time.time() - t1
-        tab_state[1] = (bool(side), bool(up)); tab_state[0] = POOL.submit(_tf_job)
+    from page_pool import run_ocr_and_tables
+    tf_obj = _get_tf() if do_table else None
     with LOCK:
         ocrp, sealp = _get_plus(req)
-        ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]
-        t = time.time(); lines = ocrp(img, info, seal=sealp if do_seal else None, on_orient=_on_orient if do_table else None); t_ocr = time.time() - t
-        reader_used = ocrp.read; pol_used = getattr(ocrp, "pol", "median"); code_used = getattr(ocrp, "code", None)
+        if tf_obj is not None:
+            with TF_LOCK:
+                lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(img, ocrp, tf=tf_obj, sealp=sealp, do_seal=do_seal, do_table=do_table)
+        else:
+            lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(img, ocrp, tf=None, sealp=sealp, do_seal=do_seal, do_table=False)
     mode = "forced" if (force and req != PNAME) else "fixed"
-    side, up = info.get("side", False), info.get("up", False)
-    if not do_table:
-        tables, tinfo, t_tab = [], {}, 0.0
-    elif tab_state[0] is not None and tab_state[1] == (bool(side), bool(up)):
-        tables_raw, g_tab, tinfo, t_tab = tab_state[0].result()
-        t_a = time.time(); tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=reader_used, pol=pol_used, code=code_used); t_tab += time.time() - t_a
-    else:
-        if tab_state[0] is not None: tab_state[0].result()
-        import table_pipe as TP
-        t = time.time(); tf = _get_tf()
-        with TF_LOCK: tables = TP.extract(tf, img, lines, side, up, reader=reader_used, extra_lines=lines, pol=pol_used, code=code_used); tinfo = dict(getattr(tf, "info", {}))
-        t_tab = time.time() - t
     return build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers_tag, do_seal=bool(do_seal), do_table=do_table)
 
 

@@ -70,32 +70,35 @@ class LineDet:
         so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
-    def __call__(self, g, return_score=False, up=1.0):
+    def __call__(self, g, return_score=False, up=1.0, limit=None):
         """up: 探すときの画像を、ふだんの何倍の大きさにするか(2.0 なら、元の画像の 2 倍までは拡大もする。小さい字・縦組みの列を拾い直す 2 回目の検出用)。"""
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
-        h, w = g.shape; r = up * min(1.0, self.limit / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
-        if up > 1.0 and nw * nh > 1.15 * self.limit ** 2: Q, sc = self._bands(a)   # 拡大して探すときは、メモリを抑えるために横長の帯に分ける
+        lim = self.limit if limit is None else int(limit)
+        h, w = g.shape; r = up * min(1.0, lim / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
+        if up > 1.0 and nw * nh > 1.15 * lim ** 2: Q, sc = self._bands(a, limit=lim)   # 拡大して探すときは、メモリを抑えるために横長の帯に分ける
         else: Q, sc = self._one(a)
         Q = Q * np.array([w / nw, h / nh], np.float32); return (Q, sc) if return_score else Q
 
-    def local(self, g, rects, up=2.0):
+    def local(self, g, rects, up=2.0, limit=None):
         """ページの一部(rects = [(x0, y0, x1, y1)]、元の画像の画素)だけを、up 倍の大きさで探す(detect.two_scale = "local" の 2 回目)。→ 範囲ごとの枠 [[N, 4, 2], …](元の画像の画素)"""
-        H, W = g.shape; r = up * min(1.0, self.limit / max(H, W)); out = []
+        lim = self.limit if limit is None else int(limit)
+        H, W = g.shape; r = up * min(1.0, lim / max(H, W)); out = []
         for x0, y0, x1, y1 in rects:
             c = g[y0:y1, x0:x1]; h, w = c.shape; nw, nh = max(96, int(round(w * r / 32)) * 32), max(96, int(round(h * r / 32)) * 32); a = cv2.resize(c, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
-            Q, _ = self._bands(a) if nw * nh > 1.15 * self.limit ** 2 else self._one(a); out.append(Q * np.array([w / nw, h / nh], np.float32) + np.array([x0, y0], np.float32))
+            Q, _ = self._bands(a, limit=lim) if nw * nh > 1.15 * lim ** 2 else self._one(a); out.append(Q * np.array([w / nw, h / nh], np.float32) + np.array([x0, y0], np.float32))
         return out
 
     def _one(self, a):
         o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
 
-    def _bands(self, a, ov=256):
+    def _bands(self, a, ov=256, limit=None):
         """大きい画像を、上下に重なり(ov 画素)のある横長の帯に分けて探す(1 回に使うメモリを、ふだんの検出と同じくらいに抑える)。
         横書きの行は帯の境目で切れない(重なりの中で、どちらかの帯に丸ごと入る)。境目で切れた枠(縦に長い列)は、上下の切れ端をつなぐ。"""
+        lim = self.limit if limit is None else int(limit)
         nh, nw = a.shape; n = 2
         while True:
             bh = int(np.ceil((nh + (n - 1) * ov) / n / 32)) * 32
-            if bh * nw <= 1.15 * self.limit ** 2 or bh <= 2 * ov: break
+            if bh * nw <= 1.15 * lim ** 2 or bh <= 2 * ov: break
             n += 1
         y0s = [int(round(k * (nh - bh) / (n - 1) / 32)) * 32 for k in range(n)]; whole = []; cut = []; S = []
         for k, y0 in enumerate(y0s):
@@ -174,7 +177,7 @@ def need_second(g, Q):
     return "stuck" if any(_two_rows(g, q) for q in Q[(h >= 24) & (w > 1.5 * h)]) else None
 
 
-def second_local(det, g, Q, mx=64, max_frac=0.5):
+def second_local(det, g, Q, mx=64, max_frac=0.5, limit=None):
     """2 回目の検出を、ページ全体ではなく、要る場所のまわりだけでやる(detect.two_scale = "local")。ふだんの大きさで見つけた枠 Q から場所を決める。
     → 2 倍の大きさで見つけた枠 [N, 4, 2](merge_scales の Q2 に渡す)。場所が無ければ None、場所がページの max_frac を超えたら "full"(全体を探す方が速い)
       縦に長い枠 → その枠の幅(左右に mx 画素の余白)で、ページの上から下までの帯を探す(同じ列の続きや同じ並びの別の列は、ふだんの大きさでは切れ切れになっていることが多い)。
@@ -194,7 +197,7 @@ def second_local(det, g, Q, mx=64, max_frac=0.5):
     if not V and not S: return None
     R = [r[:4] for r in V] + [r for r, _ in S]
     if sum((r[2] - r[0]) * (r[3] - r[1]) for r in R) > max_frac * g.size: return "full"
-    L = det.local(g, R); out = []
+    L = det.local(g, R, limit=limit); out = []
     for (_, _, _, _, X), Q2 in zip(V, L[:len(V)]):
         w2 = np.linalg.norm(Q2[:, 1] - Q2[:, 0], axis=1); h2 = np.linalg.norm(Q2[:, 3] - Q2[:, 0], axis=1); cx = Q2[:, :, 0].mean(1); ok = (h2 > 1.6 * w2) & (h2 > 48) & np.any([(cx >= a) & (cx <= b) for a, b in X], 0); out.append(Q2[ok])
     for (_, b), Q2 in zip(S, L[len(V):]):
@@ -202,7 +205,7 @@ def second_local(det, g, Q, mx=64, max_frac=0.5):
     return np.concatenate(out).astype(np.float32)
 
 
-def split_stuck(det, g, Q1):
+def split_stuck(det, g, Q1, limit=None):
     """横長の枠のうち、中に横書き 2 段以上の行がくっついている枠(_two_rows)だけを局所 2 倍検出で分割する。分割できた枠が無ければ None。"""
     if len(Q1) == 0: return None
     H, W = g.shape; w = np.linalg.norm(Q1[:, 1] - Q1[:, 0], axis=1); h = np.linalg.norm(Q1[:, 3] - Q1[:, 0], axis=1)
@@ -214,7 +217,7 @@ def split_stuck(det, g, Q1):
         b = (float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max()))
         rects.append([max(0, int(b[0] - m)), max(0, int(b[1] - m)), min(W, int(np.ceil(b[2] + m))), min(H, int(np.ceil(b[3] + m)))])
         bounds.append((i, b))
-    L = det.local(g, rects, up=2.0); keep1 = np.ones(len(Q1), bool); added = []
+    L = det.local(g, rects, up=2.0, limit=limit); keep1 = np.ones(len(Q1), bool); added = []
     for (i, b), Q2 in zip(bounds, L):
         if len(Q2) < 2: continue
         cx, cy = Q2[:, :, 0].mean(1), Q2[:, :, 1].mean(1)
@@ -267,6 +270,82 @@ def tidy(a):
     if len(cx) == 0 or y1 - y0 < 4: return a
     mx = max(2, int(0.25 * (y1 - y0 + 1))); out = a[max(0, y0 - m):min(h, y1 + m + 1), max(0, cx[0] - mx):min(w, cx[-1] + mx + 1)]
     return out if out.shape[0] >= 6 and out.shape[1] >= 6 else a
+
+
+def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_long=1024):
+    """大きな余白を持つページで有効領域を自動検出し、横長の縦潰れ帯があれば縦方向デ・スクワッシュとピクセル予算適応スケールを行う。"""
+    g = ocr_to_gray(bgr_or_gray, pol) if bgr_or_gray.ndim == 3 else bgr_or_gray
+    H, W = g.shape[:2]
+    ident = dict(is_active=False, work_bgr=bgr_or_gray, work_g=g, rx0=0, ry0=0, sx=1.0, sy=1.0,
+                 ys_scale=1.0, det_limit=int(base_det_limit), tf_long=int(base_tf_long), orig_w=W, orig_h=H)
+    if H < 64 or W < 64:
+        return ident
+    f = min(1.0, 640.0 / max(H, W))
+    gs = cv2.resize(g, (max(1, int(round(W * f))), max(1, int(round(H * f)))), interpolation=cv2.INTER_AREA)
+    if int(gs.max()) - int(gs.min()) < 15:
+        return ident
+    gb = cv2.blur(gs, (3, 3))
+    b = cv2.adaptiveThreshold(gb, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+    b_cl = (cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((2, 7), np.uint8))
+            | cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((7, 2), np.uint8)))
+    n_cc, lab, st, _ = cv2.connectedComponentsWithStats(b_cl, connectivity=8)
+    keep = np.zeros_like(b)
+    for i in range(1, n_cc):
+        _, _, w, h, area = st[i]
+        if area >= 16 and (w >= 7 or h >= 7):
+            keep[lab == i] = 255
+    ys, xs = np.nonzero(keep)
+    if len(xs) < 25:
+        return ident
+    pad = int(round(0.025 * max(H, W)))
+    rx0 = max(0, int(np.percentile(xs, 0.2) / f) - pad)
+    ry0 = max(0, int(np.percentile(ys, 0.2) / f) - pad)
+    rx1 = min(W, int(np.percentile(xs, 99.8) / f) + pad)
+    ry1 = min(H, int(np.percentile(ys, 99.8) / f) + pad)
+    rw, rh = rx1 - rx0, ry1 - ry0
+    ar = (rw * rh) / float(W * H)
+    if ar >= 0.50 or rw < 96 or rh < 64:
+        return ident
+
+    work_g = np.ascontiguousarray(g[ry0:ry1, rx0:rx1])
+    work_bgr = np.ascontiguousarray(bgr_or_gray[ry0:ry1, rx0:rx1])
+    ys_scale = 1.0
+    det_limit = int(base_det_limit)
+    tf_long = int(base_tf_long)
+    asp = rw / max(float(rh), 1.0)
+    if rw > rh and asp >= 2.35 and rw >= 600:
+        b_roi = cv2.adaptiveThreshold(work_g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+        lines_hv = (cv2.morphologyEx(b_roi, cv2.MORPH_OPEN, np.ones((1, 21), np.uint8))
+                    | cv2.morphologyEx(b_roi, cv2.MORPH_OPEN, np.ones((21, 1), np.uint8)))
+        chars_b = b_roi & ~lines_hv
+        n_c, _, st_c, _ = cv2.connectedComponentsWithStats(chars_b, connectivity=8)
+        chs = [int(st_c[i, 3]) for i in range(1, n_c)
+               if st_c[i, 4] >= 8 and 3 <= st_c[i, 2] <= 80 and 3 <= st_c[i, 3] <= 80]
+        if len(chs) >= 15 and float(np.median(chs)) <= 24.0:
+            ys_scale = float(np.clip(0.42 * asp, 1.35, 1.75))
+            nh2 = max(32, int(round(rh * ys_scale)))
+            work_g = cv2.resize(work_g, (rw, nh2), interpolation=cv2.INTER_CUBIC)
+            work_bgr = cv2.resize(work_bgr, (rw, nh2), interpolation=cv2.INTER_CUBIC)
+            wh2, ww2 = work_g.shape[:2]
+            max_px_det = float(base_det_limit) * (float(base_det_limit) * 0.72)
+            det_limit = int(min(2240, max(base_det_limit, round(math.sqrt(max_px_det * ww2 / max(wh2, 1))))))
+            max_px_tf = float(base_tf_long) * (float(base_tf_long) * 0.72)
+            tf_long = int(min(1920, max(base_tf_long, round(math.sqrt(max_px_tf * ww2 / max(wh2, 1))))))
+
+    wh2, ww2 = work_g.shape[:2]
+    return dict(
+        is_active=True, work_bgr=work_bgr, work_g=work_g,
+        rx0=rx0, ry0=ry0, sx=rw / float(ww2), sy=rh / float(wh2),
+        ys_scale=ys_scale, det_limit=det_limit, tf_long=tf_long, orig_w=W, orig_h=H,
+    )
+
+
+def map_quad_view(q, view):
+    """ActiveView 座標系の四角形を元画像座標系へ写像する。"""
+    if not view.get("is_active"):
+        return [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in q]
+    rx0, ry0, sx, sy = view["rx0"], view["ry0"], view["sx"], view["sy"]
+    return [[round(rx0 + float(p[0]) * sx, 1), round(ry0 + float(p[1]) * sy, 1)] for p in q]
 
 
 def ocr_to_gray(bgr, pol="median"):

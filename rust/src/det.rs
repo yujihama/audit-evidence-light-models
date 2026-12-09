@@ -143,6 +143,7 @@ pub fn boxes_from_map(
 
 pub struct LineDet {
     pub sess: Arc<Session>,
+    #[allow(dead_code)]
     pub limit: i32,
     pub th: f32,
     pub pad_x: f32,
@@ -168,10 +169,15 @@ impl LineDet {
         }
     }
 
+    #[allow(dead_code)]
     pub fn detect(&self, g: &GrayImage, up: f32) -> Result<(Vec<Quad>, Vec<f32>), String> {
+        self.detect_with_limit(g, up, self.limit.max(1) as usize)
+    }
+
+    pub fn detect_with_limit(&self, g: &GrayImage, up: f32, limit: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
         let h = g.h;
         let w = g.w;
-        let r = up * (1.0f32).min(self.limit as f32 / (h.max(w) as f32));
+        let r = up * (1.0f32).min(limit as f32 / (h.max(w) as f32));
         let nw = (((w as f32 * r) / 32.0).round() as usize * 32).max(32);
         let nh = (((h as f32 * r) / 32.0).round() as usize * 32).max(32);
         let a = if r < 1.0 {
@@ -181,8 +187,8 @@ impl LineDet {
         } else {
             resize_bilinear_u8(g, nw, nh)
         };
-        let (mut q, sc) = if up > 1.0 && (nw * nh) as f64 > 1.15 * (self.limit as f64).powi(2) {
-            self.bands(&a, 256)?
+        let (mut q, sc) = if up > 1.0 && (nw * nh) as f64 > 1.15 * (limit as f64).powi(2) {
+            self.bands_with_limit(&a, 256, limit)?
         } else {
             self.one(&a)?
         };
@@ -197,8 +203,13 @@ impl LineDet {
         Ok((q, sc))
     }
 
+    #[allow(dead_code)]
     pub fn local(&self, g: &GrayImage, rects: &[[usize; 4]], up: f32) -> Result<Vec<Vec<Quad>>, String> {
-        let r = up * (1.0f32).min(self.limit as f32 / (g.h.max(g.w) as f32));
+        self.local_with_limit(g, rects, up, self.limit.max(1) as usize)
+    }
+
+    pub fn local_with_limit(&self, g: &GrayImage, rects: &[[usize; 4]], up: f32, limit: usize) -> Result<Vec<Vec<Quad>>, String> {
+        let r = up * (1.0f32).min(limit as f32 / (g.h.max(g.w) as f32));
         let mut out = Vec::with_capacity(rects.len());
         for &[x0, y0, x1, y1] in rects {
             let c = g.crop_rect(x0, y0, x1, y1);
@@ -211,8 +222,8 @@ impl LineDet {
             } else {
                 resize_bilinear_u8(&c, nw, nh)
             };
-            let (mut q, _) = if (nw * nh) as f64 > 1.15 * (self.limit as f64).powi(2) {
-                self.bands(&a, 256)?
+            let (mut q, _) = if (nw * nh) as f64 > 1.15 * (limit as f64).powi(2) {
+                self.bands_with_limit(&a, 256, limit)?
             } else {
                 self.one(&a)?
             };
@@ -252,14 +263,14 @@ impl LineDet {
         ))
     }
 
-    fn bands(&self, a: &GrayImage, ov: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
+    fn bands_with_limit(&self, a: &GrayImage, ov: usize, limit: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
         let nh = a.h;
         let nw = a.w;
         let mut n = 2usize;
         let mut bh;
         loop {
             bh = ((nh + (n - 1) * ov) as f64 / n as f64 / 32.0).ceil() as usize * 32;
-            if (bh * nw) as f64 <= 1.15 * (self.limit as f64).powi(2) || bh <= 2 * ov {
+            if (bh * nw) as f64 <= 1.15 * (limit as f64).powi(2) || bh <= 2 * ov {
                 break;
             }
             n += 1;
@@ -402,7 +413,12 @@ pub fn two_rows(g: &GrayImage, q: &Quad) -> bool {
     false
 }
 
+#[allow(dead_code)]
 pub fn split_stuck(det: &LineDet, g: &GrayImage, q1: &[Quad]) -> Result<Option<Vec<Quad>>, String> {
+    split_stuck_with_limit(det, g, q1, det.limit.max(1) as usize)
+}
+
+pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: usize) -> Result<Option<Vec<Quad>>, String> {
     if q1.is_empty() {
         return Ok(None);
     }
@@ -429,7 +445,7 @@ pub fn split_stuck(det: &LineDet, g: &GrayImage, q1: &[Quad]) -> Result<Option<V
         rects.push([x0, y0, x1, y1]);
         bounds.push((i, b));
     }
-    let local_res = det.local(g, &rects, 2.0)?;
+    let local_res = det.local_with_limit(g, &rects, 2.0, limit)?;
     let mut keep1 = vec![true; q1.len()];
     let mut added = Vec::new();
     for ((i, b), q2) in bounds.into_iter().zip(local_res) {

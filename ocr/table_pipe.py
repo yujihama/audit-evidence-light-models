@@ -38,9 +38,10 @@ class TableFinder:
         self.long, self.th_reg, self.th_sep, self.th_merge, self.min_area, self.min_mean = long_side, th_reg, th_sep, th_merge, min_area, min_mean; self.q = q   # q: 区切りの点数を、平均ではなくこの分位点でまとめる(一部の行・列にしかない区切りを拾う)
         self.t = 0.0
 
-    def maps(self, g):
+    def maps(self, g, long_side=None):
         """白黒の画像 → (地図 [3, h, w](縦横は縮小した画像の 1/2)、縮小率)"""
-        H, W = g.shape[:2]; f = self.long / max(H, W)
+        long_v = self.long if long_side is None else int(long_side)
+        H, W = g.shape[:2]; f = long_v / max(H, W)
         sc = getattr(self, "_scache", None)
         if sc is not None and sc[0] is g:
             small, nsm = sc[1], sc[2]; self._scache = None
@@ -65,9 +66,10 @@ class TableFinder:
                 lut = np.clip((np.arange(256, dtype=np.float32) - lo) * (255.0 / (hi - lo)), 0, 255).astype(np.uint8); sm = lut[sm]
         return sm
 
-    def skew(self, g):
+    def skew(self, g, long_side=None):
         """ページの傾き(度)。縮小して 2 値にした画像を縦の短冊に分けてずらし、横方向の投影(行ごとの黒の量)がいちばん尖る角度"""
-        H, W = g.shape[:2]; f = self.long / max(H, W); sm = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA)
+        long_v = self.long if long_side is None else int(long_side)
+        H, W = g.shape[:2]; f = long_v / max(H, W); sm = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA)
         sub_s = sm[::4, ::4]
         if int(sub_s.max()) - int(sub_s.min()) < 15:
             self._scache = (g, sm, sm, True); return 0.0
@@ -85,12 +87,12 @@ class TableFinder:
             d = v[1:] - v[:-1]; return float(np.dot(d, d))
         best = max(np.arange(-self.max_skew, self.max_skew + 1e-6, 0.5), key=score); best = max(np.arange(best - 0.4, best + 0.41, 0.1), key=score); return float(best)
 
-    def __call__(self, g):
+    def __call__(self, g, long_side=None):
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
-        self._scache = None; a = self.skew(g) if self.deskew else 0.0
-        if abs(a) < 0.15: out = self._find(g)
+        self._scache = None; a = self.skew(g, long_side=long_side) if self.deskew else 0.0
+        if abs(a) < 0.15: out = self._find(g, long_side=long_side)
         else:   # まっすぐにしたページで読み、セル・表の箱の 4 隅を元のページに戻す(箱は 4 隅を囲む長方形、quad に 4 隅)
-            self._scache = None; H, W = g.shape; M = cv2.getRotationMatrix2D((W / 2, H / 2), a, 1.0); out = self._find(cv2.warpAffine(g, M, (W, H), flags=cv2.INTER_LINEAR, borderValue=255)); Mi = cv2.invertAffineTransform(M)
+            self._scache = None; H, W = g.shape; M = cv2.getRotationMatrix2D((W / 2, H / 2), a, 1.0); out = self._find(cv2.warpAffine(g, M, (W, H), flags=cv2.INTER_LINEAR, borderValue=255), long_side=long_side); Mi = cv2.invertAffineTransform(M)
             def back(x0, y0, x1, y1): q = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float32) @ Mi[:, :2].T + Mi[:, 2]; return q
             for t in out:
                 q = back(*t["box"]); t["quad"] = q.tolist(); t["box"] = [float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())]
@@ -100,10 +102,10 @@ class TableFinder:
         self.info = {"skew": round(float(a), 1) if abs(a) >= 0.15 else 0.0, "noisy": bool(getattr(self, "_noisy", False))}   # このページをどう読んだか(傾きを直した角度、ごま塩のページとして読んだか)
         return out
 
-    def _find(self, g):
+    def _find(self, g, long_side=None):
         sc = getattr(self, "_scache", None)
         if sc is not None and sc[0] is g and sc[3]: self._scache = None; self._noisy = False; return []
-        P, f = self.maps(g); k = 2 / f; out = []; self._P = P; pmax = float(P[0].max())
+        P, f = self.maps(g, long_side=long_side); k = 2 / f; out = []; self._P = P; pmax = float(P[0].max())
         if pmax < self.th_reg and (not self.lines or not self.comp or pmax < self.comp_sup): self._noisy = False; return []
         if self.lines:   # 画像の上の、実際の縦線・横線(字の画より長い、まっすぐな暗い線)
             sm = self._nsm
@@ -372,9 +374,9 @@ class TableFinder:
         if self.add_lines: keep += [int(round(v)) for v in inner if all(abs(p - v) > 3 for p in keep)]
         return sorted(keep)
 
-    def oriented(self, bgr, side=False, up=False):
+    def oriented(self, bgr, side=False, up=False, long_side=None):
         """横倒し・上下逆のページを正しい向きにしてから読む(OCR の向きの判定を使う)。座標は回した後の画像のもの。→ (表の一覧, 回した画像)"""
-        k = (1 if side else 0) + (2 if up else 0); g = np.ascontiguousarray(np.rot90(bgr, k)) if k else bgr; return self(g), g
+        k = (1 if side else 0) + (2 if up else 0); g = np.ascontiguousarray(np.rot90(bgr, k)) if k else bgr; return self(g, long_side=long_side), g
 
 
 def _rot(pts, k, W, H):
@@ -468,7 +470,7 @@ def _erase_border_lines(sub, ink, bg_val):
     return work, ink_out
 
 
-def clean_cell_crop(gray, x0, y0, x1, y1, pol="median"):
+def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
     """セル領域から文字画を保護しつつ上下左右の罫線を消去し、高さ 32px の読み取り用切り抜き [(quad, crop_u8)] を作る。"""
     from ocr_pipe import _polar, tidy
 
@@ -509,7 +511,11 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median"):
 
     # Split multi-line cell into text bands if separated by blank rows
     bands = []
-    if h >= 38:
+    ys_s = max(1.0, float(ys_scale))
+    split_h = int(round(40.0 * ys_s))
+    min_gap = max(3, int(round(3.0 * ys_s)))
+    min_band_h = max(4, int(round(4.0 * ys_s)))
+    if h >= split_h:
         rp = ink.sum(1)
         y = 0
         while y < h:
@@ -526,10 +532,10 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median"):
                     gap = 0
                 else:
                     gap += 1
-                    if gap >= 3:
+                    if gap >= min_gap:
                         break
                 ye += 1
-            if last_on - y + 1 >= 4 and int(rp[y:last_on + 1].max()) >= 3:
+            if last_on - y + 1 >= min_band_h and int(rp[y:last_on + 1].max()) >= 3:
                 bands.append((y, last_on + 1))
             y = ye
     if not bands:
@@ -553,7 +559,7 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median"):
         padded = cv2.copyMakeBorder(sub_band, py, py, px, px, cv2.BORDER_CONSTANT, value=bg_val)
         cleaned = tidy(padded)
         nw = int(np.clip(round(cleaned.shape[1] * 32.0 / max(cleaned.shape[0], 1)), 16, 1600))
-        crop_u8 = cv2.resize(cleaned, (nw, 32), interpolation=cv2.INTER_AREA)
+        crop_u8 = cv2.resize(cleaned, (nw, 32), interpolation=cv2.INTER_AREA if cleaned.shape[0] >= 32 else cv2.INTER_CUBIC)
         q = [
             [float(ix0 + bx0 - px), float(iy0 + by0 - py)],
             [float(ix0 + bx1 + px), float(iy0 + by0 - py)],
@@ -587,7 +593,7 @@ def _read_cell_crops(crops, reader, code=None):
     return texts, confs
 
 
-def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None):
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0):
     """Cross-cell分割・罫線除去再読み取り・空白セル補完を含む共通表セル構築。"""
     if not tables:
         return []
@@ -662,13 +668,19 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
             cf = L_or[li]["conf"]
             line_cf[rc] = min(line_cf.get(rc, 1.0), cf)
             m_pad = max(3.5, 0.25 * lh)
-            touches = (
+            near_border = (
                 x0 <= c[4] + m_pad
                 or x1 >= c[6] - m_pad
                 or y0 <= c[5] + m_pad
                 or y1 >= c[7] - m_pad
-                or cf < 0.94
             )
+            strictly_inside = (
+                x0 >= c[4] + 1.5
+                and x1 <= c[6] - 1.5
+                and y0 >= c[5] + 1.5
+                and y1 <= c[7] - 1.5
+            )
+            touches = (cf < 0.94) or (near_border and not (cf >= 0.985 and strictly_inside))
             if touches:
                 line_touch[rc] = True
 
@@ -705,20 +717,20 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                 is_force = bool(meta.get("force"))
                 is_touch = bool(meta.get("touch"))
                 if is_force:
-                    if not (10.0 <= cw <= 420.0 and 10.0 <= ch <= 120.0):
+                    if not (10.0 <= cw <= 420.0 and 10.0 <= ch <= 140.0 * max(1.0, ys_scale)):
                         continue
                     mode = "force"
                 elif is_empty:
-                    if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 96.0):
+                    if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 112.0 * max(1.0, ys_scale)):
                         continue
                     mode = "empty"
                 elif is_touch:
-                    if not (10.0 <= cw <= 300.0 and 10.0 <= ch <= 96.0):
+                    if not (10.0 <= cw <= 300.0 and 10.0 <= ch <= 112.0 * max(1.0, ys_scale)):
                         continue
                     mode = "touch"
                 else:
                     continue
-                parts = clean_cell_crop(gray, x0, y0, x1, y1, pol=pol)
+                parts = clean_cell_crop(gray, x0, y0, x1, y1, pol=pol, ys_scale=ys_scale)
                 for q_b, cr_b in parts:
                     cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
 

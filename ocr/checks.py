@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)   # 行のまとまりを同時に読むためのスレッド(下の _POOL の中から使うので、別に持つ)
 _POOL = ThreadPoolExecutor(8)   # 並列に動かす段のためのスレッド(onnxruntime は計算中に他のスレッドを止めない)
 import numpy as np, cv2, onnxruntime as ort
-from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, merge_scales, need_second, ocr_to_gray, order, ort_opts, second_local, split_stuck
+from ocr_pipe import LineDet, LineReader, crop, crop_restack, fix_vertical, is_tall, map_quad_view, merge_scales, need_second, ocr_to_gray, order, ort_opts, prepare_active_view, second_local, split_stuck
 
 
 def _nz(s):
@@ -353,21 +353,31 @@ class OcrPlus:
         else:
             self.rescore = None
 
-    def __call__(self, bgr, info=None, seal=None, on_orient=None):
+    def __call__(self, bgr, info=None, seal=None, on_orient=None, auto_view=True, det_limit_override=None, seal_bgr=None):
         """seal: SealPlus を渡すと、向きが決まった時点で押印も並行して探す(結果は info["seals"])。
         on_orient: (side, up) -> None を渡すと、向きが決まった時点で呼ばれる(表の先行起動用)。"""
-        info = {} if info is None else info; out = self._run(bgr, info, seal, on_orient=on_orient)
-        if seal is not None and "seals" not in info: t = time.time(); info["seals"] = seal(bgr); info["t_seal"] = time.time() - t   # 行が 1 本も無いページは、向きを変えずに探す
+        info = {} if info is None else info
+        view = prepare_active_view(bgr, self.pol, self.det.limit, 1024) if auto_view else None
+        work_bgr = view["work_bgr"] if view is not None else bgr
+        lim = det_limit_override if det_limit_override is not None else (view["det_limit"] if view is not None else None)
+        s_bgr = bgr if seal_bgr is None else seal_bgr
+        out = self._run(work_bgr, info, seal, on_orient=on_orient, det_limit=lim, seal_bgr=s_bgr)
+        if view is not None and view["is_active"]:
+            for o in out:
+                o["box"] = map_quad_view(o["box"], view)
+            if info.get("dropped"):
+                info["dropped"] = [map_quad_view(q, view) for q in info["dropped"]]
+        if seal is not None and "seals" not in info: t = time.time(); info["seals"] = seal(s_bgr); info["t_seal"] = time.time() - t   # 行が 1 本も無いページは、向きを変えずに探す
         return out
 
-    def _second(self, g, Q):
+    def _second(self, g, Q, limit=None):
         """2 回目の行検出(2 倍の大きさ)。→ (理由, 枠) か None(しなかった)。two_scale: true いつもページ全体 / "auto" 要りそうなページだけ全体 / "local" 縦に長い枠・くっついた枠のまわりだけ / "stuck" くっついた2段枠だけ局所分割"""
         t = time.time()
         if self.two_scale == "stuck":
-            Q_sp = split_stuck(self.det, g, Q); self.t2 += time.time() - t
+            Q_sp = split_stuck(self.det, g, Q, limit=limit); self.t2 += time.time() - t
             return ("stuck", Q_sp) if Q_sp is not None else None
-        if self.two_scale == "local": Q2 = second_local(self.det, g, Q); out = None if Q2 is None else ("always", self.det(g, up=2.0)) if isinstance(Q2, str) else ("local", Q2)
-        else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0)) if why else None
+        if self.two_scale == "local": Q2 = second_local(self.det, g, Q, limit=limit); out = None if Q2 is None else ("always", self.det(g, up=2.0, limit=limit)) if isinstance(Q2, str) else ("local", Q2)
+        else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0, limit=limit)) if why else None
         self.t2 += time.time() - t; return out
 
     def _select_second(self, cs, P, EX, rd0, cf0, raw1, margins):
@@ -390,8 +400,8 @@ class OcrPlus:
         need = [k for k in range(len(cs)) if not bad[k]]
         return bad, need
 
-    def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False):
-        g = ocr_to_gray(bgr, self.pol) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up); why = self._second(g, Q) if self.two_scale else None; Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info.update(side=False, up=False, dropped=[], second_det=why)
+    def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False, det_limit=None, seal_bgr=None):
+        g = ocr_to_gray(bgr, self.pol) if bgr.ndim == 3 else bgr; t = time.time(); Q = self.det(g, up=self.up, limit=det_limit); why = self._second(g, Q, limit=det_limit) if self.two_scale else None; Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q; why = why and why[0]; self.t[0] += time.time() - t; info.update(side=False, up=False, dropped=[], second_det=why)
         if len(Q) == 0: return None
         t = time.time(); bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1); side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum()); G = g; R = Q; W0 = g.shape[1]
         if side: G = np.ascontiguousarray(np.rot90(g, 1)); R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
@@ -414,7 +424,7 @@ class OcrPlus:
                     if x1 > x0: cs[k] = a; vert[k] = True
             info["vertical"] = [len(tall), int(sum(vert))]
         self.t[2] += time.time() - t; info.update(side=bool(side), up=bool(up))
-        fseal = _POOL.submit(seal.oriented, bgr, bool(side), bool(up)) if seal is not None else None
+        fseal = _POOL.submit(seal.oriented, bgr if seal_bgr is None else seal_bgr, bool(side), bool(up)) if seal is not None else None
         if on_orient is not None: on_orient(bool(side), bool(up))
 
         want_margin = bool(self.smart_skip and self.second and self.second_skip is None)
@@ -501,10 +511,10 @@ class OcrPlus:
         info["quality"] = page_quality(out + rec, self.profile["quality"])   # このページがどれだけ苦手そうか(正解なしで分かる目安)
         return out + rec
 
-    def _run(self, bgr, info, seal=None, on_orient=None):
+    def _run(self, bgr, info, seal=None, on_orient=None, det_limit=None, seal_bgr=None):
         """→ [{box, text, conf, p_text, src}](src = "det" 検出した行 / "rec" 抽出漏れの確認で読み足した行)。info に 向き・落とした行 を入れる。"""
         info = {} if info is None else info
-        st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False)
+        st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False, det_limit=det_limit, seal_bgr=seal_bgr)
         return self._run_stage2(st, info)
 
 

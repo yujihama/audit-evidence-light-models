@@ -40,6 +40,22 @@ impl GrayImage {
 }
 
 impl RgbImage {
+    pub fn crop_rect(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Self {
+        let x1 = x1.min(self.w);
+        let y1 = y1.min(self.h);
+        let x0 = x0.min(x1);
+        let y0 = y0.min(y1);
+        let cw = x1 - x0;
+        let ch = y1 - y0;
+        let mut out = vec![0u8; cw * ch * 3];
+        for r in 0..ch {
+            let src = ((y0 + r) * self.w + x0) * 3;
+            let dst = r * cw * 3;
+            out[dst..dst + cw * 3].copy_from_slice(&self.data[src..src + cw * 3]);
+        }
+        Self { w: cw, h: ch, data: out }
+    }
+
     pub fn to_gray(&self) -> GrayImage {
         let n = self.w * self.h;
         let mut out = Vec::with_capacity(n);
@@ -1412,7 +1428,6 @@ pub fn gaussian_blur_u8_sigma2(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-#[cfg(feature = "table")]
 pub fn blur_box_f32(src: &[f32], w: usize, h: usize, kw: usize, kh: usize) -> Vec<f32> {
     let rx0 = kw / 2;
     let rx1 = kw - rx0 - 1;
@@ -1444,4 +1459,185 @@ pub fn blur_box_f32(src: &[f32], w: usize, h: usize, kw: usize, kh: usize) -> Ve
         }
     }
     out
+}
+
+pub fn blur_box_u8(src: &GrayImage, kw: usize, kh: usize) -> GrayImage {
+    let f: Vec<f32> = src.data.iter().map(|&v| v as f32).collect();
+    let bf = blur_box_f32(&f, src.w, src.h, kw, kh);
+    GrayImage {
+        w: src.w,
+        h: src.h,
+        data: bf.into_iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect(),
+    }
+}
+
+pub struct ActiveView {
+    pub is_active: bool,
+    pub work_g: GrayImage,
+    pub rx0: usize,
+    pub ry0: usize,
+    pub rx1: usize,
+    pub ry1: usize,
+    pub rw: usize,
+    pub rh: usize,
+    pub sx: f32,
+    pub sy: f32,
+    pub ys_scale: f32,
+    pub det_limit: usize,
+    pub tf_long: usize,
+}
+
+impl ActiveView {
+    pub fn map_quad(&self, q: &[[f32; 2]; 4]) -> [[f32; 2]; 4] {
+        if !self.is_active {
+            return [
+                [(q[0][0] * 10.0).round() / 10.0, (q[0][1] * 10.0).round() / 10.0],
+                [(q[1][0] * 10.0).round() / 10.0, (q[1][1] * 10.0).round() / 10.0],
+                [(q[2][0] * 10.0).round() / 10.0, (q[2][1] * 10.0).round() / 10.0],
+                [(q[3][0] * 10.0).round() / 10.0, (q[3][1] * 10.0).round() / 10.0],
+            ];
+        }
+        let mut out = [[0.0f32; 2]; 4];
+        for (i, &[x, y]) in q.iter().enumerate() {
+            let ox = self.rx0 as f32 + x * self.sx;
+            let oy = self.ry0 as f32 + y * self.sy;
+            out[i] = [(ox * 10.0).round() / 10.0, (oy * 10.0).round() / 10.0];
+        }
+        out
+    }
+}
+
+pub fn prepare_active_view(g_full: &GrayImage, base_det_limit: usize, base_tf_long: usize) -> ActiveView {
+    let h = g_full.h;
+    let w = g_full.w;
+    let ident = |g: GrayImage| ActiveView {
+        is_active: false,
+        work_g: g,
+        rx0: 0,
+        ry0: 0,
+        rx1: w,
+        ry1: h,
+        rw: w,
+        rh: h,
+        sx: 1.0,
+        sy: 1.0,
+        ys_scale: 1.0,
+        det_limit: base_det_limit,
+        tf_long: base_tf_long,
+    };
+    if h < 64 || w < 64 {
+        return ident(g_full.clone());
+    }
+    let f = (640.0f32 / h.max(w) as f32).min(1.0);
+    let sw = ((w as f32 * f).round() as usize).max(1);
+    let sh = ((h as f32 * f).round() as usize).max(1);
+    let gs = resize_area_u8(g_full, sw, sh);
+    let mut mn = 255u8;
+    let mut mx = 0u8;
+    for &v in &gs.data {
+        if v < mn { mn = v; }
+        if v > mx { mx = v; }
+    }
+    if mx.saturating_sub(mn) < 15 {
+        return ident(g_full.clone());
+    }
+    let gb = blur_box_u8(&gs, 3, 3);
+    let b = adaptive_threshold_mean_inv(&gb, 25, 15);
+    let cl_h = morph_close_bin(&b, sw, sh, 7, 2);
+    let cl_v = morph_close_bin(&b, sw, sh, 2, 7);
+    let b_cl: Vec<u8> = cl_h.iter().zip(cl_v.iter()).map(|(&a, &c)| if a > 0 || c > 0 { 255 } else { 0 }).collect();
+    let (n_cc, lab, st) = connected_components_8(&b_cl, sw, sh);
+    let mut keep_cc = vec![false; n_cc];
+    for i in 1..n_cc {
+        let [_, _, cw, ch, area] = st[i];
+        if area >= 16 && (cw >= 7 || ch >= 7) {
+            keep_cc[i] = true;
+        }
+    }
+    let mut xs_k = Vec::new();
+    let mut ys_k = Vec::new();
+    for y in 0..sh {
+        for x in 0..sw {
+            let l = lab[y * sw + x];
+            if l > 0 && keep_cc[l as usize] {
+                xs_k.push(x as f32);
+                ys_k.push(y as f32);
+            }
+        }
+    }
+    if xs_k.len() < 25 {
+        return ident(g_full.clone());
+    }
+    let qx0 = quantile_f32(&xs_k, 0.002);
+    let qx1 = quantile_f32(&xs_k, 0.998);
+    let qy0 = quantile_f32(&ys_k, 0.002);
+    let qy1 = quantile_f32(&ys_k, 0.998);
+    let pad = (0.025 * h.max(w) as f32).round() as i32;
+    let rx0 = ((qx0 / f).trunc() as i32 - pad).max(0) as usize;
+    let ry0 = ((qy0 / f).trunc() as i32 - pad).max(0) as usize;
+    let rx1 = ((qx1 / f).trunc() as i32 + pad).clamp(0, w as i32) as usize;
+    let ry1 = ((qy1 / f).trunc() as i32 + pad).clamp(0, h as i32) as usize;
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return ident(g_full.clone());
+    }
+    let rw = rx1 - rx0;
+    let rh = ry1 - ry0;
+    let ar = (rw * rh) as f32 / (w * h) as f32;
+    if ar >= 0.50 || rw < 96 || rh < 64 {
+        return ident(g_full.clone());
+    }
+
+    let mut work_g = g_full.crop_rect(rx0, ry0, rx1, ry1);
+    let mut ys_scale = 1.0f32;
+    let mut det_limit = base_det_limit;
+    let mut tf_long = base_tf_long;
+    let asp = rw as f32 / (rh as f32).max(1.0);
+    if rw > rh && asp >= 2.35 && rw >= 600 {
+        let b_roi = adaptive_threshold_mean_inv(&work_g, 25, 15);
+        let lh = morph_open_bin(&b_roi, rw, rh, 21, 1);
+        let lv = morph_open_bin(&b_roi, rw, rh, 1, 21);
+        let chars_b: Vec<u8> = (0..rw * rh)
+            .map(|i| if b_roi[i] > 0 && lh[i] == 0 && lv[i] == 0 { 255 } else { 0 })
+            .collect();
+        let (nc, _, stc) = connected_components_8(&chars_b, rw, rh);
+        let mut chs: Vec<f32> = Vec::new();
+        for i in 1..nc {
+            let [_, _, cw, ch, area] = stc[i];
+            if area >= 8 && (3..=80).contains(&cw) && (3..=80).contains(&ch) {
+                chs.push(ch as f32);
+            }
+        }
+        if chs.len() >= 15 && median_f32(&chs) <= 24.0 {
+            ys_scale = (0.42 * asp).clamp(1.35, 1.75);
+            let nh2 = ((rh as f32 * ys_scale).round() as usize).max(32);
+            work_g = resize_bicubic_u8(&work_g, rw, nh2);
+            let wh2 = work_g.h as f64;
+            let ww2 = work_g.w as f64;
+            let max_px_det = (base_det_limit as f64) * (base_det_limit as f64 * 0.72);
+            det_limit = ((max_px_det * ww2 / wh2.max(1.0)).sqrt().round() as usize)
+                .max(base_det_limit)
+                .min(2240);
+            let max_px_tf = (base_tf_long as f64) * (base_tf_long as f64 * 0.72);
+            tf_long = ((max_px_tf * ww2 / wh2.max(1.0)).sqrt().round() as usize)
+                .max(base_tf_long)
+                .min(1920);
+        }
+    }
+    let sx = rw as f32 / work_g.w as f32;
+    let sy = rh as f32 / work_g.h as f32;
+    ActiveView {
+        is_active: true,
+        work_g,
+        rx0,
+        ry0,
+        rx1,
+        ry1,
+        rw,
+        rh,
+        sx,
+        sy,
+        ys_scale,
+        det_limit,
+        tf_long,
+    }
 }

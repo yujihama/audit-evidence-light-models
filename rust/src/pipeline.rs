@@ -1,8 +1,8 @@
-use crate::det::{merge_scales, need_second, order, quad_w_h, split_stuck, LineDet, Quad};
+use crate::det::{merge_scales, need_second, order, quad_center, quad_w_h, split_stuck_with_limit, LineDet, Quad};
 use crate::imgproc::{
     adaptive_threshold_mean_inv, connected_components_8, dilate_rect_bin, fill_convex_or_poly,
-    median_f32, morph_open_bin, ocr_to_gray, resize_area_u8, rot180_u8, rot90_u8, GrayImage,
-    RgbImage,
+    median_f32, morph_open_bin, ocr_to_gray, prepare_active_view, resize_area_u8, resize_bicubic_u8,
+    rot180_u8, rot90_u8, GrayImage, RgbImage,
 };
 use crate::ort_api::{OrtRuntime, Session};
 use crate::profile::{load_profile, resolve_model_path, Profile};
@@ -272,24 +272,30 @@ impl OcrEngine {
         };
 
         let t_all = Instant::now();
-        let g = ocr_to_gray(rgb, pol);
+        let g_full = ocr_to_gray(rgb, pol);
+        #[cfg(feature = "table")]
+        let base_tf_long = 1024usize;
+        #[cfg(not(feature = "table"))]
+        let base_tf_long = 1024usize;
+        let view = prepare_active_view(&g_full, prof.detect.limit.max(1) as usize, base_tf_long);
+        let g = &view.work_g;
 
         let t0 = Instant::now();
-        let (mut q, _) = b.det.detect(&g, prof.detect.up)?;
+        let (mut q, _) = b.det.detect_with_limit(g, prof.detect.up, view.det_limit)?;
         match &prof.detect.two_scale {
             serde_json::Value::String(s) if s == "stuck" => {
-                if let Some(sp) = split_stuck(&b.det, &g, &q)? {
+                if let Some(sp) = split_stuck_with_limit(&b.det, g, &q, view.det_limit)? {
                     q = sp;
                 }
             }
             serde_json::Value::String(s) if s == "auto" => {
-                if need_second(&g, &q).is_some() {
-                    let (q2, _) = b.det.detect(&g, 2.0)?;
+                if need_second(g, &q).is_some() {
+                    let (q2, _) = b.det.detect_with_limit(g, 2.0, view.det_limit)?;
                     q = merge_scales(&q, &q2);
                 }
             }
             serde_json::Value::Bool(true) => {
-                let (q2, _) = b.det.detect(&g, 2.0)?;
+                let (q2, _) = b.det.detect_with_limit(g, 2.0, view.det_limit)?;
                 q = merge_scales(&q, &q2);
             }
             _ => {}
@@ -367,7 +373,7 @@ impl OcrEngine {
         let side = sum_tall > 0.6 * sum_all;
         let w0 = g.w as f32;
         let (g_or, r_quads): (GrayImage, Vec<Quad>) = if side {
-            let gr = rot90_u8(&g, 1);
+            let gr = rot90_u8(g, 1);
             let rq = q
                 .iter()
                 .map(|qq| {
@@ -639,32 +645,42 @@ impl OcrEngine {
 
         let use_table = do_table && self.table_enabled_at_boot;
         #[cfg(feature = "table")]
-        let (tables_json, table_info_json, ms_tab) = if use_table {
+        let (mut tabs_vec, table_info_json, ms_tab) = if use_table {
             let tt = Instant::now();
             let tf = self.get_table_finder()?;
-            let g_page = rgb.to_gray();
-            let (raw_tables, g_tab, tinfo) = tf.oriented(&g_page, side, up)?;
+            let g_page = if view.is_active {
+                let gw = rgb.crop_rect(view.rx0, view.ry0, view.rx1, view.ry1).to_gray();
+                if g.w != view.rw || g.h != view.rh {
+                    resize_bicubic_u8(&gw, g.w, g.h)
+                } else {
+                    gw
+                }
+            } else {
+                rgb.to_gray()
+            };
+            let (raw_tables, g_tab, tinfo) = tf.oriented_with_long(&g_page, side, up, view.tf_long)?;
             let k_rot = usize::from(side) + if up { 2 } else { 0 };
-            let g_read = if k_rot > 0 { rot90_u8(&g, k_rot) } else { g.clone() };
+            let g_read = if k_rot > 0 { rot90_u8(g, k_rot) } else { g.clone() };
             let ol_input: Vec<(Quad, String, f32)> = reading_order(&all_lines)
                 .iter()
                 .map(|o| {
-                    let rpts = rot_pts_flat(&o.box_quad, k_rot, rgb.w, rgb.h);
+                    let rpts = rot_pts_flat(&o.box_quad, k_rot, g.w, g.h);
                     ([rpts[0], rpts[1], rpts[2], rpts[3]], o.text.clone(), o.conf)
                 })
                 .collect();
-            let (tabs, rec_tab) = finish_tables(
+            let (mut tabs, rec_tab) = finish_tables(
                 &raw_tables,
                 &g_tab,
                 &g_read,
-                rgb.w,
-                rgb.h,
+                g.w,
+                g.h,
                 &ol_input,
                 side,
                 up,
                 Some(&b.read),
                 pol,
                 b.code.as_deref(),
+                view.ys_scale,
             )?;
             for (q_back, txt, cval) in rec_tab {
                 all_lines.push(LineJson {
@@ -685,16 +701,256 @@ impl OcrEngine {
                     vert: false,
                 });
             }
+
+            // Mixed-page local squashed-table de-squash (M2-local)
+            if (view.ys_scale - 1.0).abs() < 1e-3 && !raw_tables.is_empty() {
+                for (ti, rt) in raw_tables.iter().enumerate() {
+                    let tw = rt.box_rect[2] - rt.box_rect[0];
+                    let th = rt.box_rect[3] - rt.box_rect[1];
+                    let row_hs: Vec<f32> = rt.rows.windows(2).map(|w| w[1] - w[0]).collect();
+                    let med_rh = median_f32(&row_hs);
+                    if rt.n_rows >= 4
+                        && rt.n_cols >= 6
+                        && tw / th.max(1.0) >= 2.35
+                        && med_rh > 0.0
+                        && med_rh < 26.0
+                    {
+                        let pad = 16isize;
+                        let sx0 = (rt.box_rect[0].floor() as isize - pad).clamp(0, g_tab.w as isize) as usize;
+                        let sy0 = (rt.box_rect[1].floor() as isize - pad).clamp(0, g_tab.h as isize) as usize;
+                        let sx1 = (rt.box_rect[2].ceil() as isize + pad).clamp(0, g_tab.w as isize) as usize;
+                        let sy1 = (rt.box_rect[3].ceil() as isize + pad).clamp(0, g_tab.h as isize) as usize;
+                        let sw = sx1.saturating_sub(sx0);
+                        let sh = sy1.saturating_sub(sy0);
+                        if sw >= 120 && sh >= 32 {
+                            let ys_loc = (34.0 / med_rh.max(10.0)).clamp(1.35, 1.75);
+                            let sh_up = ((sh as f32 * ys_loc).round() as usize).max(32);
+                            let g_sub_tab = resize_bicubic_u8(&g_tab.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
+                            let g_sub_read = resize_bicubic_u8(&g_read.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
+                            let max_px_det = (prof.detect.limit as f64) * (prof.detect.limit as f64 * 0.72);
+                            let loc_det_lim = ((max_px_det * sw as f64 / (sh_up as f64).max(1.0)).sqrt().round() as usize)
+                                .max(prof.detect.limit.max(1) as usize)
+                                .min(2240);
+                            let max_px_tf = 1024.0f64 * (1024.0 * 0.72);
+                            let loc_tf_long = ((max_px_tf * sw as f64 / (sh_up as f64).max(1.0)).sqrt().round() as usize)
+                                .max(1024)
+                                .min(1920);
+
+                            if let Ok((loc_raw, _)) = tf.find_tables_with_long(&g_sub_tab, loc_tf_long) {
+                                let (mut lq, _) = b.det.detect_with_limit(&g_sub_read, prof.detect.up, loc_det_lim)?;
+                                if let serde_json::Value::String(s) = &prof.detect.two_scale {
+                                    if s == "stuck" {
+                                        if let Some(lsp) = split_stuck_with_limit(&b.det, &g_sub_read, &lq, loc_det_lim)? {
+                                            lq = lsp;
+                                        }
+                                    }
+                                }
+                                let mut l_keep = Vec::new();
+                                let mut l_cs = Vec::new();
+                                for (idx, qq) in lq.iter().enumerate() {
+                                    if let Some(c) = crop(&g_sub_read, qq, pol, false) {
+                                        l_keep.push(idx);
+                                        l_cs.push(c);
+                                    }
+                                }
+                                let mut loc_ol: Vec<(Quad, String, f32)> = Vec::new();
+                                let mut loc_line_jsons: Vec<LineJson> = Vec::new();
+                                let unmap_loc = |qp: &Quad| -> Quad {
+                                    let mapped: Vec<[f32; 2]> = qp
+                                        .iter()
+                                        .map(|&[lx, ly]| [sx0 as f32 + lx, sy0 as f32 + ly / ys_loc])
+                                        .collect();
+                                    let back_pts = rot_pts_flat(&mapped, (4 - k_rot) % 4, g_tab.w, g_tab.h);
+                                    [
+                                        [(back_pts[0][0] * 10.0).round() / 10.0, (back_pts[0][1] * 10.0).round() / 10.0],
+                                        [(back_pts[1][0] * 10.0).round() / 10.0, (back_pts[1][1] * 10.0).round() / 10.0],
+                                        [(back_pts[2][0] * 10.0).round() / 10.0, (back_pts[2][1] * 10.0).round() / 10.0],
+                                        [(back_pts[3][0] * 10.0).round() / 10.0, (back_pts[3][1] * 10.0).round() / 10.0],
+                                    ]
+                                };
+                                if !l_cs.is_empty() {
+                                    let (lp_chk, lex_chk) = b.chk.check(&l_cs)?;
+                                    let lm_outs = b.read.run(&l_cs, false, want_topk)?;
+                                    let mut l_good = Vec::new();
+                                    let mut l_rd = Vec::new();
+                                    let mut l_cf = Vec::new();
+                                    let mut l_mc = Vec::new();
+                                    let mut l_who: Vec<&'static str> = Vec::new();
+                                    let mut l_topks = Vec::new();
+                                    for (k_i, mo) in lm_outs.iter().enumerate() {
+                                        if lp_chk[k_i][2] >= prof.check.drop && mo.conf < prof.check.drop_conf {
+                                            continue;
+                                        }
+                                        let mut min_c = 1.0f32;
+                                        let mut any_nb = false;
+                                        for (&cid, &pr) in mo.raw_ids.iter().zip(mo.raw_probs.iter()) {
+                                            if cid > 0 {
+                                                any_nb = true;
+                                                if pr < min_c {
+                                                    min_c = pr;
+                                                }
+                                            }
+                                        }
+                                        l_good.push(k_i);
+                                        l_rd.push(mo.text.clone());
+                                        l_cf.push(mo.conf);
+                                        l_mc.push(if any_nb { (min_c * 1000.0).round() / 1000.0 } else { 0.0 });
+                                        l_who.push("main");
+                                        l_topks.push(mo.topk.clone());
+                                    }
+                                    if let Some(rs) = &b.rescore {
+                                        if !l_good.is_empty() {
+                                            l_rd = rs.rescore_lines(&l_rd, &l_topks)?;
+                                        }
+                                    }
+                                    if let Some(cspec) = &b.code {
+                                        let mut c_idx = Vec::new();
+                                        let mut c_cr = Vec::new();
+                                        for (j, _) in l_good.iter().enumerate() {
+                                            if l_who[j] == "main" && cspec.eligible(&l_rd[j], l_mc[j]) {
+                                                c_idx.push(j);
+                                                c_cr.push(l_cs[l_good[j]].clone());
+                                            }
+                                        }
+                                        if !c_cr.is_empty() {
+                                            let co = cspec.read.run(&c_cr, false, 0)?;
+                                            for (j, o) in c_idx.into_iter().zip(co) {
+                                                if !o.text.is_empty() && o.conf >= l_cf[j] - 0.02 {
+                                                    l_rd[j] = o.text;
+                                                    l_cf[j] = o.conf;
+                                                    l_who[j] = "code";
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for (j, &k_i) in l_good.iter().enumerate() {
+                                        if l_rd[j].is_empty() {
+                                            continue;
+                                        }
+                                        let qb = lq[l_keep[k_i]];
+                                        loc_ol.push((qb, l_rd[j].clone(), l_cf[j]));
+                                        let script = if lex_chk[k_i][1] >= lex_chk[k_i][2] && lex_chk[k_i][1] >= lex_chk[k_i][3] {
+                                            "日本語"
+                                        } else if lex_chk[k_i][2] >= lex_chk[k_i][3] {
+                                            "英数字"
+                                        } else {
+                                            "その他"
+                                        };
+                                        let is_hand = lex_chk[k_i][0] >= prof.check.p_hand;
+                                        loc_line_jsons.push(LineJson {
+                                            box_quad: unmap_loc(&qb),
+                                            text: l_rd[j].clone(),
+                                            conf: (l_cf[j] * 1000.0).round() / 1000.0,
+                                            p_text: ((1.0 - lp_chk[k_i][2]) * 1000.0).round() / 1000.0,
+                                            src: "det",
+                                            kind: if is_hand { "手書き" } else { "印字" },
+                                            script,
+                                            check: l_cf[j] < prof.check.flag_conf || is_hand || lex_chk[k_i][3] >= 0.5,
+                                            p_ok: None,
+                                            reader: l_who[j],
+                                            agree: None,
+                                            sim: None,
+                                            min_conf: Some(l_mc[j]),
+                                            diff: None,
+                                            vert: false,
+                                        });
+                                    }
+                                }
+                                let (loc_tabs, loc_rec) = finish_tables(
+                                    &loc_raw,
+                                    &g_sub_tab,
+                                    &g_sub_read,
+                                    sw,
+                                    sh_up,
+                                    &loc_ol,
+                                    false,
+                                    false,
+                                    Some(&b.read),
+                                    pol,
+                                    b.code.as_deref(),
+                                    ys_loc,
+                                )?;
+                                if let Some(best_loc) = loc_tabs
+                                    .into_iter()
+                                    .filter(|lt| lt.n_cols >= rt.n_cols)
+                                    .max_by_key(|lt| lt.n_rows * lt.n_cols)
+                                {
+                                    let mut rep = best_loc;
+                                    rep.box_poly = unmap_loc(&rep.box_poly);
+                                    for c in &mut rep.cells {
+                                        c.poly = unmap_loc(&c.poly);
+                                    }
+                                    tabs[ti] = rep;
+
+                                    let bx0 = rt.box_rect[0] - 4.0;
+                                    let by0 = rt.box_rect[1] - 4.0;
+                                    let bx1 = rt.box_rect[2] + 4.0;
+                                    let by1 = rt.box_rect[3] + 4.0;
+                                    all_lines.retain(|o| {
+                                        let rpts = rot_pts_flat(&o.box_quad, k_rot, g.w, g.h);
+                                        let q4 = [rpts[0], rpts[1], rpts[2], rpts[3]];
+                                        let [cx, cy] = quad_center(&q4);
+                                        !(cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
+                                    });
+                                    all_lines.extend(loc_line_jsons);
+                                    for (lq_b, l_txt, l_cf) in loc_rec {
+                                        all_lines.push(LineJson {
+                                            box_quad: unmap_loc(&lq_b),
+                                            text: l_txt,
+                                            conf: l_cf,
+                                            p_text: 1.0,
+                                            src: "tab",
+                                            kind: "印字",
+                                            script: "その他",
+                                            check: false,
+                                            p_ok: None,
+                                            reader: "main",
+                                            agree: None,
+                                            sim: None,
+                                            min_conf: Some(l_cf),
+                                            diff: None,
+                                            vert: false,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             (
-                serde_json::to_value(tabs).unwrap(),
+                tabs,
                 serde_json::to_value(tinfo).unwrap(),
                 tt.elapsed().as_secs_f64(),
             )
         } else {
-            (serde_json::json!([]), serde_json::json!({}), 0.0f64)
+            (Vec::new(), serde_json::json!({}), 0.0f64)
+        };
+
+        if view.is_active {
+            for o in &mut all_lines {
+                o.box_quad = view.map_quad(&o.box_quad);
+            }
+            for t in &mut tabs_vec {
+                t.box_poly = view.map_quad(&t.box_poly);
+                for c in &mut t.cells {
+                    c.poly = view.map_quad(&c.poly);
+                }
+            }
+        }
+        let tables_json = if use_table {
+            serde_json::to_value(tabs_vec).unwrap()
+        } else {
+            serde_json::json!([])
         };
         #[cfg(not(feature = "table"))]
         let (tables_json, table_info_json, ms_tab) = {
+            if view.is_active {
+                for o in &mut all_lines {
+                    o.box_quad = view.map_quad(&o.box_quad);
+                }
+            }
             let _ = use_table;
             (serde_json::json!([]), serde_json::json!({}), 0.0f64)
         };

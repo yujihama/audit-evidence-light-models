@@ -1,7 +1,8 @@
 use crate::imgproc::{
     adaptive_threshold_mean_inv, blur_box_f32, connected_components_8, copy_make_border_const,
     dilate_rect_bin, gaussian_blur_u8_sigma2, morph_close_bin, morph_close_u8_rect,
-    morph_open_bin, polar, quantile_f32, resize_area_u8, resize_bilinear_u8, rot90_u8, GrayImage,
+    morph_open_bin, polar, quantile_f32, resize_area_u8, resize_bicubic_u8, resize_bilinear_u8,
+    rot90_u8, GrayImage,
 };
 use crate::ort_api::Session;
 use crate::reader::{tidy, CodeSpecialist, LineReader};
@@ -54,6 +55,9 @@ pub struct RawCell {
 pub struct RawTable {
     pub box_rect: [f32; 4],
     pub quad: Option<[[f32; 2]; 4]>,
+    pub rows: Vec<f32>,
+    #[allow(dead_code)]
+    pub cols: Vec<f32>,
     pub cells: Vec<RawCell>,
     pub n_rows: usize,
     pub n_cols: usize,
@@ -62,6 +66,7 @@ pub struct RawTable {
 
 pub struct TableFinder {
     pub sess: Arc<Session>,
+    #[allow(dead_code)]
     pub long_side: i32,
     pub th_reg: f32,
     pub th_sep: f32,
@@ -223,22 +228,38 @@ impl TableFinder {
         (std::mem::take(&mut res[0]), std::mem::take(&mut res[1]))
     }
 
+    #[allow(dead_code)]
     pub fn oriented(
         &self,
         g_gray: &GrayImage,
         side: bool,
         up: bool,
     ) -> Result<(Vec<RawTable>, GrayImage, TableInfoJson), String> {
+        self.oriented_with_long(g_gray, side, up, self.long_side as usize)
+    }
+
+    pub fn oriented_with_long(
+        &self,
+        g_gray: &GrayImage,
+        side: bool,
+        up: bool,
+        long_side: usize,
+    ) -> Result<(Vec<RawTable>, GrayImage, TableInfoJson), String> {
         let k = usize::from(side) + if up { 2 } else { 0 };
         let g = if k > 0 { rot90_u8(g_gray, k) } else { g_gray.clone() };
-        let (tables, info) = self.find_tables(&g)?;
+        let (tables, info) = self.find_tables_with_long(&g, long_side)?;
         Ok((tables, g, info))
     }
 
+    #[allow(dead_code)]
     pub fn find_tables(&self, g: &GrayImage) -> Result<(Vec<RawTable>, TableInfoJson), String> {
+        self.find_tables_with_long(g, self.long_side as usize)
+    }
+
+    pub fn find_tables_with_long(&self, g: &GrayImage, long_side: usize) -> Result<(Vec<RawTable>, TableInfoJson), String> {
         let h = g.h;
         let w = g.w;
-        let f = self.long_side as f32 / h.max(w).max(1) as f32;
+        let f = long_side as f32 / h.max(w).max(1) as f32;
         let sw = ((w as f32 * f) as usize).max(1);
         let sh = ((h as f32 * f) as usize).max(1);
         let small = resize_area_u8(g, sw, sh);
@@ -492,19 +513,230 @@ impl TableFinder {
             let mut ys: Vec<usize> = Self::peaks(&rp, self.th_sep, 3).into_iter().map(|v| y_a + v).collect();
             let mut xs: Vec<usize> = Self::peaks(&cp, self.th_sep, 3).into_iter().map(|v| x_a + v).collect();
 
+            if self.lines {
+                let x0_2 = (2 * x0).min(sw);
+                let y0_2 = (2 * y0).min(sh);
+                let x1_2 = (2 * (x0 + bw)).min(sw);
+                let y1_2 = (2 * (y0 + bh)).min(sh);
+                let force = cid > 0;
+
+                // _by_lines parity for axis 1 (columns) and axis 0 (rows)
+                for axis in [1usize, 0usize] {
+                    let ps = if axis == 1 { &xs } else { &ys };
+                    let raw: Vec<f32> = if axis == 1 {
+                        if x1_2 <= x0_2 { Vec::new() } else {
+                            let h_sub = (y1_2 - y0_2).max(1) as f32;
+                            (x0_2..x1_2)
+                                .map(|xx| {
+                                    (y0_2..y1_2)
+                                        .filter(|&yy| vl[yy * sw + xx] && (cid == 0 || lab_c[yy * sw + xx] == cid))
+                                        .count() as f32 / h_sub
+                                })
+                                .collect()
+                        }
+                    } else if y1_2 <= y0_2 {
+                        Vec::new()
+                    } else {
+                        let w_sub = (x1_2 - x0_2).max(1) as f32;
+                        (y0_2..y1_2)
+                            .map(|yy| {
+                                (x0_2..x1_2)
+                                    .filter(|&xx| hl[yy * sw + xx] && (cid == 0 || lab_c[yy * sw + xx] == cid))
+                                    .count() as f32 / w_sub
+                            })
+                            .collect()
+                    };
+                    let n = raw.len();
+                    if n >= 8 {
+                        let mut cov = vec![0.0f32; n];
+                        for i in 0..n {
+                            let l = if i > 0 { raw[i - 1] } else { 0.0 };
+                            let r = if i + 1 < n { raw[i + 1] } else { 0.0 };
+                            cov[i] = raw[i].max(l).max(r);
+                        }
+                        let a0 = if axis == 1 { x0 } else { y0 };
+                        let a1 = a0 + if axis == 1 { bw } else { bh };
+                        let mut ln: Vec<f32> = Vec::new();
+                        let mut i = 0usize;
+                        while i < n {
+                            if cov[i] >= 0.6 {
+                                let mut j = i;
+                                while j + 1 < n && cov[j + 1] >= 0.6 {
+                                    j += 1;
+                                }
+                                ln.push((i + j) as f32 / 4.0 + a0 as f32);
+                                i = j + 1;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        let inner_cnt = ln.iter().filter(|&&v| v > a0 as f32 + 4.0 && v < a1 as f32 - 4.0).count();
+                        let pin_cnt = ps.iter().filter(|&&p| p > a0 + 4 && p + 4 < a1).count();
+                        if force || (inner_cnt >= 2 && (inner_cnt as f32) >= 0.6 * (pin_cnt as f32)) {
+                            let mut keep: Vec<usize> = Vec::new();
+                            for &p in ps {
+                                let pf = p as f32;
+                                let hit_ln = ln.iter().any(|&v| (pf - v).abs() <= 3.0);
+                                let outer = !(p > a0 + 4 && p + 4 < a1);
+                                let near_p = {
+                                    let c2 = 2 * p.saturating_sub(a0);
+                                    let s_i = c2.saturating_sub(6).min(n);
+                                    let e_i = (c2 + 7).min(n);
+                                    raw[s_i..e_i].iter().copied().fold(0.0f32, f32::max)
+                                };
+                                let full_p = if axis == 0 {
+                                    let y_a = p.saturating_sub(1);
+                                    let y_b = (p + 2).min(mh);
+                                    let c_b = (x0 + bw).min(mw);
+                                    if c_b > x0 && y_b > y_a {
+                                        (x0..c_b)
+                                            .map(|cc| (y_a..y_b).map(|rr| p_at(1, rr, cc)).fold(0.0f32, f32::max))
+                                            .sum::<f32>() / (c_b - x0) as f32
+                                    } else {
+                                        0.0
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                if hit_ln || outer || near_p >= 0.2 || (axis == 0 && full_p >= 0.8) {
+                                    keep.push(p);
+                                }
+                            }
+                            for &v in &ln {
+                                if v > a0 as f32 + 4.0 && v < a1 as f32 - 4.0 {
+                                    if keep.iter().all(|&p| ((p as f32) - v).abs() > 3.0) {
+                                        keep.push(v.round() as usize);
+                                    }
+                                }
+                            }
+                            keep.sort_unstable();
+                            if axis == 1 {
+                                xs = keep;
+                            } else {
+                                ys = keep;
+                            }
+                        }
+                    }
+                }
+            }
+
             let eg = if cid > 0 { 10 } else { 4 };
             let er = if cid > 0 && noisy { 8 } else { 4 };
-            if ys.is_empty() || ys[0] - y0 > er {
+            if ys.is_empty() || ys[0] > y0 + er {
                 ys.insert(0, y0);
             }
-            if y0 + bh - 1 - *ys.last().unwrap() > er {
-                ys.push(y0 + bh - 1);
+            if *ys.last().unwrap() + er < (y0 + bh).saturating_sub(1) {
+                ys.push((y0 + bh).saturating_sub(1));
             }
-            if xs.is_empty() || xs[0] - x0 > eg {
+            if xs.is_empty() || xs[0] > x0 + eg {
                 xs.insert(0, x0);
             }
-            if x0 + bw - 1 - *xs.last().unwrap() > eg {
-                xs.push(x0 + bw - 1);
+            if *xs.last().unwrap() + eg < (x0 + bw).saturating_sub(1) {
+                xs.push((x0 + bw).saturating_sub(1));
+            }
+
+            // _partial parity for columns (axis == 1)
+            if self.lines && ys.len() >= 2 && xs.len() >= 2 {
+                let x0_2 = (2 * x0).min(sw);
+                let y0_2 = (2 * y0).min(sh);
+                let x1_2 = (2 * (x0 + bw)).min(sw);
+                let y1_2 = (2 * (y0 + bh)).min(sh);
+                let sub_h = y1_2.saturating_sub(y0_2);
+                let sub_w = x1_2.saturating_sub(x0_2);
+                if sub_h >= self.line_len && sub_w >= 8 {
+                    let mut anc: Vec<f32> = ys.iter().map(|&q| 2.0 * (q as f32 - y0 as f32)).collect();
+                    anc.sort_by(|a, b| a.total_cmp(b));
+                    let mut min_d = f32::INFINITY;
+                    for win in anc.windows(2) {
+                        min_d = min_d.min(win[1] - win[0]);
+                    }
+                    let mut tol = if anc.len() > 1 { 6.0f32.min(0.3 * min_d) } else { 6.0f32 };
+                    if noisy {
+                        tol = tol.min(2.0);
+                    }
+                    let cnt: Vec<usize> = (0..sub_w)
+                        .map(|dx| {
+                            (0..sub_h)
+                                .filter(|&dy| {
+                                    let idx = (y0_2 + dy) * sw + (x0_2 + dx);
+                                    vl[idx] && (cid == 0 || lab_c[idx] == cid)
+                                })
+                                .count()
+                        })
+                        .collect();
+                    let mut add_cols: Vec<usize> = Vec::new();
+                    let mut i = 0usize;
+                    while i < sub_w {
+                        if cnt[i] < self.line_len {
+                            i += 1;
+                            continue;
+                        }
+                        let mut j = i;
+                        while j + 1 < sub_w && cnt[j + 1] >= self.line_len {
+                            j += 1;
+                        }
+                        let pm = (i + j) as f32 / 4.0 + x0 as f32;
+                        let sep_ok = xs.iter().chain(add_cols.iter()).all(|&p| (pm - p as f32).abs() > 3.0);
+                        if sep_ok && pm > x0 as f32 + 3.0 && pm < x0 as f32 + sub_w as f32 / 2.0 - 3.0 {
+                            let b_l = i.saturating_sub(1);
+                            let b_r = (j + 2).min(sub_w);
+                            let raw_band: Vec<u8> = (0..sub_h)
+                                .map(|dy| {
+                                    let hit = (b_l..b_r).any(|dx| {
+                                        let idx = (y0_2 + dy) * sw + (x0_2 + dx);
+                                        vl[idx] && (cid == 0 || lab_c[idx] == cid)
+                                    });
+                                    u8::from(hit) * 255
+                                })
+                                .collect();
+                            let band = morph_close_bin(&raw_band, 1, sub_h, 1, 5);
+                            let mut t = 0usize;
+                            while t < sub_h {
+                                if band[t] == 0 {
+                                    t += 1;
+                                    continue;
+                                }
+                                let mut u = t;
+                                while u + 1 < sub_h && band[u + 1] > 0 {
+                                    u += 1;
+                                }
+                                if u - t + 1 >= self.line_len {
+                                    let d_t = anc.iter().map(|&a| (a - t as f32).abs()).fold(f32::INFINITY, f32::min);
+                                    let d_u = anc.iter().map(|&a| (a - u as f32).abs()).fold(f32::INFINITY, f32::min);
+                                    if d_t <= tol && d_u <= tol {
+                                        let q = pm.round() as usize;
+                                        let sc_ok = if noisy {
+                                            let r0 = (y0 + t / 2).min(mh);
+                                            let r1 = (y0 + u / 2 + 1).min(mh);
+                                            let c0_p = q.saturating_sub(1);
+                                            let c1_p = (q + 2).min(mw);
+                                            if r1 > r0 && c1_p > c0_p {
+                                                let s_p: f32 = (r0..r1)
+                                                    .map(|rr| (c0_p..c1_p).map(|cc| p_at(2, rr, cc)).fold(0.0f32, f32::max))
+                                                    .sum();
+                                                (s_p / (r1 - r0) as f32) >= 0.7
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            true
+                                        };
+                                        if sc_ok {
+                                            add_cols.push(q);
+                                            break;
+                                        }
+                                    }
+                                }
+                                t = u + 1;
+                            }
+                        }
+                        i = j + 1;
+                    }
+                    if !add_cols.is_empty() {
+                        xs.extend(add_cols);
+                        xs.sort_unstable();
+                    }
+                }
             }
             if ys.len() < 2 || xs.len() < 2 || (ys.len() - 1) * (xs.len() - 1) < 2 {
                 continue;
@@ -624,6 +856,8 @@ impl TableFinder {
                     (y0 + bh) as f32 * k_scale,
                 ],
                 quad: None,
+                rows: ys.iter().map(|&v| v as f32 * k_scale).collect(),
+                cols: xs.iter().map(|&v| v as f32 * k_scale).collect(),
                 cells,
                 n_rows: nr,
                 n_cols: nc_g,
@@ -906,13 +1140,14 @@ fn erase_border_lines(work: &mut [u8], ink: &mut [bool], w: usize, h: usize, bg_
     }
 }
 
-fn clean_cell_crop(
+pub fn clean_cell_crop(
     gray: &GrayImage,
     x0: f32,
     y0: f32,
     x1: f32,
     y1: f32,
     pol: &str,
+    ys_scale: f32,
 ) -> Vec<([[f32; 2]; 4], GrayImage)> {
     let ext = 2isize;
     let ix0 = (x0.round() as isize - ext).clamp(0, gray.w as isize) as usize;
@@ -985,7 +1220,11 @@ fn clean_cell_crop(
     }
 
     let mut bands: Vec<(usize, usize)> = Vec::new();
-    if h >= 38 {
+    let ys_s = ys_scale.max(1.0);
+    let split_h = (40.0 * ys_s).round() as usize;
+    let min_gap = ((3.0 * ys_s).round() as usize).max(3);
+    let min_band_h = ((4.0 * ys_s).round() as usize).max(4);
+    if h >= split_h {
         let rp: Vec<usize> = (0..h)
             .map(|y| (0..w).filter(|&x| ink[y * w + x]).count())
             .collect();
@@ -1006,14 +1245,14 @@ fn clean_cell_crop(
                     gap = 0;
                 } else {
                     gap += 1;
-                    if gap >= 3 {
+                    if gap >= min_gap {
                         break;
                     }
                 }
                 ye += 1;
             }
             let max_rp = rp[y..=last_on].iter().copied().max().unwrap_or(0);
-            if last_on - y + 1 >= 4 && max_rp >= 3 {
+            if last_on - y + 1 >= min_band_h && max_rp >= 3 {
                 bands.push((y, last_on + 1));
             }
             y = ye;
@@ -1065,7 +1304,11 @@ fn clean_cell_crop(
         let cleaned = tidy(&padded);
         let nw = ((cleaned.w as f32 * 32.0 / cleaned.h.max(1) as f32).round() as usize)
             .clamp(16, 1600);
-        let crop_u8 = resize_area_u8(&cleaned, nw, 32);
+        let crop_u8 = if cleaned.h >= 32 {
+            resize_area_u8(&cleaned, nw, 32)
+        } else {
+            resize_bicubic_u8(&cleaned, nw, 32)
+        };
         let q = [
             [(ix0 + bx0) as f32 - px as f32, (iy0 + by0) as f32 - py as f32],
             [(ix0 + bx1) as f32 + px as f32, (iy0 + by0) as f32 - py as f32],
@@ -1089,6 +1332,7 @@ pub fn finish_tables(
     reader: Option<&LineReader>,
     pol: &str,
     code: Option<&CodeSpecialist>,
+    ys_scale: f32,
 ) -> Result<(Vec<TableJson>, Vec<([[f32; 2]; 4], String, f32)>), String> {
     if tables.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -1205,12 +1449,16 @@ pub fn finish_tables(
                             *cur_cf = cf;
                         }
                         let m_pad = (0.25 * lh).max(3.5);
-                        if lbb[0] <= c.x0 + m_pad
+                        let near_border = lbb[0] <= c.x0 + m_pad
                             || lbb[2] >= c.x1 - m_pad
                             || lbb[1] <= c.y0 + m_pad
-                            || lbb[3] >= c.y1 - m_pad
-                            || cf < 0.94
-                        {
+                            || lbb[3] >= c.y1 - m_pad;
+                        let strictly_inside = lbb[0] >= c.x0 + 1.5
+                            && lbb[2] <= c.x1 - 1.5
+                            && lbb[1] >= c.y0 + 1.5
+                            && lbb[3] <= c.y1 - 1.5;
+                        let touches = cf < 0.94 || (near_border && !(cf >= 0.985 && strictly_inside));
+                        if touches {
                             line_touch.insert(rc, true);
                         }
                     }
@@ -1258,25 +1506,26 @@ pub fn finish_tables(
                 let ch = c.y1 - c.y0;
                 let meta = cell_meta[ti].get(&(c.r0, c.c0)).cloned().unwrap_or_default();
                 let is_empty = grids[ti][c.r0][c.c0].is_empty();
+                let ys_s = ys_scale.max(1.0);
                 let mode = if meta.force {
-                    if !(10.0..=420.0).contains(&cw) || !(10.0..=120.0).contains(&ch) {
+                    if !(10.0..=420.0).contains(&cw) || !(10.0..=(140.0 * ys_s)).contains(&ch) {
                         continue;
                     }
                     Mode::Force
                 } else if is_empty {
-                    if !(10.0..=340.0).contains(&cw) || !(10.0..=96.0).contains(&ch) {
+                    if !(10.0..=340.0).contains(&cw) || !(10.0..=(112.0 * ys_s)).contains(&ch) {
                         continue;
                     }
                     Mode::Empty
                 } else if meta.touch {
-                    if !(10.0..=300.0).contains(&cw) || !(10.0..=96.0).contains(&ch) {
+                    if !(10.0..=300.0).contains(&cw) || !(10.0..=(112.0 * ys_s)).contains(&ch) {
                         continue;
                     }
                     Mode::Touch
                 } else {
                     continue;
                 };
-                for (q_b, cr_b) in clean_cell_crop(g_read, c.x0, c.y0, c.x1, c.y1, pol) {
+                for (q_b, cr_b) in clean_cell_crop(g_read, c.x0, c.y0, c.x1, c.y1, pol, ys_scale) {
                     cands.push(CandBand {
                         ti,
                         r0: c.r0,

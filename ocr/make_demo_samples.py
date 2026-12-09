@@ -795,6 +795,181 @@ def make_08_sideways_log(fd, rng):
     return cv2.rotate(arr, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
 
+def _squash_v(rgb_u8, yscale):
+    H, W = rgb_u8.shape[:2]
+    nh = max(32, int(round(H * float(yscale))))
+    return cv2.resize(rgb_u8, (W, nh), interpolation=cv2.INTER_AREA)
+
+
+WIDE_TABLE_SPECS = {
+    "09_wide_squashed_strip.jpg": {
+        "headers": ["伝票番号", "計上日", "部門", "勘定科目", "補助科目", "取引先コード", "取引先名", "摘要・品目", "税率", "税抜金額", "消費税", "税込金額"],
+        "rows": [
+            ["JNL-261101", "2026/11/02", "営業1", "外注加工費", "システム改修", "V-1042", "東日本システム株式会社", "基幹会計インターフェース改修費", "10%", "420,000", "42,000", "462,000"],
+            ["JNL-261102", "2026/11/05", "物流2", "荷造運賃", "定期便運賃", "V-2088", "北海トランスポート株式会社", "札幌〜仙台 定期幹線輸送 (10月分)", "10%", "185,500", "18,550", "204,050"],
+            ["JNL-261103", "2026/11/08", "総務", "消耗品費", "事務用品", "V-3310", "東京オフィスサプライ(株)", "監査証憑保管用バインダー 120冊", "10%", "64,800", "6,480", "71,280"],
+            ["JNL-261104", "2026/11/12", "製造1", "仕入高", "精密部品", "V-4019", "信州精機工業株式会社", "ベアリング組立ユニット B-402", "10%", "930,000", "93,000", "1,023,000"],
+            ["JNL-261105", "2026/11/15", "情報", "通信費", "クラウド", "V-5107", "クラウドネットサービス(株)", "バックアップストレージ利用料 11月", "10%", "128,000", "12,800", "140,800"],
+            ["JNL-261106", "2026/11/19", "営業2", "会議費", "社外打合", "V-6004", "丸の内ビジネスラウンジ", "四半期販売代理店会議 会場使用料", "10%", "48,000", "4,800", "52,800"],
+            ["JNL-261107", "2026/11/24", "品質", "修繕費", "校正点検", "V-7215", "京葉計測メンテナンス(株)", "恒温槽・トルク検査装置 年次校正", "10%", "215,000", "21,500", "236,500"],
+            ["JNL-261108", "2026/11/28", "総務", "新聞図書費", "法令資料", "V-8091", "日本監査法規出版株式会社", "内部統制実務ガイド2026 追録版", "8%", "18,000", "1,440", "19,440"],
+        ],
+    },
+    "10_wide_crushed_ledger.jpg": {
+        "headers": ["No", "資産ID", "取得日", "拠点", "管理部門", "資産区分", "品名・型番", "数量", "単位", "取得価額", "期首帳簿価額", "当期償却額", "期末帳簿価額"],
+        "rows": [
+            ["1", "FA-1001", "2022/04/01", "東京", "情報シス", "工具器具", "ラックマウントサーバ SR-840", "2", "台", "2,400,000", "1,248,000", "480,000", "768,000"],
+            ["2", "FA-1002", "2022/07/15", "東京", "総務部", "建物付属", "入退室認証セキュリティゲート", "1", "式", "1,800,000", "1,320,000", "180,000", "1,140,000"],
+            ["3", "FA-1003", "2023/01/10", "横浜", "第1製造", "機械装置", "CNC精密フライス加工機 MX-50", "1", "台", "8,500,000", "6,800,000", "850,000", "5,950,000"],
+            ["4", "FA-1004", "2023/04/03", "大阪", "西日本営業", "車両運搬", "ハイブリッド営業車 PR-204", "3", "台", "6,300,000", "4,200,000", "1,050,000", "3,150,000"],
+            ["5", "FA-1005", "2023/06/20", "名古屋", "物流センタ", "機械装置", "自動梱包結束ライン PK-910", "1", "式", "4,200,000", "3,150,000", "420,000", "2,730,000"],
+            ["6", "FA-1006", "2023/09/01", "福岡", "品質保証", "工具器具", "高精度三次元測定器 QM-300", "1", "台", "3,600,000", "2,520,000", "720,000", "1,800,000"],
+            ["7", "FA-1007", "2024/02/12", "東京", "経理財務", "ソフトウェア", "連結決算・証憑管理システム", "1", "式", "5,000,000", "4,000,000", "1,000,000", "3,000,000"],
+            ["8", "FA-1008", "2024/05/08", "仙台", "東北支店", "工具器具", "高速両面ドキュメントスキャナ", "4", "台", "640,000", "512,000", "128,000", "384,000"],
+            ["9", "FA-1009", "2024/08/19", "札幌", "北海道倉庫", "車両運搬", "電動フォークリフト FL-15E", "2", "台", "3,200,000", "2,666,667", "533,333", "2,133,334"],
+            ["10", "FA-1010", "2024/11/01", "横浜", "第2製造", "機械装置", "外観検査カメラユニット VC-80", "2", "組", "1,900,000", "1,583,334", "316,667", "1,266,667"],
+            ["11", "FA-1011", "2025/01/20", "大阪", "総務課", "工具器具", "防災無停電電源装置 UPS-6K", "2", "台", "920,000", "797,333", "184,000", "613,333"],
+            ["12", "FA-1012", "2025/04/01", "東京", "開発部", "工具器具", "検証用GPUワークステーション", "3", "台", "2,100,000", "2,100,000", "420,000", "1,680,000"],
+        ],
+    },
+    "11_wide_fax_squashed_slip.jpg": {
+        "headers": ["伝票No", "納入日", "倉庫", "品目コード", "品名・仕様", "発注数", "検収数", "単位", "単価", "金額(税抜)"],
+        "rows": [
+            ["DLV-8801", "2026/11/10", "東雲A", "MAT-4012", "耐熱アルミフレーム 2000mm", "120", "120", "本", "1,450", "174,000"],
+            ["DLV-8802", "2026/11/11", "東雲A", "MAT-4018", "防振ゴムマウント M8標準", "400", "400", "個", "280", "112,000"],
+            ["DLV-8803", "2026/11/12", "大黒B", "ELC-1095", "シールド制御ケーブル 30m巻", "25", "25", "巻", "6,800", "170,000"],
+            ["DLV-8804", "2026/11/14", "大黒B", "ELC-1102", "端子台ブロック 12極 DIN対応", "180", "180", "個", "520", "93,600"],
+            ["DLV-8805", "2026/11/15", "堺C", "PKG-3004", "緩衝材入りダンボール 140サイズ", "600", "600", "枚", "195", "117,000"],
+            ["DLV-8806", "2026/11/18", "堺C", "PKG-3099", "バーコード管理ラベル 強粘着", "50", "50", "巻", "1,240", "62,000"],
+            ["DLV-8807", "2026/11/21", "小牧D", "SAF-7021", "静電気対策作業手袋 Lサイズ", "300", "300", "双", "340", "102,000"],
+            ["DLV-8808", "2026/11/25", "小牧D", "MNT-9040", "産業用エアフィルタ 交換エレメント", "40", "40", "個", "4,100", "164,000"],
+        ],
+    },
+}
+
+
+def _paste_a4_top(fd, page_w, page_h, table_rgb, title, subtitle, y_tbl=120, paste_w=1530, squash_v=0.42, skew_deg=0.0):
+    """A4 白紙ページの上部に横長・縦潰れ表を貼り付け、下部大半を余白にする。"""
+    bg = np.full((page_h, page_w, 3), 252, np.uint8)
+    pil_bg = Image.fromarray(bg)
+    dp = ImageDraw.Draw(pil_bg)
+    f_t = _load_font(fd, "BIZUDGothic-Bold.ttf", 24)
+    f_s = _load_font(fd, "BIZUDGothic-Regular.ttf", 15)
+    dp.text((62, 46), title, font=f_t, fill=(24, 26, 32))
+    dp.text((62, 78), subtitle, font=f_s, fill=(70, 74, 82))
+    bg = np.array(pil_bg, np.uint8)
+
+    th, tw = table_rgb.shape[:2]
+    nw = int(paste_w)
+    nh = max(48, int(round(th * (nw / float(tw)) * squash_v)))
+    squashed = cv2.resize(table_rgb, (nw, nh), interpolation=cv2.INTER_AREA)
+    x0 = (page_w - nw) // 2
+    y1 = min(page_h - 40, y_tbl + nh)
+    bg[y_tbl:y1, x0:x0 + nw] = squashed[:y1 - y_tbl, :]
+    if abs(skew_deg) > 0.05:
+        bg = _skew_rgb(bg, skew_deg, bg=252)
+    return bg
+
+
+def make_09_wide_squashed_strip(fd, rng):
+    spec = WIDE_TABLE_SPECS["09_wide_squashed_strip.jpg"]
+    W, H = 2360, 490
+    im = Image.new("RGB", (W, H), (252, 252, 250))
+    d = ImageDraw.Draw(im)
+    f_hdr = _load_font(fd, "BIZUDGothic-Bold.ttf", 21)
+    f_cell = _load_font(fd, "BIZUDGothic-Regular.ttf", 21)
+    f_code = _load_font(fd, "MPLUS1Code_wght.ttf", 21)
+
+    col_w = [156, 138, 108, 170, 174, 150, 322, 420, 104, 160, 146, 170]  # sum=2218
+    row_h = [54] + [48] * len(spec["rows"])  # sum=438
+    cf = {}
+    for r in range(len(spec["rows"])):
+        for c in (0, 1, 5, 8, 9, 10, 11):
+            cf[(r, c)] = f_code
+    _draw_table(
+        d, 70, 32, col_w, row_h,
+        spec["headers"], spec["rows"], f_hdr, f_cell,
+        cell_fonts=cf, align_right_cols=(8, 9, 10, 11),
+    )
+    a4 = _paste_a4_top(
+        fd, 1654, 2339, np.array(im, np.uint8),
+        "証憑添付資料: 会計仕訳明細データ抜粋 (12列横長)",
+        "出力形式: 横ワイド表を A4 縦用紙へ縦圧縮貼付 (下部余白)",
+        y_tbl=115, paste_w=1550, squash_v=0.78,
+    )
+    a4 = cv2.GaussianBlur(a4, (0, 0), 0.30)
+    return _apply_gray_op(a4, NS.grain, rng)
+
+
+def make_10_wide_crushed_ledger(fd, rng):
+    spec = WIDE_TABLE_SPECS["10_wide_crushed_ledger.jpg"]
+    W, H = 2380, 680
+    im = Image.new("RGB", (W, H), (251, 251, 249))
+    d = ImageDraw.Draw(im)
+    f_hdr = _load_font(fd, "BIZUDGothic-Bold.ttf", 20)
+    f_cell = _load_font(fd, "BIZUDGothic-Regular.ttf", 20)
+    f_code = _load_font(fd, "MPLUS1Code_wght.ttf", 20)
+
+    col_w = [82, 126, 142, 102, 152, 162, 392, 78, 78, 190, 218, 206, 218]  # sum=2146
+    row_h = [48] + [46] * len(spec["rows"])  # sum=600
+    cf = {}
+    for r in range(len(spec["rows"])):
+        for c in (0, 1, 2, 7, 9, 10, 11, 12):
+            cf[(r, c)] = f_code
+    _draw_table(
+        d, 116, 40, col_w, row_h,
+        spec["headers"], spec["rows"], f_hdr, f_cell,
+        cell_fonts=cf, align_right_cols=(0, 7, 9, 10, 11, 12),
+    )
+    a4 = _paste_a4_top(
+        fd, 1654, 2339, np.array(im, np.uint8),
+        "固定資産台帳・当期減価償却明細 (2026年度上期 監査提出資料)",
+        "対象法人: 日本精密システム株式会社  |  単位: 円  |  横13列・縮小貼付ページ",
+        y_tbl=115, paste_w=1554, squash_v=0.80, skew_deg=0.20,
+    )
+    a4 = cv2.GaussianBlur(a4, (0, 0), 0.25)
+    return _apply_gray_op(a4, NS.grain, rng)
+
+
+def make_11_wide_fax_squashed_slip(fd, rng):
+    spec = WIDE_TABLE_SPECS["11_wide_fax_squashed_slip.jpg"]
+    W, H = 2280, 560
+    im = Image.new("RGB", (W, H), (250, 250, 248))
+    d = ImageDraw.Draw(im)
+    f_hdr = _load_font(fd, "BIZUDGothic-Bold.ttf", 20)
+    f_cell = _load_font(fd, "BIZUDGothic-Regular.ttf", 20)
+    f_code = _load_font(fd, "MPLUS1Code_wght.ttf", 20)
+
+    col_w = [180, 174, 124, 194, 560, 128, 128, 96, 160, 256]  # sum=2000
+    rows_plus = spec["rows"] + [["合計 (税抜)", "", "", "", "", "", "", "", "", "994,600"]]
+    row_h = [50] + [48] * len(rows_plus)  # sum=530
+    merged = {len(rows_plus): [(0, 9, "小計・検収金額合計 (税抜)"), (9, 1, "994,600")]}
+    cf = {}
+    for r in range(len(spec["rows"])):
+        for c in (0, 1, 3, 5, 6, 8, 9):
+            cf[(r, c)] = f_code
+    _draw_table(
+        d, 140, 18, col_w, row_h,
+        spec["headers"], rows_plus, f_hdr, f_cell,
+        merged_rows=merged, cell_fonts=cf, align_right_cols=(5, 6, 8, 9),
+    )
+    a4 = _paste_a4_top(
+        fd, 2339, 1654, np.array(im, np.uint8),
+        "納品検収集計表 (FAX縦縮み・A4横上段貼付控 / 2026年11月度)",
+        "送信元: 東亜資材流通株式会社  第一物流センター  FAX: 03-4412-0891",
+        y_tbl=115, paste_w=2200, squash_v=0.56,
+    )
+    g = cv2.cvtColor(a4, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    h, w = g.shape
+    fld = NS.field(rng, h, w, 5)
+    g = 255.0 - (255.0 - g) * (0.82 + 0.18 * fld)
+    sm = rng.random((h, w)) < 0.004
+    g[sm] = np.where(rng.random(sm.sum()) < 0.65, rng.uniform(60, 130), 246.0)
+    g = cv2.GaussianBlur(g, (0, 0), 0.35)
+    arr = cv2.cvtColor(np.clip(g, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2RGB)
+    return _apply_gray_op(arr, NS.grain, rng)
+
+
 PRESETS = [
     ("01_print.jpg", make_01_print, 86),
     ("02_handwritten.jpg", make_02_handwritten, 84),
@@ -804,6 +979,9 @@ PRESETS = [
     ("06_seals_upside_down.jpg", make_06_upside_down, 36),
     ("07_dark_skewed_photo.jpg", make_07_dark_photo, 78),
     ("08_sideways_log.jpg", make_08_sideways_log, 82),
+    ("09_wide_squashed_strip.jpg", make_09_wide_squashed_strip, 78),
+    ("10_wide_crushed_ledger.jpg", make_10_wide_crushed_ledger, 76),
+    ("11_wide_fax_squashed_slip.jpg", make_11_wide_fax_squashed_slip, 68),
 ]
 
 
@@ -811,12 +989,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(HERE, "demo_samples"))
     ap.add_argument("--seed", type=int, default=20261207)
+    ap.add_argument("--only", default="", help="カンマ区切りまたは部分一致フィルタ")
     args = ap.parse_args()
 
     fd = _font_dir()
     rng = np.random.default_rng(args.seed)
     os.makedirs(args.out, exist_ok=True)
+    pats = [p.strip() for p in args.only.split(",") if p.strip()] if args.only else []
     for fn, builder, qual in PRESETS:
+        if pats and not any(p in fn for p in pats):
+            continue
         rgb = builder(fd, rng)
         out_path = os.path.join(args.out, fn)
         _save_jpg(out_path, rgb, quality=qual)
