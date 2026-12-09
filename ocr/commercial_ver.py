@@ -517,6 +517,7 @@ def train_ver_clean(data_prefix, main_onnx, second_onnx, out_dir, epochs=8, bs=1
         )
     )
     torch.onnx.export(w, sample, onnx_path, input_names=names, output_names=["p"], dynamic_axes=dyn, opset_version=17, dynamo=False)
+    open(os.path.join(out_dir, "chars.txt"), "w", encoding="utf-8").write(c_main + "\n")
     print("V4_CLEAN_DONE", onnx_path, flush=True)
     return onnx_path
 
