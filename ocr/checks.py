@@ -168,9 +168,50 @@ class Router:
     v3 は 行の切り抜き + 主の読み手と 2 人目の読み手のコマごとの読みと自信 を見る(train_ver3.py で学習、export_ver.py で書き出し)。"""
     MAXW = 640   # v3 は行の先頭 640 画素までを見る(学習のときと同じ)
 
+    @staticmethod
+    def _probe_max_idx(sess, field, hint):
+        feed = {
+            "image": np.ones((1, 1, 32, 16), np.float32),
+            "idx": np.zeros((1, 8), np.int64),
+            "conf": np.zeros((1, 8), np.float32),
+            "mask": np.ones((1, 8), np.float32),
+            "idx2": np.zeros((1, 8), np.int64),
+            "conf2": np.zeros((1, 8), np.float32),
+            "ex": np.zeros((1, 2), np.float32),
+        }
+        feed[field][0, 0] = hint
+        try:
+            sess.run(None, feed)
+            return hint
+        except Exception:
+            pass
+        lo, hi = 1, max(hint, 8192)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            feed[field][0, 0] = mid
+            try:
+                sess.run(None, feed)
+                lo = mid
+            except Exception:
+                hi = mid - 1
+        return lo
+
     def __init__(self, ver_onnx, hard_onnx, chars, chars2, threads=4, tau=0.5, pool=None, fix=False, words=None):
         so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(ver_onnx, so, providers=["CPUExecutionProvider"]); self.hard = LineReader(hard_onnx, threads, fix=fix, pool=pool, words=words); self.tau = tau
-        pos = {c: i + 1 for i, c in enumerate(chars)}; self.map = np.array([0] + [pos.get(c, len(chars) + 1) for c in chars2], np.int64)   # 2 人目の字種の番号を、主の読み手の番号に直す
+        vc_path = os.path.join(os.path.dirname(os.path.abspath(ver_onnx)), "chars.txt")
+        if os.path.exists(vc_path):
+            vchars = open(vc_path, encoding="utf-8").read().rstrip("\n")
+        else:
+            mx = self._probe_max_idx(self.sess, "idx", len(chars) + 1)
+            g3_clean_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "g3f_clean", "chars.txt")
+            vchars = open(g3_clean_p, encoding="utf-8").read().rstrip("\n") if (mx == 3354 and os.path.exists(g3_clean_p)) else chars[:max(1, mx - 1)]
+        max_i1 = self._probe_max_idx(self.sess, "idx", len(vchars) + 1)
+        max_i2 = self._probe_max_idx(self.sess, "idx2", len(vchars) + 1)
+        unk1 = min(len(vchars) + 1, max_i1)
+        unk2 = min(len(vchars) + 1, max_i2)
+        pos = {c: i + 1 for i, c in enumerate(vchars)}
+        self.map1 = np.array([0] + [min(pos.get(c, unk1), max_i1) for c in chars], np.int64)
+        self.map = np.array([0] + [min(pos.get(c, unk2), max_i2) for c in chars2], np.int64)   # 主・2 人目の字種番号を ver.onnx 学習時の語彙番号へ安全に変換する
 
     def score(self, cs, raw, raw2, t1, t2):
         """cs: 行の切り抜き、raw / raw2: 主・2 人目の(字種の番号, 自信)(コマごと)、t1 / t2: 主・2 人目の読み → 正しく読めた確率 [N]"""
@@ -178,7 +219,7 @@ class Router:
         for s in range(0, len(o), 64):
             ids = o[s:s + 64]; W = (min(max(cs[i].shape[1] for i in ids), self.MAXW) + 15) // 16 * 16; T = W // 2; B = len(ids); x = np.ones((B, 1, 32, W), np.float32); idx = np.zeros((B, T), np.int64); cf = np.zeros((B, T), np.float32); mk = np.zeros((B, T), np.float32); i2 = np.zeros((B, T), np.int64); c2 = np.zeros((B, T), np.float32); ex = np.zeros((B, 2), np.float32)
             for k, i in enumerate(ids):
-                a = cs[i][:, :W]; np.multiply(a, inv255, out=x[k, 0, :, :a.shape[1]], casting="unsafe"); n = min(T, len(raw[i][0])); idx[k, :n] = raw[i][0][:n]; cf[k, :n] = np.round(raw[i][1][:n] * 255) / 255.0; mk[k, :n] = 1
+                a = cs[i][:, :W]; np.multiply(a, inv255, out=x[k, 0, :, :a.shape[1]], casting="unsafe"); n = min(T, len(raw[i][0])); idx[k, :n] = self.map1[raw[i][0][:n]]; cf[k, :n] = np.round(raw[i][1][:n] * 255) / 255.0; mk[k, :n] = 1
                 b = np.repeat(self.map[raw2[i][0]], 2)[:T]; i2[k, :len(b)] = b; c2[k, :len(b)] = np.round(np.repeat(raw2[i][1], 2)[:T] * 255) / 255.0; u, v = _wn(t1[i]), _wn(t2[i]); ex[k] = [float(u == v), _sim(u, v)]   # 2 人目は 4 画素に 1 コマなので、2 倍に引き伸ばして主のコマに合わせる
             p[ids] = self.sess.run(None, {"image": x, "idx": idx, "conf": cf, "mask": mk, "idx2": i2, "conf2": c2, "ex": ex})[0]
         return p

@@ -48,6 +48,10 @@ pub struct OrtModelMetadata {
 pub struct OrtAllocator {
     _unused: [u8; 0],
 }
+#[repr(C)]
+pub struct OrtArenaCfg {
+    _unused: [u8; 0],
+}
 
 #[repr(C)]
 struct OrtApiBase {
@@ -80,6 +84,7 @@ const SLOT_CAST_TYPE_INFO_TO_TENSOR_INFO: usize = 55;
 const SLOT_GET_DIMENSIONS_COUNT: usize = 61;
 const SLOT_GET_DIMENSIONS: usize = 62;
 const SLOT_GET_TENSOR_TYPE_AND_SHAPE: usize = 65;
+const SLOT_CREATE_MEMORY_INFO: usize = 68;
 const SLOT_CREATE_CPU_MEMORY_INFO: usize = 69;
 const SLOT_ALLOCATOR_FREE: usize = 76;
 const SLOT_GET_ALLOCATOR_DEFAULT: usize = 78;
@@ -95,6 +100,9 @@ const SLOT_SESSION_GET_MODEL_METADATA: usize = 111;
 const SLOT_METADATA_LOOKUP_CUSTOM: usize = 116;
 const SLOT_RELEASE_MODEL_METADATA: usize = 118;
 const SLOT_ADD_SESSION_CONFIG_ENTRY: usize = 130;
+const SLOT_CREATE_AND_REGISTER_ALLOCATOR: usize = 144;
+const SLOT_RELEASE_ARENA_CFG: usize = 157;
+const SLOT_CREATE_ARENA_CFG_V2: usize = 164;
 
 const ONNX_TENSOR_FLOAT: u32 = 1;
 const ONNX_TENSOR_INT64: u32 = 7;
@@ -110,6 +118,8 @@ pub struct OrtRuntime {
     env: *mut OrtEnv,
     mem_info: *mut OrtMemoryInfo,
     allocator: *mut OrtAllocator,
+    env_arena_registered: bool,
+    lowmem_mode: String,
 }
 
 unsafe impl Send for OrtRuntime {}
@@ -148,6 +158,7 @@ impl OrtRuntime {
 
     pub fn new(dylib_path: Option<&Path>) -> Result<Arc<Self>, String> {
         let path = Self::find_dylib(dylib_path)?;
+        let lowmem_mode = std::env::var("OCR_LOWMEM").unwrap_or_else(|_| "1".to_string());
         unsafe {
             let lib = Library::new(&path).map_err(|e| format!("Failed to load {:?}: {e}", path))?;
             let get_base: libloading::Symbol<unsafe extern "C" fn() -> *const OrtApiBase> =
@@ -185,12 +196,48 @@ impl OrtRuntime {
             let st = get_alloc(&mut allocator);
             Self::check_raw(api, st)?;
 
+            // Register a single shared, bounded CPU environment arena matching Python ocr_pipe.py (_ensure_env_arena)
+            let mut env_arena_registered = false;
+            if lowmem_mode != "0" && lowmem_mode != "2" && lowmem_mode != "strict" {
+                let create_mem_named: unsafe extern "C" fn(*const c_char, i32, i32, i32, *mut *mut OrtMemoryInfo) -> *mut OrtStatus =
+                    std::mem::transmute(*api.add(SLOT_CREATE_MEMORY_INFO));
+                let rel_mem: unsafe extern "C" fn(*mut OrtMemoryInfo) =
+                    std::mem::transmute(*api.add(SLOT_RELEASE_MEMORY_INFO));
+                let create_arena_v2: unsafe extern "C" fn(*const *const c_char, *const usize, usize, *mut *mut OrtArenaCfg) -> *mut OrtStatus =
+                    std::mem::transmute(*api.add(SLOT_CREATE_ARENA_CFG_V2));
+                let rel_arena: unsafe extern "C" fn(*mut OrtArenaCfg) =
+                    std::mem::transmute(*api.add(SLOT_RELEASE_ARENA_CFG));
+                let reg_alloc: unsafe extern "C" fn(*mut OrtEnv, *const OrtMemoryInfo, *const OrtArenaCfg) -> *mut OrtStatus =
+                    std::mem::transmute(*api.add(SLOT_CREATE_AND_REGISTER_ALLOCATOR));
+
+                let cpu_name = CString::new("Cpu").unwrap();
+                let mut arena_mi: *mut OrtMemoryInfo = ptr::null_mut();
+                if Self::check_raw(api, create_mem_named(cpu_name.as_ptr(), 0 /* OrtArenaAllocator */, 0, 0 /* OrtMemTypeDefault */, &mut arena_mi)).is_ok() && !arena_mi.is_null() {
+                    let k0 = CString::new("arena_extend_strategy").unwrap();
+                    let k1 = CString::new("initial_chunk_size_bytes").unwrap();
+                    let k2 = CString::new("max_power_of_two_extend_bytes").unwrap();
+                    let k3 = CString::new("max_dead_bytes_per_chunk").unwrap();
+                    let keys = [k0.as_ptr(), k1.as_ptr(), k2.as_ptr(), k3.as_ptr()];
+                    let vals: [usize; 4] = [0, 1024 * 1024, 32 * 1024 * 1024, 8 * 1024 * 1024];
+                    let mut acfg: *mut OrtArenaCfg = ptr::null_mut();
+                    if Self::check_raw(api, create_arena_v2(keys.as_ptr(), vals.as_ptr(), 4, &mut acfg)).is_ok() && !acfg.is_null() {
+                        if Self::check_raw(api, reg_alloc(env, arena_mi, acfg)).is_ok() {
+                            env_arena_registered = true;
+                        }
+                        rel_arena(acfg);
+                    }
+                    rel_mem(arena_mi);
+                }
+            }
+
             Ok(Arc::new(Self {
                 _lib: lib,
                 api,
                 env,
                 mem_info,
                 allocator,
+                env_arena_registered,
+                lowmem_mode,
             }))
         }
     }
@@ -260,15 +307,27 @@ impl Session {
 
             let add_cfg: unsafe extern "C" fn(*mut OrtSessionOptions, *const c_char, *const c_char) -> *mut OrtStatus =
                 rt.slot(SLOT_ADD_SESSION_CONFIG_ENTRY);
-            for (k, v) in [
-                ("session.intra_op.allow_spinning", "0"),
-                ("session.inter_op.allow_spinning", "0"),
-            ] {
-                let ck = CString::new(k).unwrap();
-                let cv = CString::new(v).unwrap();
-                rt.check(add_cfg(opts, ck.as_ptr(), cv.as_ptr()))?;
+            if std::env::var("ORT_SPIN").unwrap_or_else(|_| "0".into()) != "1" {
+                for (k, v) in [
+                    ("session.intra_op.allow_spinning", "0"),
+                    ("session.inter_op.allow_spinning", "0"),
+                ] {
+                    let ck = CString::new(k).unwrap();
+                    let cv = CString::new(v).unwrap();
+                    rt.check(add_cfg(opts, ck.as_ptr(), cv.as_ptr()))?;
+                }
             }
-            if !arena {
+            let lm = rt.lowmem_mode.as_str();
+            let use_arena = (lm == "0") || (arena && lm != "2" && lm != "strict");
+            if !use_arena {
+                let dis_arena: unsafe extern "C" fn(*mut OrtSessionOptions) -> *mut OrtStatus =
+                    rt.slot(SLOT_DISABLE_CPU_MEM_ARENA);
+                rt.check(dis_arena(opts))?;
+            } else if lm != "0" && rt.env_arena_registered {
+                let ck = CString::new("session.use_env_allocators").unwrap();
+                let cv = CString::new("1").unwrap();
+                rt.check(add_cfg(opts, ck.as_ptr(), cv.as_ptr()))?;
+            } else if !arena {
                 let dis_arena: unsafe extern "C" fn(*mut OrtSessionOptions) -> *mut OrtStatus =
                     rt.slot(SLOT_DISABLE_CPU_MEM_ARENA);
                 rt.check(dis_arena(opts))?;
