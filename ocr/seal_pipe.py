@@ -14,16 +14,142 @@ class SealPipe:
         self.keep = int(os.environ.get("SEAL_KEEP", 1)) if keep is None else keep; self.th_lo = float(os.environ.get("SEAL_TH_LO", 0)) if th_lo is None else th_lo
         so = ort_opts(threads); self.s1 = ort.InferenceSession(s1, so, providers=["CPUExecutionProvider"]); self.s2 = ort.InferenceSession(s2, so, providers=["CPUExecutionProvider"]); self.long, self.th = long_side, th; self.t = [0.0, 0.0]; self.clean = clean   # clean=False: s2 を動かさずに返す(あとで clean_items() を呼ぶ)
 
+    @staticmethod
+    def _split_1d(m_loc, p_loc):
+        sh, sw = m_loc.shape
+        if sw >= 1.55 * sh and sw >= 16:
+            prof = (p_loc * m_loc).sum(0).astype(np.float32); ax = 1
+        elif sh >= 1.55 * sw and sh >= 16:
+            prof = (p_loc * m_loc).sum(1).astype(np.float32); ax = 0
+        else:
+            return [m_loc]
+        sm = np.convolve(prof, np.array([1, 2, 3, 2, 1], np.float32) / 9.0, mode="same")
+        smax = float(sm.max())
+        if smax <= 0:
+            return [m_loc]
+        n = len(sm)
+        pks = [i for i in range(n) if sm[i] >= 0.35 * smax and sm[i] >= sm[max(i - 1, 0)] and sm[i] >= sm[min(i + 1, n - 1)]]
+        min_sep = max(6, int(0.35 * n))
+        best = None
+        for idx_a in range(len(pks)):
+            for idx_b in range(idx_a + 1, len(pks)):
+                i1, i2 = pks[idx_a], pks[idx_b]
+                if i2 - i1 < min_sep:
+                    continue
+                iv = i1 + int(np.argmin(sm[i1:i2 + 1]))
+                ratio = float(sm[iv]) / max(float(min(sm[i1], sm[i2])), 1e-6)
+                if ratio < 0.72 and (best is None or ratio < best[0]):
+                    best = (ratio, iv)
+        if best is None:
+            return [m_loc]
+        iv = best[1]
+        m1 = m_loc.copy(); m2 = m_loc.copy()
+        if ax == 1:
+            m1[:, iv:] = False; m2[:, :iv] = False
+        else:
+            m1[iv:, :] = False; m2[:iv, :] = False
+        return [m_ for m_ in (m1, m2) if m_.any()]
+
     def __call__(self, bgr):
         """bgr: ページ画像(カラーでも白黒でもよい)。返り値: [{box: [x0, y0, x1, y1](元画像の画素), score, crop: BGR, clean: 白地に印影だけの BGR, strong, level}]"""
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if bgr.ndim == 3 else cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB); H, W = rgb.shape[:2]; f = self.long / max(H, W); small = cv2.resize(rgb, (int(W * f), int(H * f)), interpolation=cv2.INTER_AREA)
         h, w = small.shape[:2]; hp, wp = (h + 31) // 32 * 32, (w + 31) // 32 * 32; x = np.full((1, 3, hp, wp), 1.0, np.float32); x[0, :, :h, :w] = small.transpose(2, 0, 1).astype(np.float32) / 255.0
-        t = time.time(); p = self.s1.run(None, {"image": x})[0][0, 0]; self.t[0] += time.time() - t; n, lab, stats, _ = cv2.connectedComponentsWithStats((p > self.th).astype(np.uint8), connectivity=8); out = []; crops = []; cand = [(lab == k, stats[k]) for k in range(1, n)]
-        if self.th_lo:   # 自信の低い領域も候補に足す(横長の薄いスタンプなど)。th を下げるだけだと隣の印影とつながるので、th を超えた画素を含まない領域だけを足す
-            n2, lab2, stats2, _ = cv2.connectedComponentsWithStats((p > self.th_lo).astype(np.uint8), connectivity=8); hit = set(np.unique(lab2[p > self.th]).tolist()); cand += [(lab2 == k, stats2[k]) for k in range(1, n2) if k not in hit]
-        for msk, (x0, y0, bw, bh, area) in cand:
-            if area < 12 or bw < 4 or bh < 3: continue   # 4画素マスで 12 マス未満(150dpi で直径 約30画素未満)は捨てる
-            sc = float(p[msk].mean()); m = 0.16 * max(bw, bh) + 1; X0, Y0, X1, Y1 = [int(v * 4 / f) for v in (x0 - m, y0 - m, x0 + bw + m, y0 + bh + m)]; side = max(X1 - X0, Y1 - Y0); cx, cy = (X0 + X1) // 2, (Y0 + Y1) // 2
+        t = time.time(); p = self.s1.run(None, {"image": x})[0][0, 0]; self.t[0] += time.time() - t
+        out = []; cand = []
+        used_hi = np.zeros(p.shape, bool)
+        n1, lab1, st1, _ = cv2.connectedComponentsWithStats((p > self.th).astype(np.uint8), connectivity=8)
+        for k in range(1, n1):
+            lx0, ly0, lbw, lbh, larea = [int(v) for v in st1[k]]
+            if larea < 12 or lbw < 4 or lbh < 3:
+                continue
+            comp = lab1[ly0:ly0 + lbh, lx0:lx0 + lbw] == k
+            p_sub = p[ly0:ly0 + lbh, lx0:lx0 + lbw]
+            nc, clab, cst, ccent = cv2.connectedComponentsWithStats((comp & (p_sub > 0.68)).astype(np.uint8), connectivity=8)
+            cores = sorted((c_id for c_id in range(1, nc) if cst[c_id, 4] >= 8), key=lambda c_id: -float(p_sub[clab == c_id].sum()))
+            sel_cores = []
+            for c_id in cores:
+                cx_i, cy_i = float(ccent[c_id][0]), float(ccent[c_id][1])
+                if all(((cx_i - float(ccent[j][0])) ** 2 + (cy_i - float(ccent[j][1])) ** 2) >= 36.0 for j in sel_cores):
+                    sel_cores.append(c_id)
+            if len(sel_cores) >= 2:
+                dists = [cv2.distanceTransform((clab != c_id).astype(np.uint8), cv2.DIST_L2, 3) for c_id in sel_cores]
+                assign = np.argmin(np.stack(dists, axis=0), axis=0)
+                pieces = [pm for idx in range(len(sel_cores)) for pm in [comp & (assign == idx)] if pm.any()]
+            else:
+                pieces = [comp]
+            for pm in pieces:
+                ys_m, xs_m = np.nonzero(pm)
+                if len(xs_m) == 0:
+                    continue
+                rx0, ry0, rx1, ry1 = int(xs_m.min()), int(ys_m.min()), int(xs_m.max()) + 1, int(ys_m.max()) + 1
+                for sm_ in self._split_1d(pm[ry0:ry1, rx0:rx1], p_sub[ry0:ry1, rx0:rx1]):
+                    ys_s, xs_s = np.nonzero(sm_)
+                    if len(xs_s) == 0:
+                        continue
+                    sx_a, sy_a, sx_b, sy_b = int(xs_s.min()), int(ys_s.min()), int(xs_s.max()) + 1, int(ys_s.max()) + 1
+                    gx0, gy0 = lx0 + rx0 + sx_a, ly0 + ry0 + sy_a
+                    gbw, gbh = sx_b - sx_a, sy_b - sy_a
+                    sub_t = sm_[sy_a:sy_b, sx_a:sx_b]
+                    if int(sub_t.sum()) < 10 or gbw < 3 or gbh < 3:
+                        continue
+                    used_hi[gy0:gy0 + gbh, gx0:gx0 + gbw] |= sub_t
+                    sub_p = p[gy0:gy0 + gbh, gx0:gx0 + gbw]
+                    cand.append((gx0, gy0, gbw, gbh, sub_t, float(sub_p[sub_t].mean())))
+        th_grow = min(0.22, self.th_lo) if self.th_lo else 0.22
+        n2, lab2, stats2, _ = cv2.connectedComponentsWithStats((p > th_grow).astype(np.uint8), connectivity=8)
+        hit_hi = set(np.unique(lab2[used_hi]).tolist())
+        for k in range(1, n2):
+            if k in hit_hi:
+                continue
+            lx0, ly0, lbw, lbh, larea = [int(v) for v in stats2[k]]
+            comp = lab2[ly0:ly0 + lbh, lx0:lx0 + lbw] == k
+            p_sub = p[ly0:ly0 + lbh, lx0:lx0 + lbw]
+            pmax = float(p_sub[comp].max())
+            if pmax >= 0.45:
+                if larea < 9 or lbw < 3 or lbh < 3:
+                    continue
+            elif self.th_lo and pmax >= self.th_lo:
+                if larea < 12 or lbw < 4 or lbh < 3:
+                    continue
+            else:
+                continue
+            cand.append((lx0, ly0, lbw, lbh, comp, float(p_sub[comp].mean())))
+        small_i = small.astype(np.int16) if cand else None
+        is_color = bool(small.size and int(np.abs(small_i[:, :, 0] - small_i[:, :, 2]).max()) >= 18) if small_i is not None else False
+        _k7 = np.ones((7, 7), np.uint8) if is_color else None
+        for x0, y0, bw, bh, sub_t, sc in cand:
+            sx0, sy0, sx1, sy1 = 4 * x0, 4 * y0, min(w, 4 * (x0 + bw)), min(h, 4 * (y0 + bh))
+            if is_color and sx1 > sx0 and sy1 > sy0:
+                span0 = max(sx1 - sx0, sy1 - sy0)
+                pad = int(round(0.60 * span0)) + 12
+                wx0, wy0, wx1, wy1 = max(0, sx0 - pad), max(0, sy0 - pad), min(w, sx1 + pad), min(h, sy1 + pad)
+                win = small_i[wy0:wy1, wx0:wx1]
+                R, G, B = win[:, :, 0], win[:, :, 1], win[:, :, 2]
+                red = (R - G >= 22) & (R - B >= 16) & (R >= 70)
+                blu = (B - R >= 22) & (B - G >= 12) & (B >= 65)
+                seed_w = np.zeros((wy1 - wy0, wx1 - wx0), bool)
+                seed_sub = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
+                seed_w[sy0 - wy0:sy1 - wy0, sx0 - wx0:sx1 - wx0] = seed_sub
+                n_red = int((red & seed_w).sum()); n_blu = int((blu & seed_w).sum())
+                ink = red if n_red >= n_blu else blu; n_hit = max(n_red, n_blu)
+                if n_hit >= 16 and n_hit >= int(0.05 * max(1, int(seed_w.sum()))):
+                    bridged = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_CLOSE, _k7)
+                    _, lab_b = cv2.connectedComponents(bridged, connectivity=8)
+                    hits_b = set(np.unique(lab_b[seed_w & (lab_b > 0)]).tolist())
+                    if hits_b:
+                        grow_ink = ink & np.isin(lab_b, list(hits_b))
+                        ys_g, xs_g = np.nonzero(grow_ink)
+                        if len(xs_g) > 0:
+                            gx0, gy0, gx1, gy1 = wx0 + int(xs_g.min()), wy0 + int(ys_g.min()), wx0 + int(xs_g.max()) + 1, wy0 + int(ys_g.max()) + 1
+                            cx_s, cy_s = 0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1)
+                            lim = 0.925 * span0
+                            sx0 = min(sx0, max(gx0, int(round(cx_s - lim))))
+                            sy0 = min(sy0, max(gy0, int(round(cy_s - lim))))
+                            sx1 = max(sx1, min(gx1, int(round(cx_s + lim))))
+                            sy1 = max(sy1, min(gy1, int(round(cy_s + lim))))
+            ms = 0.16 * max(sx1 - sx0, sy1 - sy0) + 4.0
+            X0, Y0, X1, Y1 = [int(round(v / f)) for v in (sx0 - ms, sy0 - ms, sx1 + ms, sy1 + ms)]
+            side = max(X1 - X0, Y1 - Y0); cx, cy = (X0 + X1) // 2, (Y0 + Y1) // 2
             X0, Y0 = cx - side // 2, cy - side // 2; X1, Y1 = X0 + side, Y0 + side; canvas = np.full((side, side, 3), 255, np.uint8); xa, ya, xb, yb = max(X0, 0), max(Y0, 0), min(X1, W), min(Y1, H)
             if xa >= xb or ya >= yb: continue
             canvas[ya - Y0:yb - Y0, xa - X0:xb - X0] = rgb[ya:yb, xa:xb]; out.append({"box": [xa, ya, xb, yb], "score": round(sc, 3), "crop": cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR), "_c128": cv2.resize(canvas, (128, 128), interpolation=cv2.INTER_AREA)})

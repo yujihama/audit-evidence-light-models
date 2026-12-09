@@ -202,6 +202,102 @@ def speckle(rng, S):
     return np.repeat(np.clip(g, 0, 255).astype(np.uint8)[:, :, None], 3, 2)
 
 
+def _apply_line(canvas_u8, p0, p1, col, lw, over=True):
+    h, w = canvas_u8.shape[:2]
+    if over:
+        cv2.line(canvas_u8, p0, p1, col, lw, cv2.LINE_AA)
+    else:
+        mask = np.full((h, w, 3), 255, np.uint8)
+        cv2.line(mask, p0, p1, col, lw, cv2.LINE_AA)
+        canvas_u8[:] = np.clip(canvas_u8.astype(np.float32) * (mask.astype(np.float32) / 255.0), 0, 255).astype(np.uint8)
+
+
+def draw_border_overlay(rng, a_u8, positive=True):
+    """Overlay table borders, approval-box corners, T-junctions, and open-font text."""
+    out = a_u8.copy()
+    h, w = out.shape[:2]
+    lw = int(rng.integers(1, max(2, h // 42) + 1))
+    over = rng.random() < 0.55
+    v = int(rng.integers(18, 120))
+    col = (
+        int(np.clip(v + int(rng.integers(-6, 8)), 10, 140)),
+        int(np.clip(v + int(rng.integers(-6, 8)), 10, 140)),
+        int(np.clip(v + int(rng.integers(-4, 14)), 10, 150)),
+    )
+    kind = int(rng.integers(0, 6))
+    if kind == 0:  # crossing horizontal / vertical ruled line(s)
+        for _ in range(int(rng.integers(1, 3))):
+            if rng.random() < 0.5:
+                y = int(rng.uniform(0.15 * h, 0.85 * h))
+                _apply_line(out, (0, y), (w - 1, y), col, lw, over)
+            else:
+                x = int(rng.uniform(0.15 * w, 0.85 * w))
+                _apply_line(out, (x, 0), (x, h - 1), col, lw, over)
+    elif kind == 1:  # double ruled line
+        gap = lw + int(rng.integers(2, 6))
+        if rng.random() < 0.5:
+            y = int(rng.uniform(0.18 * h, 0.78 * h))
+            _apply_line(out, (0, y), (w - 1, y), col, lw, over)
+            _apply_line(out, (0, y + gap), (w - 1, y + gap), col, lw, over)
+        else:
+            x = int(rng.uniform(0.18 * w, 0.78 * w))
+            _apply_line(out, (x, 0), (x, h - 1), col, lw, over)
+            _apply_line(out, (x + gap, 0), (x + gap, h - 1), col, lw, over)
+    elif kind == 2:  # corner / L-frame straddling or enclosing seal
+        cx = int(rng.uniform(0.22 * w, 0.78 * w))
+        cy = int(rng.uniform(0.22 * h, 0.78 * h))
+        dx = (-1 if rng.random() < 0.5 else 1) * int(rng.uniform(0.35 * w, 0.85 * w))
+        dy = (-1 if rng.random() < 0.5 else 1) * int(rng.uniform(0.35 * h, 0.85 * h))
+        _apply_line(out, (cx, cy), (int(np.clip(cx + dx, 0, w - 1)), cy), col, lw, over)
+        _apply_line(out, (cx, cy), (cx, int(np.clip(cy + dy, 0, h - 1))), col, lw, over)
+    elif kind == 3:  # T-junction or + intersection
+        cx = int(rng.uniform(0.25 * w, 0.75 * w))
+        cy = int(rng.uniform(0.25 * h, 0.75 * h))
+        _apply_line(out, (0, cy), (w - 1, cy), col, lw, over)
+        y0 = 0 if rng.random() < 0.5 else cy
+        y1 = h - 1 if rng.random() < 0.5 else cy
+        if y0 == y1:
+            y0, y1 = 0, h - 1
+        _apply_line(out, (cx, y0), (cx, y1), col, lw, over)
+    elif kind == 4:  # multi-box approval frame
+        x0, x1 = int(rng.uniform(0.06 * w, 0.25 * w)), int(rng.uniform(0.75 * w, 0.94 * w))
+        y0, y1 = int(rng.uniform(0.08 * h, 0.25 * h)), int(rng.uniform(0.75 * h, 0.92 * h))
+        for p0, p1 in [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1))]:
+            _apply_line(out, p0, p1, col, lw, over)
+        xm = (x0 + x1) // 2 + int(rng.uniform(-0.12 * w, 0.12 * w))
+        _apply_line(out, (xm, y0), (xm, y1), col, lw, over)
+    else:  # tight table grid around center
+        for yy in (int(0.24 * h), int(0.50 * h), int(0.76 * h)):
+            if rng.random() < 0.75:
+                _apply_line(out, (0, yy), (w - 1, yy), col, lw, over)
+        for xx in (int(0.26 * w), int(0.74 * w)):
+            if rng.random() < 0.75:
+                _apply_line(out, (xx, 0), (xx, h - 1), col, lw, over)
+
+    if (positive and rng.random() < 0.25) or (not positive and rng.random() < 0.55):
+        txt = CS.rand_line_clean(rng, int(rng.integers(2, 7)))
+        al = Z._text_alpha(rng, txt, rng.uniform(max(10.0, h * 0.08), max(16.0, h * 0.18)))
+        if al is not None and al.size:
+            th, tw = al.shape[:2]
+            ox = int(rng.integers(-max(4, tw // 4), max(1, w - tw // 2)))
+            oy = int(rng.integers(0, max(1, h - th // 2)))
+            xa, ya, xb, yb = max(0, ox), max(0, oy), min(w, ox + tw), min(h, oy + th)
+            if xa < xb and ya < yb:
+                aa = al[ya - oy:yb - oy, xa - ox:xb - ox, None].astype(np.float32)
+                if not positive and rng.random() < 0.22:
+                    tcol = np.array([rng.uniform(155, 220), rng.uniform(25, 75), rng.uniform(20, 65)], np.float32)
+                else:
+                    tv = float(rng.uniform(15, 85))
+                    tcol = np.array([tv, tv, tv], np.float32)
+                patch = out[ya:yb, xa:xb].astype(np.float32)
+                out[ya:yb, xa:xb] = np.clip(patch * (1.0 - aa) + tcol * aa, 0, 255).astype(np.uint8)
+    if not positive and rng.random() < 0.25:
+        ry = int(rng.uniform(0.35 * h, 0.70 * h))
+        rcol = (int(rng.uniform(165, 225)), int(rng.uniform(25, 75)), int(rng.uniform(25, 75)))
+        _apply_line(out, (int(0.15 * w), ry), (int(0.85 * w), ry), rcol, max(1, lw), True)
+    return out
+
+
 class CleanSealStream(torch.utils.data.IterableDataset):
     def __init__(self, seed, neg_path, res=160, paste=0.5, rot=0.35, clean_p=0.3, speck=0.15, gray_p=0.58):
         self.seed = seed
@@ -240,7 +336,8 @@ class CleanSealStream(torch.utils.data.IterableDataset):
                     sd = int(rng.uniform(140, 320))
                     page = cv2.resize(np.ascontiguousarray(a), (sd, sd), interpolation=cv2.INTER_LINEAR).astype(np.float32)
                     cl = rng.random() < self.clean_p
-                    im, _, col = (render_clean if cl else Z.render_seal)(rng, scale=rng.uniform(0.75, 1.25))
+                    sc = rng.uniform(0.32, 0.58) if rng.random() < 0.20 else rng.uniform(0.75, 1.25)
+                    im, _, col = (render_clean if cl else Z.render_seal)(rng, scale=sc)
                     if cl and rng.random() < 0.35:
                         col = (float(rng.uniform(5, 65)),) * 3
                     if rng.random() < 0.35:
@@ -248,19 +345,27 @@ class CleanSealStream(torch.utils.data.IterableDataset):
                     if rng.random() < 0.3:
                         tint = np.array([[255, 250, 232], [252, 236, 236], [222, 214, 196]][int(rng.integers(0, 3))], np.float32) / 255.0
                         page = page * tint * rng.uniform(0.75, 1.0)
-                    x = (sd - im.shape[1]) // 2 + int(rng.uniform(-0.2, 0.2) * sd)
-                    y_ = (sd - im.shape[0]) // 2 + int(rng.uniform(-0.2, 0.2) * sd)
+                    x = (sd - im.shape[1]) // 2 + int(rng.uniform(-0.28, 0.28) * sd)
+                    y_ = (sd - im.shape[0]) // 2 + int(rng.uniform(-0.28, 0.28) * sd)
                     Z.stamp(page, im, col, x, y_)
                     xa, ya, xb, yb = max(x, 0), max(y_, 0), min(x + im.shape[1], sd), min(y_ + im.shape[0], sd)
                     vis = float(im[ya - y_:yb - y_, xa - x:xb - x].sum()) / max(float(im.sum()), 1e-6) if xa < xb and ya < yb else 0.0
-                    if vis < 0.5:
+                    if vis < 0.35:
                         continue
                     a = cv2.resize(np.clip(page, 0, 255).astype(np.uint8), (res, res), interpolation=cv2.INTER_AREA)
                     y = 1.0
+                    if rng.random() < 0.55:
+                        a = draw_border_overlay(rng, a, positive=True)
+                elif rng.random() < 0.25:
+                    a = draw_border_overlay(rng, a, positive=False)
             else:
                 a, t = Z.crop_sample(rng, res)
                 m = float((t > 0.3).mean())
                 y = 1.0 if m >= 0.012 else 0.0 if m < 0.002 else -1.0
+                if y == 1.0 and rng.random() < 0.55:
+                    a = draw_border_overlay(rng, a, positive=True)
+                elif y == 0.0 and rng.random() < 0.25:
+                    a = draw_border_overlay(rng, a, positive=False)
             if y < 0:
                 continue
             if real and rng.random() < self.gray_p:
@@ -346,6 +451,9 @@ def train_s3(out_dir, neg_npy, steps=14000, bs=128, width=3, res=160, workers=10
         opset_version=17,
         dynamo=False,
     )
+    pt_path = os.path.join(out_dir, "s3.pt")
+    if os.path.exists(pt_path):
+        os.remove(pt_path)
     print("S3_CLEAN_DONE", onnx_path, flush=True)
     return onnx_path
 

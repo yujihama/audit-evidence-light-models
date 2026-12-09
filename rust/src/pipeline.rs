@@ -187,7 +187,11 @@ impl OcrEngine {
                         .filter_map(|v| v.as_str().map(str::to_string))
                         .collect(),
                     Some(serde_json::Value::String(s)) => vec![s.clone()],
-                    _ => vec!["models/s3_clean/s3.onnx".into(), "models/s3_clean_s1/s3.onnx".into()],
+                    _ => vec![
+                        "models/s3_clean/s3.onnx".into(),
+                        "models/s3_clean_s1/s3.onnx".into(),
+                        "models/s3_clean_border/s3.onnx".into(),
+                    ],
                 };
                 let mut s3_sess = Vec::new();
                 let mut s3_desc = Vec::new();
@@ -641,16 +645,18 @@ impl OcrEngine {
             let g_page = rgb.to_gray();
             let (raw_tables, g_tab, tinfo) = tf.oriented(&g_page, side, up)?;
             let k_rot = usize::from(side) + if up { 2 } else { 0 };
-            let ol_input: Vec<(Quad, String)> = reading_order(&all_lines)
+            let g_read = if k_rot > 0 { rot90_u8(&g, k_rot) } else { g.clone() };
+            let ol_input: Vec<(Quad, String, f32)> = reading_order(&all_lines)
                 .iter()
                 .map(|o| {
                     let rpts = rot_pts_flat(&o.box_quad, k_rot, rgb.w, rgb.h);
-                    ([rpts[0], rpts[1], rpts[2], rpts[3]], o.text.clone())
+                    ([rpts[0], rpts[1], rpts[2], rpts[3]], o.text.clone(), o.conf)
                 })
                 .collect();
             let (tabs, rec_tab) = finish_tables(
                 &raw_tables,
                 &g_tab,
+                &g_read,
                 rgb.w,
                 rgb.h,
                 &ol_input,
@@ -658,6 +664,7 @@ impl OcrEngine {
                 up,
                 Some(&b.read),
                 pol,
+                b.code.as_deref(),
             )?;
             for (q_back, txt, cval) in rec_tab {
                 all_lines.push(LineJson {

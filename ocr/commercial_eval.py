@@ -55,10 +55,15 @@ def load_audit_c(ev_root):
 
 
 def eval_seal(ev_root, s3_list, s1=None, s2=None, rots="0,2,3,1", profile="audit", out_json=None):
+    import copy
+    import domain
     s1 = s1 or os.path.join(HERE, "models", "s1v4", "s1.onnx")
     s2 = s2 or os.path.join(HERE, "models", "s1v4", "s2.onnx")
     s3 = s3_list if len(s3_list) > 1 else s3_list[0]
-    S = SealPlus(s1, s2, s3, threads=4, profile=profile)
+    prof_obj = copy.deepcopy(domain.load(profile)) if profile is not None else None
+    if prof_obj is not None and s3_list:
+        prof_obj["seal"] = {**prof_obj["seal"], "models": list(s3_list)}
+    S = SealPlus(s1, s2, s3, threads=4, profile=prof_obj)
     gt = {}
     for fn in ("gt.json", "gt_gray.json"):
         p = os.path.join(ev_root, "ocr", "sealgt", fn)

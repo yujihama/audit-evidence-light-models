@@ -113,12 +113,17 @@ class TableFinder:
             self._noisy = self.soft and self._noise > self.noise_th; self._bin = (b01 > 0) & (nb >= self.speck)   # すき間の判定では、孤立した小さなごみを黒と数えない
             if self._noisy: self._hl, self._vl = self._soft(b); self._bin = (b01 > 0) & (nb >= 4)
             elif self.soft_all: self._hl, self._vl = self._soft(b, frac=self.soft_frac)
-            elif self.bridge:
-                bv = cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((self.bridge, 1), np.uint8))
-                bh_ = cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((1, self.bridge), np.uint8))
-                self._vl = cv2.morphologyEx(bv, cv2.MORPH_OPEN, np.ones((self.line_len, 1), np.uint8)) > 0
-                self._hl = cv2.morphologyEx(bh_, cv2.MORPH_OPEN, np.ones((1, self.line_len), np.uint8)) > 0
-            else: self._vl = cv2.morphologyEx(b, cv2.MORPH_OPEN, np.ones((self.line_len, 1), np.uint8)) > 0; self._hl = cv2.morphologyEx(b, cv2.MORPH_OPEN, np.ones((1, self.line_len), np.uint8)) > 0
+            else:
+                bf_ = (b > 0).astype(np.float32)
+                b_clean = np.where(cv2.blur(bf_, (9, 9)) >= 0.65, 0, b).astype(np.uint8)
+                if self.bridge:
+                    bv = cv2.morphologyEx(b_clean, cv2.MORPH_CLOSE, np.ones((self.bridge, 1), np.uint8))
+                    bh_ = cv2.morphologyEx(b_clean, cv2.MORPH_CLOSE, np.ones((1, self.bridge), np.uint8))
+                    self._vl = cv2.morphologyEx(bv, cv2.MORPH_OPEN, np.ones((self.line_len, 1), np.uint8)) > 0
+                    self._hl = cv2.morphologyEx(bh_, cv2.MORPH_OPEN, np.ones((1, self.line_len), np.uint8)) > 0
+                else:
+                    self._vl = cv2.morphologyEx(b_clean, cv2.MORPH_OPEN, np.ones((self.line_len, 1), np.uint8)) > 0
+                    self._hl = cv2.morphologyEx(b_clean, cv2.MORPH_OPEN, np.ones((1, self.line_len), np.uint8)) > 0
         if pmax >= self.th_reg:
             reg = cv2.morphologyEx((P[0] > self.th_reg).astype(np.uint8), cv2.MORPH_CLOSE, _K3); n, lab, st, _ = cv2.connectedComponentsWithStats(reg, connectivity=8); hh, ww = P.shape[1:]
         else:
@@ -379,75 +384,430 @@ def _rot(pts, k, W, H):
     return pts
 
 
+def _erase_border_lines(sub, ink, bg_val):
+    """セル外周の罫線を、文字画と直交交差する画素を保護しながら背景色で消す。"""
+    h, w = sub.shape
+    ink0 = ink.copy()
+    work = sub.copy()
+    ink_out = ink.copy()
+
+    # Horizontal top/bottom border bands
+    hb = min(h, max(5, int(round(0.22 * h))))
+    min_run_h = max(10, int(0.42 * w))
+    h_erase = np.zeros((h, w), bool)
+    for y in list(range(0, hb)) + list(range(max(hb, h - hb), h)):
+        row = ink0[y]
+        is_top = y < hb
+        erase_row = row.mean() >= 0.50
+        if erase_row:
+            x0, x1 = 0, w
+            runs = [(0, w)]
+        else:
+            runs = []
+            x = 0
+            while x < w:
+                if not row[x]:
+                    x += 1
+                    continue
+                xe = x + 1
+                while xe < w and row[xe]:
+                    xe += 1
+                if xe - x >= min_run_h:
+                    runs.append((x, xe))
+                x = xe
+        for x0, x1 in runs:
+            for x in range(x0, x1):
+                if not row[x]:
+                    continue
+                if is_top:
+                    if ink0[min(h, y + 2):min(h, y + 5), x].any():
+                        continue
+                else:
+                    if ink0[max(0, y - 4):max(0, y - 1), x].any():
+                        continue
+                h_erase[y, x] = True
+
+    # Vertical left/right border bands
+    wb = min(w, max(5, int(round(0.20 * w))))
+    min_run_v = max(8, int(0.50 * h))
+    v_erase = np.zeros((h, w), bool)
+    for x in list(range(0, wb)) + list(range(max(wb, w - wb), w)):
+        col = ink0[:, x]
+        is_left = x < wb
+        if col.mean() >= 0.52:
+            runs = [(0, h)]
+        else:
+            runs = []
+            y = 0
+            while y < h:
+                if not col[y]:
+                    y += 1
+                    continue
+                ye = y + 1
+                while ye < h and col[ye]:
+                    ye += 1
+                if ye - y >= min_run_v:
+                    runs.append((y, ye))
+                y = ye
+        for y0, y1 in runs:
+            for y in range(y0, y1):
+                if not col[y]:
+                    continue
+                if is_left:
+                    if ink0[y, min(w, x + 2):min(w, x + 5)].any():
+                        continue
+                else:
+                    if ink0[y, max(0, x - 4):max(0, x - 1)].any():
+                        continue
+                v_erase[y, x] = True
+
+    erase = h_erase | v_erase
+    if erase.any():
+        work[erase] = bg_val
+        ink_out[erase] = False
+    return work, ink_out
+
+
+def clean_cell_crop(gray, x0, y0, x1, y1, pol="median"):
+    """セル領域から文字画を保護しつつ上下左右の罫線を消去し、高さ 32px の読み取り用切り抜き [(quad, crop_u8)] を作る。"""
+    from ocr_pipe import _polar, tidy
+
+    H, W = gray.shape[:2]
+    ext = 2
+    ix0 = max(0, int(round(x0)) - ext)
+    iy0 = max(0, int(round(y0)) - ext)
+    ix1 = min(W, int(round(x1)) + ext)
+    iy1 = min(H, int(round(y1)) + ext)
+    if ix1 - ix0 < 8 or iy1 - iy0 < 8:
+        return []
+    sub_p = _polar(gray[iy0:iy1, ix0:ix1], pol)
+    bg = float(np.percentile(sub_p, 85))
+    if bg - float(sub_p.min()) < 36.0:
+        return []
+    bg_val = int(round(bg))
+    ink = sub_p < (bg - 30.0)
+    work, ink = _erase_border_lines(sub_p, ink, bg_val)
+    h, w = work.shape
+    # Clear 2px outer frame pixels disconnected from interior ink
+    if h > 6 and w > 6 and ext > 0:
+        outer = np.zeros((h, w), bool)
+        outer[:ext, :] = outer[h - ext:, :] = outer[:, :ext] = outer[:, w - ext:] = True
+        inner_any = ink[ext:h - ext, ext:w - ext]
+        if inner_any.any():
+            n_cc, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+            touch_inner = set(np.unique(lab[ext:h - ext, ext:w - ext]).tolist()) - {0}
+            drop_cc = (lab > 0) & ~np.isin(lab, list(touch_inner)) & outer
+            if drop_cc.any():
+                work[drop_cc] = bg_val
+                ink[drop_cc] = False
+        else:
+            return []
+
+    n_ink = int(ink.sum())
+    if n_ink < 4 or n_ink > int(0.55 * work.size):
+        return []
+
+    # Split multi-line cell into text bands if separated by blank rows
+    bands = []
+    if h >= 38:
+        rp = ink.sum(1)
+        y = 0
+        while y < h:
+            while y < h and rp[y] <= 1:
+                y += 1
+            if y >= h:
+                break
+            ye = y
+            gap = 0
+            last_on = y
+            while ye < h:
+                if rp[ye] > 1:
+                    last_on = ye
+                    gap = 0
+                else:
+                    gap += 1
+                    if gap >= 3:
+                        break
+                ye += 1
+            if last_on - y + 1 >= 4 and int(rp[y:last_on + 1].max()) >= 3:
+                bands.append((y, last_on + 1))
+            y = ye
+    if not bands:
+        ys_all = np.nonzero(ink.any(1))[0]
+        if len(ys_all) == 0:
+            return []
+        bands = [(int(ys_all[0]), int(ys_all[-1]) + 1)]
+
+    out = []
+    for by0, by1 in bands:
+        xs_b = np.nonzero(ink[by0:by1].any(0))[0]
+        if len(xs_b) == 0:
+            continue
+        bx0, bx1 = int(xs_b[0]), int(xs_b[-1]) + 1
+        bh_i = by1 - by0
+        if bh_i < 4 or bx1 - bx0 < 2:
+            continue
+        py = max(2, int(round(0.14 * bh_i)))
+        px = max(4, int(round(0.28 * bh_i)))
+        sub_band = work[by0:by1, bx0:bx1]
+        padded = cv2.copyMakeBorder(sub_band, py, py, px, px, cv2.BORDER_CONSTANT, value=bg_val)
+        cleaned = tidy(padded)
+        nw = int(np.clip(round(cleaned.shape[1] * 32.0 / max(cleaned.shape[0], 1)), 16, 1600))
+        crop_u8 = cv2.resize(cleaned, (nw, 32), interpolation=cv2.INTER_AREA)
+        q = [
+            [float(ix0 + bx0 - px), float(iy0 + by0 - py)],
+            [float(ix0 + bx1 + px), float(iy0 + by0 - py)],
+            [float(ix0 + bx1 + px), float(iy0 + by1 + py)],
+            [float(ix0 + bx0 - px), float(iy0 + by1 + py)],
+        ]
+        out.append((q, crop_u8))
+    return out
+
+
+def _read_cell_crops(crops, reader, code=None):
+    """Read cleaned cell crops with optional CodeSpecialist override for low-confidence ASCII/digit cells."""
+    if not crops:
+        return [], np.zeros(0, np.float32)
+    texts, confs = reader(crops)
+    texts = list(texts)
+    confs = np.array(confs, dtype=np.float32)
+    if code is not None and len(texts):
+        raw_r = getattr(reader, "raw", None)
+        elig = []
+        for i, (txt, cf) in enumerate(zip(texts, confs)):
+            mc = float(raw_r[i][1].min()) if (raw_r and i < len(raw_r) and len(raw_r[i][1])) else float(cf)
+            if code.eligible(txt, min(float(cf), mc)):
+                elig.append(i)
+        if elig:
+            c_txts, c_cfs = code([crops[i] for i in elig])
+            for i, ct, ccf in zip(elig, c_txts, c_cfs):
+                if ct and float(ccf) > float(confs[i]):
+                    texts[i] = ct
+                    confs[i] = float(ccf)
+    return texts, confs
+
+
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None):
+    """Cross-cell分割・罫線除去再読み取り・空白セル補完を含む共通表セル構築。"""
+    if not tables:
+        return []
+    k = (1 if side else 0) + (2 if up else 0)
+    H, W = shape_orig[:2]
+    h2, w2 = g_tab.shape[:2]
+    back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
+    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+    # Rotate lines into oriented coordinates
+    L_or = []
+    for o in lines_in:
+        q = _rot(o["box"], k, W, H)
+        L_or.append({
+            "box": q.tolist(),
+            "text": o.get("text", ""),
+            "conf": float(o.get("conf", 1.0)),
+            "x0": float(q[:, 0].min()),
+            "y0": float(q[:, 1].min()),
+            "x1": float(q[:, 0].max()),
+            "y1": float(q[:, 1].max()),
+        })
+
+    grids = [{"n_rows": t["n_rows"], "n_cols": t["n_cols"], "grid": [["" for _ in range(t["n_cols"])] for _ in range(t["n_rows"])]} for t in tables]
+    cell_meta = []  # per table: dict[(r, c)] -> {"force": bool, "touch": bool, "orig_cf": float}
+
+    for ti, t in enumerate(tables):
+        cells = t["cells"]
+        grid = grids[ti]["grid"]
+        cmeta = {}
+        cell_meta.append(cmeta)
+        if not cells or not L_or:
+            continue
+        C = np.array([c[4:8] for c in cells], np.float32)
+        cws = C[:, 2] - C[:, 0]
+        tx0, ty0, tx1, ty1 = float(C[:, 0].min()), float(C[:, 1].min()), float(C[:, 2].max()), float(C[:, 3].max())
+
+        L = np.array([[o["x0"], o["y0"], o["x1"], o["y1"]] for o in L_or], np.float32)
+        la = np.maximum((L[:, 2] - L[:, 0]) * (L[:, 3] - L[:, 1]), 1e-6)
+        keep = np.where((L[:, 2] > tx0) & (L[:, 0] < tx1) & (L[:, 3] > ty0) & (L[:, 1] < ty1))[0]
+        buckets = {}
+        line_cnt = {}
+        line_cf = {}
+        line_touch = {}
+        for li in keep.tolist():
+            x0, y0, x1, y1 = L[li]
+            lh = max(1.0, float(y1 - y0))
+            iw = np.maximum(0.0, np.minimum(x1, C[:, 2]) - np.maximum(x0, C[:, 0]))
+            ih = np.maximum(0.0, np.minimum(y1, C[:, 3]) - np.maximum(y0, C[:, 1]))
+            ia = iw * ih
+            best_c = int(ia.argmax())
+            ba = float(ia[best_c])
+            # Detect cross-cell spanning lines overlapping >= 2 cells
+            multi = np.where((iw >= np.maximum(6.0, 0.25 * cws)) & (ih >= 0.45 * lh))[0]
+            if len(multi) >= 2:
+                distinct_rc = {(cells[int(ci)][0], cells[int(ci)][1]) for ci in multi}
+                if len(distinct_rc) >= 2:
+                    for rc in distinct_rc:
+                        cmeta.setdefault(rc, {})["force"] = True
+                    continue
+            if 0.20 * la[li] <= ba < 0.50 * la[li]:
+                over = np.where(ia >= 0.18 * la[li])[0]
+                for ci in over:
+                    cmeta.setdefault((cells[int(ci)][0], cells[int(ci)][1]), {})["force"] = True
+                continue
+            if ba <= 0.0 or ba < 0.5 * la[li]:
+                continue
+            c = cells[best_c]
+            rc = (c[0], c[1])
+            buckets.setdefault(rc, []).append((0.5 * float(y0 + y1), lh, float(x0), L_or[li]["text"]))
+            line_cnt[rc] = line_cnt.get(rc, 0) + 1
+            cf = L_or[li]["conf"]
+            line_cf[rc] = min(line_cf.get(rc, 1.0), cf)
+            m_pad = max(3.5, 0.25 * lh)
+            touches = (
+                x0 <= c[4] + m_pad
+                or x1 >= c[6] - m_pad
+                or y0 <= c[5] + m_pad
+                or y1 >= c[7] - m_pad
+                or cf < 0.94
+            )
+            if touches:
+                line_touch[rc] = True
+
+        for rc, items in buckets.items():
+            grid[rc[0]][rc[1]] = _order_cell_items(items)
+            if line_cnt.get(rc, 0) == 1 and line_touch.get(rc, False):
+                m = cmeta.setdefault(rc, {})
+                m["touch"] = True
+                m["orig_cf"] = line_cf.get(rc, 1.0)
+
+    if reader is not None:
+        gray = g_tab
+        if g_tab.ndim == 3:
+            from ocr_pipe import ocr_to_gray
+            gray = ocr_to_gray(g_tab, pol)
+        elif pol == "color":
+            from ocr_pipe import _polar
+            gray = _polar(g_tab, "median")
+
+        cands = []
+        seen = set()
+        for ti, t in enumerate(tables):
+            grid = grids[ti]["grid"]
+            cmeta = cell_meta[ti]
+            for c in t["cells"]:
+                r0, c0, _, _, x0, y0, x1, y1 = c[:8]
+                rc = (r0, c0)
+                if (ti, r0, c0) in seen:
+                    continue
+                seen.add((ti, r0, c0))
+                cw, ch = float(x1 - x0), float(y1 - y0)
+                meta = cmeta.get(rc, {})
+                is_empty = not grid[r0][c0]
+                is_force = bool(meta.get("force"))
+                is_touch = bool(meta.get("touch"))
+                if is_force:
+                    if not (10.0 <= cw <= 420.0 and 10.0 <= ch <= 120.0):
+                        continue
+                    mode = "force"
+                elif is_empty:
+                    if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 96.0):
+                        continue
+                    mode = "empty"
+                elif is_touch:
+                    if not (10.0 <= cw <= 300.0 and 10.0 <= ch <= 96.0):
+                        continue
+                    mode = "touch"
+                else:
+                    continue
+                parts = clean_cell_crop(gray, x0, y0, x1, y1, pol=pol)
+                for q_b, cr_b in parts:
+                    cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
+
+        if cands:
+            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code)
+            grouped = {}
+            for (ti, r0, c0, mode, orig_cf, q_b, _), txt, cf in zip(cands, texts, confs):
+                txt = (txt or "").strip()
+                if not txt:
+                    continue
+                grouped.setdefault((ti, r0, c0, mode, orig_cf), []).append((q_b, txt, float(cf)))
+
+            for (ti, r0, c0, mode, orig_cf), bands in grouped.items():
+                joined = " ".join(b[1] for b in bands).strip()
+                min_cf = min(b[2] for b in bands)
+                if not joined:
+                    continue
+                grid = grids[ti]["grid"]
+                accept = False
+                if mode in ("empty", "force"):
+                    accept = min_cf >= 0.52 and (not grid[r0][c0] or mode == "force")
+                elif mode == "touch":
+                    accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.94 and min_cf >= 0.65)
+                if accept:
+                    old_empty = not grid[r0][c0]
+                    grid[r0][c0] = joined
+                    if extra_lines is not None and old_empty:
+                        q0 = bands[0][0]
+                        extra_lines.append({
+                            "box": back(q0),
+                            "text": joined,
+                            "conf": round(min_cf, 3),
+                            "p_text": 1.0,
+                            "src": "tab",
+                            "kind": "印字",
+                            "script": "その他",
+                            "check": False,
+                            "p_ok": None,
+                            "reader": "main",
+                            "agree": None,
+                            "sim": None,
+                            "min_conf": round(min_cf, 3),
+                            "diff": None,
+                            "vert": False,
+                        })
+
+    out = []
+    for t, gr in zip(tables, grids):
+        cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
+        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
+    return out
+
+
 def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
-    """OCR が拾い漏らした表内の極小・1 文字セル(空白かつインクあり)を直接切り出して補完する。"""
+    """互換用ラッパー: clean_cell_crop を使って空セルを補完する。"""
     if not tables or not grids or reader is None:
         return []
-    from ocr_pipe import crop as _crop_line, ocr_to_gray
+    from ocr_pipe import ocr_to_gray
     gray = ocr_to_gray(g_oriented, pol) if g_oriented.ndim == 3 else g_oriented
-    H, W = gray.shape[:2]
-    cand = []; seen = set()
+    cand = []
+    seen = set()
     for t_idx, (t, gr) in enumerate(zip(tables, grids)):
         for c in t["cells"]:
-            r0, c0, r1, c1, x0, y0, x1, y1 = c[:8]
+            r0, c0, _, _, x0, y0, x1, y1 = c[:8]
             if (t_idx, r0, c0) in seen or gr["grid"][r0][c0]:
                 continue
             seen.add((t_idx, r0, c0))
             cw, ch = float(x1 - x0), float(y1 - y0)
-            if not (10 <= cw <= 320 and 10 <= ch <= 96):
+            if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 96.0):
                 continue
-            mx, my = max(3, int(0.14 * min(cw, ch))), max(3, int(0.16 * ch))
-            ix0, iy0 = max(0, int(round(x0)) + mx), max(0, int(round(y0)) + my)
-            ix1, iy1 = min(W, int(round(x1)) - mx), min(H, int(round(y1)) - my)
-            if ix1 - ix0 < 4 or iy1 - iy0 < 4:
-                continue
-            sub = gray[iy0:iy1, ix0:ix1]
-            if sub.size < 24:
-                continue
-            bg = float(np.percentile(sub, 88))
-            if bg - float(sub.min()) < 45:
-                continue
-            ink = sub < (bg - 38)
-            n_ink = int(ink.sum())
-            if not (4 <= n_ink <= int(0.38 * sub.size)):
-                continue
-            ys, xs = np.nonzero(ink)
-            bx0, bx1 = ix0 + float(xs.min()), ix0 + float(xs.max() + 1)
-            by0, by1 = iy0 + float(ys.min()), iy0 + float(ys.max() + 1)
-            hh = max(by1 - by0, 0.65 * ch); cy = 0.5 * (by0 + by1); px = 0.25 * hh
-            q = [[bx0 - px, cy - 0.6 * hh], [bx1 + px, cy - 0.6 * hh], [bx1 + px, cy + 0.6 * hh], [bx0 - px, cy + 0.6 * hh]]
-            img_crop = _crop_line(gray, q, pol)
-            if img_crop is not None:
-                cand.append((gr, r0, c0, q, img_crop))
+            for q_b, cr_b in clean_cell_crop(gray, x0, y0, x1, y1, pol=pol):
+                cand.append((gr, r0, c0, q_b, cr_b))
     if not cand:
         return []
     texts, confs = reader([x[4] for x in cand])
     extra = []
     for (gr, r0, c0, q, _), txt, cf in zip(cand, texts, confs):
         txt = (txt or "").strip()
-        if txt and float(cf) >= 0.55 and not gr["grid"][r0][c0]:
+        if txt and float(cf) >= 0.52 and not gr["grid"][r0][c0]:
             gr["grid"][r0][c0] = txt
             extra.append({"box": q, "text": txt, "conf": round(float(cf), 3)})
     return extra
 
 
-def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None, pol="median"):
+def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None, pol="median", code=None):
     """ページ画像(元の向き)と OCR の行(元の画像の座標)から、表を読んで文字を入れる。OCR が決めたページの向きを使う。
       → [{box: 4 隅, n_rows, n_cols, cells: [{r0, c0, r1, c1, poly: 4 隅, text}], grid: [[文字]]}](座標はすべて元の画像)"""
-    k = (1 if side else 0) + (2 if up else 0); H, W = img.shape[:2]; tables, g = tf.oriented(img, side, up); h2, w2 = g.shape[:2]
-    back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
-    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    ol = sorted(({"box": _rot(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines), key=lambda o: (0.5 * (min(p[1] for p in o["box"]) + max(p[1] for p in o["box"])), min(p[0] for p in o["box"]))); grids = assign(tables, ol)
-    if reader is not None and tables:
-        rec = recover_empty_cells(g, tables, grids, reader, pol=pol)
-        if extra_lines is not None and rec:
-            for o in rec:
-                extra_lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
-    out = []
-    for t, gr in zip(tables, grids):
-        cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
-        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})   # ruled: 罫線のまとまりから読んだ表(False = 線の裏づけがなく、モデルの領域だけが根拠)
-    return out
+    tables, g = tf.oriented(img, side, up)
+    return finish_tables_oriented(tables, g, img.shape[:2], lines, side, up, reader=reader, extra_lines=extra_lines, pol=pol, code=code)
 
 
 def to_csv(t):

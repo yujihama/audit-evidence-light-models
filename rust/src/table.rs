@@ -1,10 +1,10 @@
 use crate::imgproc::{
-    adaptive_threshold_mean_inv, blur_box_f32, connected_components_8, dilate_rect_bin,
-    gaussian_blur_u8_sigma2, morph_close_bin, morph_close_u8_rect, morph_open_bin, quantile_f32,
-    resize_area_u8, resize_bilinear_u8, rot90_u8, GrayImage,
+    adaptive_threshold_mean_inv, blur_box_f32, connected_components_8, copy_make_border_const,
+    dilate_rect_bin, gaussian_blur_u8_sigma2, morph_close_bin, morph_close_u8_rect,
+    morph_open_bin, polar, quantile_f32, resize_area_u8, resize_bilinear_u8, rot90_u8, GrayImage,
 };
 use crate::ort_api::Session;
-use crate::reader::{crop, LineReader};
+use crate::reader::{tidy, CodeSpecialist, LineReader};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -208,9 +208,9 @@ impl TableFinder {
                 }
             }
             let ext = dilate_rect_bin(&core, w, h, kw, kh);
-            let (nkw, nkh) = if ax == 0 { (1, 5) } else { (5, 1) };
+            let (nkw, nkh) = if ax == 0 { (5, 1) } else { (1, 5) };
             let near = blur_box_f32(&bf, w, h, nkw, nkh);
-            let (tkw, tkh) = if ax == 0 { (7, 1) } else { (1, 7) };
+            let (tkw, tkh) = if ax == 0 { (1, 7) } else { (7, 1) };
             let thick = blur_box_f32(&bf, w, h, tkw, tkh);
             let m: Vec<u8> = (0..w * h)
                 .map(|i| u8::from(ext[i] > 0 && near[i] >= 0.6 && thick[i] < 0.7) * 255)
@@ -329,8 +329,15 @@ impl TableFinder {
             }
             Self::soft_lines(&b, sw, sh, self.line_len)
         } else {
-            let h_open = morph_open_bin(&b, sw, sh, self.line_len, 1);
-            let v_open = morph_open_bin(&b, sw, sh, 1, self.line_len);
+            let bf: Vec<f32> = b.iter().map(|&v| if v > 0 { 1.0 } else { 0.0 }).collect();
+            let blk = blur_box_f32(&bf, sw, sh, 9, 9);
+            let b_clean: Vec<u8> = b
+                .iter()
+                .zip(blk.iter())
+                .map(|(&v, &d)| if d >= 0.65 { 0 } else { v })
+                .collect();
+            let h_open = morph_open_bin(&b_clean, sw, sh, self.line_len, 1);
+            let v_open = morph_open_bin(&b_clean, sw, sh, 1, self.line_len);
             (
                 h_open.into_iter().map(|v| v > 0).collect(),
                 v_open.into_iter().map(|v| v > 0).collect(),
@@ -504,6 +511,27 @@ impl TableFinder {
             }
             let nr = ys.len() - 1;
             let nc_g = xs.len() - 1;
+            if cid == 0 {
+                if nc_g < 2 {
+                    continue;
+                }
+                let r_end = (y0 + bh).min(mh);
+                let c_end = (x0 + bw).min(mw);
+                let mut reg_sum = 0.0f32;
+                let mut reg_cnt = 0usize;
+                for rr in y0..r_end {
+                    for cc in x0..c_end {
+                        reg_sum += p_at(0, rr, cc);
+                        reg_cnt += 1;
+                    }
+                }
+                if reg_cnt == 0 || (reg_sum / reg_cnt as f32) < 0.82 {
+                    continue;
+                }
+                if is_unruled_fp(x0, y0, bw, bh, &xs, &ys, &hl, &vl, &bin, sw, sh, noisy) {
+                    continue;
+                }
+            }
             let mut par: Vec<usize> = (0..nr * nc_g).collect();
             fn fd(par: &mut [usize], mut a: usize) -> usize {
                 while par[a] != a {
@@ -665,16 +693,402 @@ pub fn to_csv(grid: &[Vec<String>]) -> String {
         .join("\n")
 }
 
+fn is_unruled_fp(
+    x0: usize,
+    y0: usize,
+    bw: usize,
+    bh: usize,
+    xs: &[usize],
+    ys: &[usize],
+    hl: &[bool],
+    vl: &[bool],
+    bin: &[bool],
+    sw: usize,
+    sh: usize,
+    noisy: bool,
+) -> bool {
+    let x0_s = 2 * x0;
+    let y0_s = 2 * y0;
+    let x1_s = (2 * (x0 + bw)).min(sw);
+    let y1_s = (2 * (y0 + bh)).min(sh);
+    if x1_s <= x0_s || y1_s <= y0_s {
+        return false;
+    }
+    let rows_s = y1_s - y0_s;
+    let cols_s = x1_s - x0_s;
+
+    let mut vsep = 0usize;
+    if xs.len() > 2 {
+        for &x in &xs[1..xs.len() - 1] {
+            let cx = 2 * x;
+            if cx >= x0_s && cx < x1_s {
+                let xa = cx.saturating_sub(4).max(x0_s);
+                let xb = (cx + 5).min(x1_s);
+                let hit = (y0_s..y1_s)
+                    .filter(|&yy| (xa..xb).any(|xx| vl[yy * sw + xx]))
+                    .count();
+                if hit as f32 / rows_s as f32 >= 0.25 {
+                    vsep += 1;
+                }
+            }
+        }
+    }
+    let vmax = (x0_s..x1_s)
+        .map(|xx| {
+            (y0_s..y1_s).filter(|&yy| vl[yy * sw + xx]).count() as f32 / rows_s as f32
+        })
+        .fold(0.0f32, f32::max);
+    let hmax = (y0_s..y1_s)
+        .map(|yy| {
+            (x0_s..x1_s).filter(|&xx| hl[yy * sw + xx]).count() as f32 / cols_s as f32
+        })
+        .fold(0.0f32, f32::max);
+
+    if !(vsep == 0 && (vmax < 0.50 || hmax < 0.20)) {
+        return false;
+    }
+    if ys.len() < 3 {
+        return true;
+    }
+
+    let mut col_cnt = vec![0usize; cols_s];
+    let mut tb_sum = 0usize;
+    for yy in y0_s..y1_s {
+        let base = yy * sw;
+        for (dx, xx) in (x0_s..x1_s).enumerate() {
+            let idx = base + xx;
+            if bin[idx] && !hl[idx] && !vl[idx] {
+                col_cnt[dx] += 1;
+                tb_sum += 1;
+            }
+        }
+    }
+    let tink = tb_sum as f32 / (rows_s * cols_s) as f32;
+    let col_prof: Vec<f32> = col_cnt.iter().map(|&c| c as f32 / rows_s as f32).collect();
+    if !noisy {
+        if tink > 0.22 && hmax < 0.20 {
+            return true;
+        }
+        let low_frac = col_prof.iter().filter(|&&v| v < 0.02).count() as f32 / cols_s as f32;
+        if hmax < 0.20 && low_frac < 0.06 {
+            return true;
+        }
+    }
+    if tink < 0.25 && xs.len() > 2 {
+        let mut sm_col = vec![0.0f32; cols_s];
+        for i in 0..cols_s {
+            let mut s = col_prof[i];
+            if i > 0 {
+                s += col_prof[i - 1];
+            }
+            if i + 1 < cols_s {
+                s += col_prof[i + 1];
+            }
+            sm_col[i] = s / 3.0;
+        }
+        let mut gut_sum = 0.0f32;
+        let mut gut_cnt = 0usize;
+        let denom = tink.max(1e-4);
+        for &x in &xs[1..xs.len() - 1] {
+            let cx = 2 * x;
+            if cx >= x0_s && cx < x1_s {
+                let rel = cx - x0_s;
+                let a = rel.saturating_sub(3);
+                let b = (rel + 4).min(cols_s);
+                let mn = sm_col[a..b].iter().copied().fold(1.0f32, f32::min);
+                gut_sum += mn / denom;
+                gut_cnt += 1;
+            }
+        }
+        if gut_cnt > 0 && (gut_sum / gut_cnt as f32) > 0.20 {
+            return true;
+        }
+    }
+    false
+}
+
+fn erase_border_lines(work: &mut [u8], ink: &mut [bool], w: usize, h: usize, bg_val: u8) {
+    let ink0 = ink.to_vec();
+    let mut h_erase = vec![false; w * h];
+    let hb = h.min(((0.22 * h as f32).round() as usize).max(5));
+    let min_run_h = ((0.42 * w as f32) as usize).max(10);
+    for y in (0..hb).chain((h.saturating_sub(hb).max(hb))..h) {
+        let row = &ink0[y * w..(y + 1) * w];
+        let is_top = y < hb;
+        let rcnt = row.iter().filter(|&&v| v).count();
+        let runs: Vec<(usize, usize)> = if rcnt as f32 / w.max(1) as f32 >= 0.50 {
+            vec![(0, w)]
+        } else {
+            let mut v = Vec::new();
+            let mut x = 0usize;
+            while x < w {
+                if !row[x] {
+                    x += 1;
+                    continue;
+                }
+                let mut xe = x + 1;
+                while xe < w && row[xe] {
+                    xe += 1;
+                }
+                if xe - x >= min_run_h {
+                    v.push((x, xe));
+                }
+                x = xe;
+            }
+            v
+        };
+        for (x0, x1) in runs {
+            for x in x0..x1 {
+                if !row[x] {
+                    continue;
+                }
+                let blocked = if is_top {
+                    ((y + 2).min(h)..(y + 5).min(h)).any(|yy| ink0[yy * w + x])
+                } else {
+                    (y.saturating_sub(4)..y.saturating_sub(1)).any(|yy| ink0[yy * w + x])
+                };
+                if !blocked {
+                    h_erase[y * w + x] = true;
+                }
+            }
+        }
+    }
+
+    let mut v_erase = vec![false; w * h];
+    let wb = w.min(((0.20 * w as f32).round() as usize).max(5));
+    let min_run_v = ((0.50 * h as f32) as usize).max(8);
+    for x in (0..wb).chain((w.saturating_sub(wb).max(wb))..w) {
+        let is_left = x < wb;
+        let ccnt = (0..h).filter(|&y| ink0[y * w + x]).count();
+        let runs: Vec<(usize, usize)> = if ccnt as f32 / h.max(1) as f32 >= 0.52 {
+            vec![(0, h)]
+        } else {
+            let mut v = Vec::new();
+            let mut y = 0usize;
+            while y < h {
+                if !ink0[y * w + x] {
+                    y += 1;
+                    continue;
+                }
+                let mut ye = y + 1;
+                while ye < h && ink0[ye * w + x] {
+                    ye += 1;
+                }
+                if ye - y >= min_run_v {
+                    v.push((y, ye));
+                }
+                y = ye;
+            }
+            v
+        };
+        for (y0, y1) in runs {
+            for y in y0..y1 {
+                if !ink0[y * w + x] {
+                    continue;
+                }
+                let blocked = if is_left {
+                    ((x + 2).min(w)..(x + 5).min(w)).any(|xx| ink0[y * w + xx])
+                } else {
+                    (x.saturating_sub(4)..x.saturating_sub(1)).any(|xx| ink0[y * w + xx])
+                };
+                if !blocked {
+                    v_erase[y * w + x] = true;
+                }
+            }
+        }
+    }
+
+    for i in 0..w * h {
+        if h_erase[i] || v_erase[i] {
+            work[i] = bg_val;
+            ink[i] = false;
+        }
+    }
+}
+
+fn clean_cell_crop(
+    gray: &GrayImage,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    pol: &str,
+) -> Vec<([[f32; 2]; 4], GrayImage)> {
+    let ext = 2isize;
+    let ix0 = (x0.round() as isize - ext).clamp(0, gray.w as isize) as usize;
+    let iy0 = (y0.round() as isize - ext).clamp(0, gray.h as isize) as usize;
+    let ix1 = (x1.round() as isize + ext).clamp(0, gray.w as isize) as usize;
+    let iy1 = (y1.round() as isize + ext).clamp(0, gray.h as isize) as usize;
+    if ix1 < ix0 + 8 || iy1 < iy0 + 8 {
+        return Vec::new();
+    }
+    let sub_p = polar(&gray.crop_rect(ix0, iy0, ix1, iy1), pol);
+    let w = sub_p.w;
+    let h = sub_p.h;
+    let sub_f: Vec<f32> = sub_p.data.iter().map(|&v| v as f32).collect();
+    let bg = quantile_f32(&sub_f, 0.85);
+    let mn = sub_f.iter().copied().fold(f32::INFINITY, f32::min);
+    if bg - mn < 36.0 {
+        return Vec::new();
+    }
+    let bg_val = bg.round().clamp(0.0, 255.0) as u8;
+    let mut work = sub_p.data;
+    let mut ink: Vec<bool> = work.iter().map(|&v| (v as f32) < bg - 30.0).collect();
+    erase_border_lines(&mut work, &mut ink, w, h, bg_val);
+
+    let ext_u = ext as usize;
+    if h > 6 && w > 6 && ext_u > 0 {
+        let mut any_inner = false;
+        for y in ext_u..(h - ext_u) {
+            for x in ext_u..(w - ext_u) {
+                if ink[y * w + x] {
+                    any_inner = true;
+                    break;
+                }
+            }
+            if any_inner {
+                break;
+            }
+        }
+        if !any_inner {
+            return Vec::new();
+        }
+        let ink_u8: Vec<u8> = ink.iter().map(|&v| u8::from(v) * 255).collect();
+        let (_, lab, _) = connected_components_8(&ink_u8, w, h);
+        let mut touch_inner = HashSet::new();
+        for y in ext_u..(h - ext_u) {
+            for x in ext_u..(w - ext_u) {
+                let l = lab[y * w + x];
+                if l > 0 {
+                    touch_inner.insert(l);
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let is_outer = y < ext_u || y >= h - ext_u || x < ext_u || x >= w - ext_u;
+                if is_outer {
+                    let i = y * w + x;
+                    let l = lab[i];
+                    if l > 0 && !touch_inner.contains(&l) {
+                        work[i] = bg_val;
+                        ink[i] = false;
+                    }
+                }
+            }
+        }
+    }
+
+    let n_ink = ink.iter().filter(|&&v| v).count();
+    if n_ink < 4 || n_ink > (0.55 * (w * h) as f32) as usize {
+        return Vec::new();
+    }
+
+    let mut bands: Vec<(usize, usize)> = Vec::new();
+    if h >= 38 {
+        let rp: Vec<usize> = (0..h)
+            .map(|y| (0..w).filter(|&x| ink[y * w + x]).count())
+            .collect();
+        let mut y = 0usize;
+        while y < h {
+            while y < h && rp[y] <= 1 {
+                y += 1;
+            }
+            if y >= h {
+                break;
+            }
+            let mut ye = y;
+            let mut gap = 0usize;
+            let mut last_on = y;
+            while ye < h {
+                if rp[ye] > 1 {
+                    last_on = ye;
+                    gap = 0;
+                } else {
+                    gap += 1;
+                    if gap >= 3 {
+                        break;
+                    }
+                }
+                ye += 1;
+            }
+            let max_rp = rp[y..=last_on].iter().copied().max().unwrap_or(0);
+            if last_on - y + 1 >= 4 && max_rp >= 3 {
+                bands.push((y, last_on + 1));
+            }
+            y = ye;
+        }
+    }
+    if bands.is_empty() {
+        let mut ymin = usize::MAX;
+        let mut ymax = 0usize;
+        for y in 0..h {
+            if (0..w).any(|x| ink[y * w + x]) {
+                ymin = ymin.min(y);
+                ymax = ymax.max(y);
+            }
+        }
+        if ymin == usize::MAX {
+            return Vec::new();
+        }
+        bands.push((ymin, ymax + 1));
+    }
+
+    let mut out = Vec::with_capacity(bands.len());
+    for (by0, by1) in bands {
+        let mut bx0 = usize::MAX;
+        let mut bx1 = 0usize;
+        for x in 0..w {
+            if (by0..by1).any(|y| ink[y * w + x]) {
+                bx0 = bx0.min(x);
+                bx1 = bx1.max(x + 1);
+            }
+        }
+        if bx0 == usize::MAX {
+            continue;
+        }
+        let bh_i = by1 - by0;
+        let bw_i = bx1 - bx0;
+        if bh_i < 4 || bw_i < 2 {
+            continue;
+        }
+        let py = ((0.14 * bh_i as f32).round() as usize).max(2);
+        let px = ((0.28 * bh_i as f32).round() as usize).max(4);
+        let sub_band = GrayImage {
+            w: bw_i,
+            h: bh_i,
+            data: (by0..by1)
+                .flat_map(|y| work[y * w + bx0..y * w + bx1].iter().copied())
+                .collect(),
+        };
+        let padded = copy_make_border_const(&sub_band, py, py, px, px, bg_val);
+        let cleaned = tidy(&padded);
+        let nw = ((cleaned.w as f32 * 32.0 / cleaned.h.max(1) as f32).round() as usize)
+            .clamp(16, 1600);
+        let crop_u8 = resize_area_u8(&cleaned, nw, 32);
+        let q = [
+            [(ix0 + bx0) as f32 - px as f32, (iy0 + by0) as f32 - py as f32],
+            [(ix0 + bx1) as f32 + px as f32, (iy0 + by0) as f32 - py as f32],
+            [(ix0 + bx1) as f32 + px as f32, (iy0 + by1) as f32 + py as f32],
+            [(ix0 + bx0) as f32 - px as f32, (iy0 + by1) as f32 + py as f32],
+        ];
+        out.push((q, crop_u8));
+    }
+    out
+}
+
 pub fn finish_tables(
     tables: &[RawTable],
     g_tab: &GrayImage,
+    g_read: &GrayImage,
     orig_w: usize,
     orig_h: usize,
-    lines_oriented: &[([[f32; 2]; 4], String)],
+    lines_oriented: &[([[f32; 2]; 4], String, f32)],
     side: bool,
     up: bool,
     reader: Option<&LineReader>,
     pol: &str,
+    code: Option<&CodeSpecialist>,
 ) -> Result<(Vec<TableJson>, Vec<([[f32; 2]; 4], String, f32)>), String> {
     if tables.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -696,11 +1110,19 @@ pub fn finish_tables(
         .iter()
         .map(|t| vec![vec![String::new(); t.n_cols]; t.n_rows])
         .collect();
+    #[derive(Clone, Default)]
+    struct CellMeta {
+        force: bool,
+        touch: bool,
+        orig_cf: f32,
+    }
+    let mut cell_meta: Vec<HashMap<(usize, usize), CellMeta>> =
+        vec![HashMap::new(); tables.len()];
 
     if !lines_oriented.is_empty() {
         let lb: Vec<[f32; 4]> = lines_oriented
             .iter()
-            .map(|(q, _)| {
+            .map(|(q, _, _)| {
                 [
                     q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min),
                     q.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min),
@@ -709,112 +1131,248 @@ pub fn finish_tables(
                 ]
             })
             .collect();
-        let la: Vec<f32> = lb.iter().map(|b| (b[2] - b[0]) * (b[3] - b[1])).collect();
+        let la: Vec<f32> = lb
+            .iter()
+            .map(|b| ((b[2] - b[0]) * (b[3] - b[1])).max(1e-6))
+            .collect();
 
         for (ti, t) in tables.iter().enumerate() {
+            if t.cells.is_empty() {
+                continue;
+            }
+            let tx0 = t.cells.iter().map(|c| c.x0).fold(f32::INFINITY, f32::min);
+            let ty0 = t.cells.iter().map(|c| c.y0).fold(f32::INFINITY, f32::min);
+            let tx1 = t.cells.iter().map(|c| c.x1).fold(f32::NEG_INFINITY, f32::max);
+            let ty1 = t.cells.iter().map(|c| c.y1).fold(f32::NEG_INFINITY, f32::max);
+
             let mut buckets: HashMap<(usize, usize), Vec<(f32, f32, f32, String)>> = HashMap::new();
+            let mut line_cnt: HashMap<(usize, usize), usize> = HashMap::new();
+            let mut line_cf: HashMap<(usize, usize), f32> = HashMap::new();
+            let mut line_touch: HashMap<(usize, usize), bool> = HashMap::new();
+
             for (li, lbb) in lb.iter().enumerate() {
+                if lbb[2] <= tx0 || lbb[0] >= tx1 || lbb[3] <= ty0 || lbb[1] >= ty1 {
+                    continue;
+                }
+                let lh = (lbb[3] - lbb[1]).max(1.0);
                 let mut best_c = None;
                 let mut best_a = 0.0f32;
+                let mut ias = Vec::with_capacity(t.cells.len());
+                let mut multi_rc: HashSet<(usize, usize)> = HashSet::new();
                 for (ci, c) in t.cells.iter().enumerate() {
                     let iw = (lbb[2].min(c.x1) - lbb[0].max(c.x0)).max(0.0);
                     let ih = (lbb[3].min(c.y1) - lbb[1].max(c.y0)).max(0.0);
                     let ia = iw * ih;
+                    ias.push(ia);
                     if ia > best_a {
                         best_a = ia;
                         best_c = Some(ci);
                     }
+                    let cw = c.x1 - c.x0;
+                    if iw >= (0.25 * cw).max(6.0) && ih >= 0.45 * lh {
+                        multi_rc.insert((c.r0, c.c0));
+                    }
+                }
+                if multi_rc.len() >= 2 {
+                    for rc in multi_rc {
+                        cell_meta[ti].entry(rc).or_default().force = true;
+                    }
+                    continue;
+                }
+                if best_a >= 0.20 * la[li] && best_a < 0.50 * la[li] {
+                    for (ci, &ia) in ias.iter().enumerate() {
+                        if ia >= 0.18 * la[li] {
+                            let c = &t.cells[ci];
+                            cell_meta[ti].entry((c.r0, c.c0)).or_default().force = true;
+                        }
+                    }
+                    continue;
                 }
                 if let Some(ci) = best_c {
-                    if best_a >= 0.5 * la[li] {
+                    if best_a > 0.0 && best_a >= 0.5 * la[li] {
                         let c = &t.cells[ci];
-                        buckets.entry((c.r0, c.c0)).or_default().push((
+                        let rc = (c.r0, c.c0);
+                        let cf = lines_oriented[li].2;
+                        buckets.entry(rc).or_default().push((
                             0.5 * (lbb[1] + lbb[3]),
-                            (lbb[3] - lbb[1]).max(1.0),
+                            lh,
                             lbb[0],
                             lines_oriented[li].1.clone(),
                         ));
+                        *line_cnt.entry(rc).or_insert(0) += 1;
+                        let cur_cf = line_cf.entry(rc).or_insert(1.0);
+                        if cf < *cur_cf {
+                            *cur_cf = cf;
+                        }
+                        let m_pad = (0.25 * lh).max(3.5);
+                        if lbb[0] <= c.x0 + m_pad
+                            || lbb[2] >= c.x1 - m_pad
+                            || lbb[1] <= c.y0 + m_pad
+                            || lbb[3] >= c.y1 - m_pad
+                            || cf < 0.94
+                        {
+                            line_touch.insert(rc, true);
+                        }
                     }
                 }
             }
-            for ((r, c), items) in buckets {
-                grids[ti][r][c] = order_cell_items(items);
+            for (rc, items) in buckets {
+                grids[ti][rc.0][rc.1] = order_cell_items(items);
+                if line_cnt.get(&rc).copied().unwrap_or(0) == 1
+                    && line_touch.get(&rc).copied().unwrap_or(false)
+                {
+                    let m = cell_meta[ti].entry(rc).or_default();
+                    m.touch = true;
+                    m.orig_cf = line_cf.get(&rc).copied().unwrap_or(1.0);
+                }
             }
         }
     }
 
     let mut rec_extra = Vec::new();
     if let Some(rd) = reader {
-        let mut cands = Vec::new();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Mode {
+            Force,
+            Empty,
+            Touch,
+        }
+        struct CandBand {
+            ti: usize,
+            r0: usize,
+            c0: usize,
+            mode: Mode,
+            orig_cf: f32,
+            q: [[f32; 2]; 4],
+            crop: GrayImage,
+        }
+
+        let mut cands: Vec<CandBand> = Vec::new();
         let mut seen = HashSet::new();
         for (ti, t) in tables.iter().enumerate() {
             for c in &t.cells {
-                if !seen.insert((ti, c.r0, c.c0)) || !grids[ti][c.r0][c.c0].is_empty() {
+                if !seen.insert((ti, c.r0, c.c0)) {
                     continue;
                 }
                 let cw = c.x1 - c.x0;
                 let ch = c.y1 - c.y0;
-                if !(10.0..=320.0).contains(&cw) || !(10.0..=96.0).contains(&ch) {
-                    continue;
-                }
-                let mx = ((0.14 * cw.min(ch)) as usize).max(3);
-                let my = ((0.16 * ch) as usize).max(3);
-                let ix0 = (c.x0.round() as i32 + mx as i32).max(0) as usize;
-                let iy0 = (c.y0.round() as i32 + my as i32).max(0) as usize;
-                let ix1 = (c.x1.round() as i32 - mx as i32).min(g_tab.w as i32).max(0) as usize;
-                let iy1 = (c.y1.round() as i32 - my as i32).min(g_tab.h as i32).max(0) as usize;
-                if ix1 < ix0 + 4 || iy1 < iy0 + 4 {
-                    continue;
-                }
-                let sub = g_tab.crop_rect(ix0, iy0, ix1, iy1);
-                if sub.data.len() < 24 {
-                    continue;
-                }
-                let sub_f: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
-                let bg = quantile_f32(&sub_f, 0.88);
-                let mn = sub_f.iter().copied().fold(f32::INFINITY, f32::min);
-                if bg - mn < 45.0 {
-                    continue;
-                }
-                let mut xs = Vec::new();
-                let mut ys = Vec::new();
-                for y in 0..sub.h {
-                    for x in 0..sub.w {
-                        if (sub.data[y * sub.w + x] as f32) < bg - 38.0 {
-                            xs.push(x);
-                            ys.push(y);
-                        }
+                let meta = cell_meta[ti].get(&(c.r0, c.c0)).cloned().unwrap_or_default();
+                let is_empty = grids[ti][c.r0][c.c0].is_empty();
+                let mode = if meta.force {
+                    if !(10.0..=420.0).contains(&cw) || !(10.0..=120.0).contains(&ch) {
+                        continue;
                     }
-                }
-                if xs.len() < 4 || xs.len() > (0.38 * sub.data.len() as f32) as usize {
+                    Mode::Force
+                } else if is_empty {
+                    if !(10.0..=340.0).contains(&cw) || !(10.0..=96.0).contains(&ch) {
+                        continue;
+                    }
+                    Mode::Empty
+                } else if meta.touch {
+                    if !(10.0..=300.0).contains(&cw) || !(10.0..=96.0).contains(&ch) {
+                        continue;
+                    }
+                    Mode::Touch
+                } else {
                     continue;
-                }
-                let bx0 = ix0 as f32 + *xs.iter().min().unwrap() as f32;
-                let bx1 = ix0 as f32 + *xs.iter().max().unwrap() as f32 + 1.0;
-                let by0 = iy0 as f32 + *ys.iter().min().unwrap() as f32;
-                let by1 = iy0 as f32 + *ys.iter().max().unwrap() as f32 + 1.0;
-                let hh = (by1 - by0).max(0.65 * ch);
-                let cy = 0.5 * (by0 + by1);
-                let px = 0.25 * hh;
-                let q = [
-                    [bx0 - px, cy - 0.6 * hh],
-                    [bx1 + px, cy - 0.6 * hh],
-                    [bx1 + px, cy + 0.6 * hh],
-                    [bx0 - px, cy + 0.6 * hh],
-                ];
-                if let Some(im_c) = crop(g_tab, &q, pol, false) {
-                    cands.push((ti, c.r0, c.c0, q, im_c));
+                };
+                for (q_b, cr_b) in clean_cell_crop(g_read, c.x0, c.y0, c.x1, c.y1, pol) {
+                    cands.push(CandBand {
+                        ti,
+                        r0: c.r0,
+                        c0: c.c0,
+                        mode,
+                        orig_cf: meta.orig_cf,
+                        q: q_b,
+                        crop: cr_b,
+                    });
                 }
             }
         }
         if !cands.is_empty() {
-            let crops: Vec<GrayImage> = cands.iter().map(|x| x.4.clone()).collect();
+            let crops: Vec<GrayImage> = cands.iter().map(|x| x.crop.clone()).collect();
             let res = rd.run(&crops, false, 0)?;
-            for ((ti, r0, c0, q, _), r) in cands.into_iter().zip(res) {
-                let txt = r.text.trim().to_string();
-                if !txt.is_empty() && r.conf >= 0.55 && grids[ti][r0][c0].is_empty() {
-                    grids[ti][r0][c0] = txt.clone();
-                    rec_extra.push((back_quad(&q), txt, (r.conf * 1000.0).round() / 1000.0));
+            let mut texts: Vec<String> = res.iter().map(|r| r.text.clone()).collect();
+            let mut confs: Vec<f32> = res.iter().map(|r| r.conf).collect();
+            if let Some(cspec) = code {
+                let mut elig_idx = Vec::new();
+                let mut elig_crops = Vec::new();
+                for (i, r) in res.iter().enumerate() {
+                    let mut min_c = r.conf;
+                    for (&cid, &pr) in r.raw_ids.iter().zip(r.raw_probs.iter()) {
+                        if cid > 0 && pr < min_c {
+                            min_c = pr;
+                        }
+                    }
+                    if cspec.eligible(&r.text, r.conf.min(min_c)) {
+                        elig_idx.push(i);
+                        elig_crops.push(crops[i].clone());
+                    }
+                }
+                if !elig_crops.is_empty() {
+                    let c_outs = cspec.read.run(&elig_crops, false, 0)?;
+                    for (i, co) in elig_idx.into_iter().zip(c_outs) {
+                        if !co.text.is_empty() && co.conf > confs[i] {
+                            texts[i] = co.text;
+                            confs[i] = co.conf;
+                        }
+                    }
+                }
+            }
+
+            let mut grp: Vec<(usize, usize, usize, Mode, f32, Vec<([[f32; 2]; 4], String, f32)>)> =
+                Vec::new();
+            let mut grp_map: HashMap<(usize, usize, usize), usize> = HashMap::new();
+            for ((cand, txt_raw), cf) in cands.into_iter().zip(texts).zip(confs) {
+                let txt = txt_raw.trim().to_string();
+                if txt.is_empty() {
+                    continue;
+                }
+                let key = (cand.ti, cand.r0, cand.c0);
+                if let Some(&idx) = grp_map.get(&key) {
+                    grp[idx].5.push((cand.q, txt, cf));
+                } else {
+                    grp_map.insert(key, grp.len());
+                    grp.push((
+                        cand.ti,
+                        cand.r0,
+                        cand.c0,
+                        cand.mode,
+                        cand.orig_cf,
+                        vec![(cand.q, txt, cf)],
+                    ));
+                }
+            }
+
+            for (ti, r0, c0, mode, orig_cf, bands) in grp {
+                let joined = bands
+                    .iter()
+                    .map(|b| b.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .trim()
+                    .to_string();
+                let min_cf = bands.iter().map(|b| b.2).fold(f32::INFINITY, f32::min);
+                if joined.is_empty() {
+                    continue;
+                }
+                let old_empty = grids[ti][r0][c0].is_empty();
+                let accept = match mode {
+                    Mode::Force => min_cf >= 0.52,
+                    Mode::Empty => min_cf >= 0.52 && old_empty,
+                    Mode::Touch => {
+                        (min_cf >= orig_cf - 0.02) || (orig_cf < 0.94 && min_cf >= 0.65)
+                    }
+                };
+                if accept {
+                    grids[ti][r0][c0] = joined.clone();
+                    if old_empty {
+                        rec_extra.push((
+                            back_quad(&bands[0].0),
+                            joined,
+                            (min_cf * 1000.0).round() / 1000.0,
+                        ));
+                    }
                 }
             }
         }

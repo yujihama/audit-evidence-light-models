@@ -28,7 +28,8 @@
     "p_cand": 0.2,
     "models": [
       "models/s3_clean/s3.onnx",
-      "models/s3_clean_s1/s3.onnx"
+      "models/s3_clean_s1/s3.onnx",
+      "models/s3_clean_border/s3.onnx"
     ]
   },
   "table": {

@@ -70,7 +70,7 @@ _DOCS = collections.OrderedDict()
 _DOC_LOCK = threading.Lock()
 _DOC_BYTES = [0]
 _mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=4, recover=True, second=None, route=None, read_threads=2, batch_par=True, profile=_prof(p))
-SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx"], threads=4, profile=PROF)
+SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=4, profile=PROF)
 _TF = [None]; TF_LOCK = threading.Lock()
 
 
@@ -220,19 +220,19 @@ def run(data, pool=False, force=None, workers_tag=1, do_seal=True, do_table=Fals
         ocrp, sealp = _get_plus(req)
         ocrp.t = [0.0] * 7; sealp.pipe.t = [0.0, 0.0]
         t = time.time(); lines = ocrp(img, info, seal=sealp if do_seal else None, on_orient=_on_orient if do_table else None); t_ocr = time.time() - t
-        reader_used = ocrp.read; pol_used = getattr(ocrp, "pol", "median")
+        reader_used = ocrp.read; pol_used = getattr(ocrp, "pol", "median"); code_used = getattr(ocrp, "code", None)
     mode = "forced" if (force and req != PNAME) else "fixed"
     side, up = info.get("side", False), info.get("up", False)
     if not do_table:
         tables, tinfo, t_tab = [], {}, 0.0
     elif tab_state[0] is not None and tab_state[1] == (bool(side), bool(up)):
         tables_raw, g_tab, tinfo, t_tab = tab_state[0].result()
-        t_a = time.time(); tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=reader_used, pol=pol_used); t_tab += time.time() - t_a
+        t_a = time.time(); tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=reader_used, pol=pol_used, code=code_used); t_tab += time.time() - t_a
     else:
         if tab_state[0] is not None: tab_state[0].result()
         import table_pipe as TP
         t = time.time(); tf = _get_tf()
-        with TF_LOCK: tables = TP.extract(tf, img, lines, side, up, reader=reader_used, extra_lines=lines, pol=pol_used); tinfo = dict(getattr(tf, "info", {}))
+        with TF_LOCK: tables = TP.extract(tf, img, lines, side, up, reader=reader_used, extra_lines=lines, pol=pol_used, code=code_used); tinfo = dict(getattr(tf, "info", {}))
         t_tab = time.time() - t
     return build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers_tag, do_seal=bool(do_seal), do_table=do_table)
 

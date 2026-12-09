@@ -34,7 +34,7 @@ def build(profile=None, lite="", seal=False, threads=1, reroute=True):
     if not reroute:
         L = f"models/g3f_clean_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_clean_lite_{lite}") else "models/g4_clean/line_body.onnx"
         ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=None, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
-        return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx"], threads=threads, profile=profile) if seal else None)
+        return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=threads, profile=profile) if seal else None)
     L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"
     ocr = OcrPlus(L, "models/d4/det.onnx", "models/c2/check.onnx", threads=threads, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=max(1, threads // 2), par=many, batch_par=many, route_skip=0.99, profile=pr)
     return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3d/s3.onnx", "models/s3f/s3.onnx"], threads=threads, profile=profile) if seal else None)
@@ -178,22 +178,9 @@ def rot_pts(pts, k, W, H):
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median"):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None):
     import table_pipe as TP
-    k = (1 if side else 0) + (2 if up else 0); H, W = shape; h2, w2 = g_tab.shape[:2]
-    back = lambda q: rot_pts(q, (4 - k) % 4, w2, h2).round(1).tolist()
-    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    ol = reading_order([{"box": rot_pts(o["box"], k, W, H).tolist(), "text": o["text"]} for o in lines])
-    grids = TP.assign(tables, ol)
-    if reader is not None and tables:
-        rec = TP.recover_empty_cells(g_tab, tables, grids, reader, pol=pol)
-        for o in rec:
-            lines.append({"box": back(o["box"]), "text": o["text"], "conf": o["conf"], "p_text": 1.0, "src": "tab", "kind": "印字", "script": "その他", "check": False, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": o["conf"], "diff": None, "vert": False})
-    out = []
-    for t, gr in zip(tables, grids):
-        cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
-        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
-    return out
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code)
 
 
 def demo_models_dict(ocrp, sealp, do_seal=True, do_table=False, table_model="models/t2/t2.onnx"):
@@ -236,7 +223,7 @@ def _demo_worker(qi, qo, qr):
                         threads=1, recover=True, second=None, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
             for pn in ("commercial", "commercial_lite", "commercial_lite_int8")
         }
-        sealp = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx"], threads=1, profile=domain.use_match("commercial"))
+        sealp = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=1, profile=domain.use_match("commercial"))
         tf = None
         table_enabled = os.environ.get("OCR_ENABLE_TABLE", "1") != "0"
         w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3)
@@ -272,7 +259,7 @@ def _demo_worker(qi, qo, qr):
                         tf = TP.TableFinder("models/t2/t2.onnx", threads=1, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
                         tf(np.full((800, 600, 3), 255, np.uint8))
                     t1 = time.time(); tables_raw, g_tab = tf.oriented(img, side, up); tinfo = dict(getattr(tf, "info", {}))
-                    tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=ocrp.read, pol=getattr(ocrp, "pol", "median")); t_tab = time.time() - t1
+                    tables = finish_tables(tables_raw, g_tab, img.shape[:2], lines, side, up, reader=ocrp.read, pol=getattr(ocrp, "pol", "median"), code=getattr(ocrp, "code", None)); t_tab = time.time() - t1
                 else:
                     tables, tinfo, t_tab = [], {}, 0.0
                 qo.put((k, build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, wtag, do_seal=bool(do_seal), do_table=use_tab), None))

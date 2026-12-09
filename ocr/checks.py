@@ -547,6 +547,24 @@ class SealPlus:
     def __call__(self, bgr):
         out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= self.P_CAND]; self.pipe.clean_items(out)   # 0.2〜0.5 は「候補」、0.5 以上は「確実」。印影だけにする s2 は、残った候補だけにかける
         out = [o for o in out if o["strong"] >= self.STRONG]
+        out.sort(key=lambda o: (o["p_seal"] >= self.P_SURE, o["p_seal"], o["score"]), reverse=True)
+        kept = []
+        for o in out:
+            a = o["box"]
+            aa = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+            drop = False
+            for k in kept:
+                b = k["box"]
+                iw = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+                ih = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+                inter = iw * ih
+                ab = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+                if inter / (aa + ab - inter) > 0.55 or (inter / aa > 0.80 and ab <= 3.2 * aa):
+                    drop = True
+                    break
+            if not drop:
+                kept.append(o)
+        out = kept
         for o in out: o["sure"] = bool(o["p_seal"] >= self.P_SURE)
         return out
 

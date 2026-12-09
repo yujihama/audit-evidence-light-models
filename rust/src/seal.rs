@@ -1,5 +1,5 @@
 use crate::imgproc::{
-    connected_components_8, resize_area_rgb, rot90_rgb, RgbImage,
+    connected_components_8, morph_close_bin, resize_area_rgb, rot90_rgb, RgbImage,
 };
 use crate::ort_api::Session;
 use base64::Engine as _;
@@ -134,62 +134,447 @@ impl SealPlus {
         let mw = out_s1.shape[3] as usize;
         let p = &out_s1.data;
 
-        let mask1: Vec<u8> = p.iter().map(|&v| u8::from(v > self.th)).collect();
-        let (n1, lab1, st1) = connected_components_8(&mask1, mw, mh);
-        let mut cand: Vec<(Vec<usize>, [i32; 5])> = Vec::new();
-        let mut groups1: Vec<Vec<usize>> = vec![Vec::new(); n1];
-        for (idx, &l) in lab1.iter().enumerate() {
-            if l > 0 {
-                groups1[l as usize].push(idx);
+        fn split_1d(m_loc: &[bool], p_loc: &[f32], sw: usize, sh: usize) -> Vec<Vec<bool>> {
+            let (prof, ax, n): (Vec<f32>, usize, usize) = if sw as f32 >= 1.55 * sh as f32 && sw >= 16 {
+                let pr = (0..sw)
+                    .map(|x| {
+                        (0..sh)
+                            .filter(|&y| m_loc[y * sw + x])
+                            .map(|y| p_loc[y * sw + x])
+                            .sum::<f32>()
+                    })
+                    .collect();
+                (pr, 1, sw)
+            } else if sh as f32 >= 1.55 * sw as f32 && sh >= 16 {
+                let pr = (0..sh)
+                    .map(|y| {
+                        (0..sw)
+                            .filter(|&x| m_loc[y * sw + x])
+                            .map(|x| p_loc[y * sw + x])
+                            .sum::<f32>()
+                    })
+                    .collect();
+                (pr, 0, sh)
+            } else {
+                return vec![m_loc.to_vec()];
+            };
+            let k5 = [1.0f32 / 9.0, 2.0 / 9.0, 3.0 / 9.0, 2.0 / 9.0, 1.0 / 9.0];
+            let mut sm = vec![0.0f32; n];
+            for i in 0..n {
+                let mut acc = 0.0f32;
+                for (d_idx, w_) in k5.iter().enumerate() {
+                    let j = i as isize + d_idx as isize - 2;
+                    if j >= 0 && (j as usize) < n {
+                        acc += prof[j as usize] * w_;
+                    }
+                }
+                sm[i] = acc;
             }
-        }
-        for k in 1..n1 {
-            cand.push((std::mem::take(&mut groups1[k]), st1[k]));
-        }
-
-        if self.th_lo > 0.0 {
-            let mask2: Vec<u8> = p.iter().map(|&v| u8::from(v > self.th_lo)).collect();
-            let (n2, lab2, st2) = connected_components_8(&mask2, mw, mh);
-            let mut hit = vec![false; n2];
-            for (idx, &v) in p.iter().enumerate() {
-                if v > self.th {
-                    let l2 = lab2[idx] as usize;
-                    if l2 > 0 {
-                        hit[l2] = true;
+            let smax = sm.iter().copied().fold(0.0f32, f32::max);
+            if smax <= 0.0 {
+                return vec![m_loc.to_vec()];
+            }
+            let pks: Vec<usize> = (0..n)
+                .filter(|&i| {
+                    sm[i] >= 0.35 * smax
+                        && sm[i] >= sm[i.saturating_sub(1)]
+                        && sm[i] >= sm[(i + 1).min(n - 1)]
+                })
+                .collect();
+            let min_sep = ((0.35 * n as f32) as usize).max(6);
+            let mut best: Option<(f32, usize)> = None;
+            for a in 0..pks.len() {
+                for b in (a + 1)..pks.len() {
+                    let i1 = pks[a];
+                    let i2 = pks[b];
+                    if i2 - i1 < min_sep {
+                        continue;
+                    }
+                    let mut iv = i1;
+                    let mut vmin = sm[i1];
+                    for idx in i1..=i2 {
+                        if sm[idx] < vmin {
+                            vmin = sm[idx];
+                            iv = idx;
+                        }
+                    }
+                    let ratio = vmin / sm[i1].min(sm[i2]).max(1e-6);
+                    if ratio < 0.72 && best.map_or(true, |(br, _)| ratio < br) {
+                        best = Some((ratio, iv));
                     }
                 }
             }
-            let mut groups2: Vec<Vec<usize>> = vec![Vec::new(); n2];
-            for (idx, &l) in lab2.iter().enumerate() {
-                if l > 0 && !hit[l as usize] {
-                    groups2[l as usize].push(idx);
+            let Some((_, iv)) = best else {
+                return vec![m_loc.to_vec()];
+            };
+            let mut m1 = m_loc.to_vec();
+            let mut m2 = m_loc.to_vec();
+            for y in 0..sh {
+                for x in 0..sw {
+                    let v = if ax == 1 { x } else { y };
+                    if v >= iv {
+                        m1[y * sw + x] = false;
+                    } else {
+                        m2[y * sw + x] = false;
+                    }
                 }
             }
-            for k in 1..n2 {
-                if !hit[k] {
-                    cand.push((std::mem::take(&mut groups2[k]), st2[k]));
+            let mut res = Vec::new();
+            if m1.iter().any(|&v| v) {
+                res.push(m1);
+            }
+            if m2.iter().any(|&v| v) {
+                res.push(m2);
+            }
+            res
+        }
+
+        // Candidate: (gx0, gy0, gbw, gbh, sub_t_mask, score)
+        let mut cand: Vec<(usize, usize, usize, usize, Vec<bool>, f32)> = Vec::new();
+        let mut used_hi = vec![false; mw * mh];
+
+        // Pass 1: p > self.th (multi-core Voronoi split + 1D valley split)
+        let mask1: Vec<u8> = p.iter().map(|&v| u8::from(v > self.th) * 255).collect();
+        let (n1, lab1, st1) = connected_components_8(&mask1, mw, mh);
+        for k in 1..n1 {
+            let [lx0_i, ly0_i, lbw_i, lbh_i, larea] = st1[k];
+            if larea < 12 || lbw_i < 4 || lbh_i < 3 {
+                continue;
+            }
+            let (lx0, ly0, lbw, lbh) = (lx0_i as usize, ly0_i as usize, lbw_i as usize, lbh_i as usize);
+            let mut comp = vec![false; lbw * lbh];
+            let mut p_sub = vec![0.0f32; lbw * lbh];
+            let mut core_mask = vec![0u8; lbw * lbh];
+            for y in 0..lbh {
+                for x in 0..lbw {
+                    let g_idx = (ly0 + y) * mw + (lx0 + x);
+                    let l_idx = y * lbw + x;
+                    if lab1[g_idx] == k as i32 {
+                        comp[l_idx] = true;
+                        let pv = p[g_idx];
+                        p_sub[l_idx] = pv;
+                        if pv > 0.68 {
+                            core_mask[l_idx] = 255;
+                        }
+                    }
                 }
             }
+
+            let (nc, clab, cst) = connected_components_8(&core_mask, lbw, lbh);
+            struct CoreInfo {
+                cx: f32,
+                cy: f32,
+                psum: f32,
+                pts: Vec<(usize, usize)>,
+            }
+            let mut core_pts: Vec<Vec<(usize, usize)>> = vec![Vec::new(); nc];
+            let mut core_sums = vec![0.0f32; nc];
+            for y in 0..lbh {
+                for x in 0..lbw {
+                    let cid = clab[y * lbw + x] as usize;
+                    if cid > 0 {
+                        core_pts[cid].push((y, x));
+                        core_sums[cid] += p_sub[y * lbw + x];
+                    }
+                }
+            }
+            let mut cores: Vec<CoreInfo> = (1..nc)
+                .filter(|&cid| cst[cid][4] >= 8)
+                .map(|cid| {
+                    let pts = std::mem::take(&mut core_pts[cid]);
+                    let len_f = pts.len().max(1) as f32;
+                    let sx: usize = pts.iter().map(|&(_, x)| x).sum();
+                    let sy: usize = pts.iter().map(|&(y, _)| y).sum();
+                    CoreInfo {
+                        cx: sx as f32 / len_f,
+                        cy: sy as f32 / len_f,
+                        psum: core_sums[cid],
+                        pts,
+                    }
+                })
+                .collect();
+            cores.sort_by(|a, b| b.psum.total_cmp(&a.psum));
+            let mut sel_cores: Vec<CoreInfo> = Vec::new();
+            for c_info in cores {
+                if sel_cores
+                    .iter()
+                    .all(|o| (c_info.cx - o.cx).powi(2) + (c_info.cy - o.cy).powi(2) >= 36.0)
+                {
+                    sel_cores.push(c_info);
+                }
+            }
+            let pieces: Vec<Vec<bool>> = if sel_cores.len() >= 2 {
+                let mut pcs = vec![vec![false; lbw * lbh]; sel_cores.len()];
+                for y in 0..lbh {
+                    for x in 0..lbw {
+                        let l_idx = y * lbw + x;
+                        if !comp[l_idx] {
+                            continue;
+                        }
+                        let mut best_idx = 0usize;
+                        let mut best_d = i32::MAX;
+                        for (c_idx, c_info) in sel_cores.iter().enumerate() {
+                            let mut min_d = i32::MAX;
+                            for &(py, px) in &c_info.pts {
+                                let dy = y as i32 - py as i32;
+                                let dx = x as i32 - px as i32;
+                                let d = dy * dy + dx * dx;
+                                if d < min_d {
+                                    min_d = d;
+                                    if d == 0 {
+                                        break;
+                                    }
+                                }
+                            }
+                            if min_d < best_d {
+                                best_d = min_d;
+                                best_idx = c_idx;
+                            }
+                        }
+                        pcs[best_idx][l_idx] = true;
+                    }
+                }
+                pcs.into_iter().filter(|pm| pm.iter().any(|&v| v)).collect()
+            } else {
+                vec![comp]
+            };
+
+            for pm in pieces {
+                let (mut rx0, mut ry0, mut rx1, mut ry1) = (lbw, lbh, 0usize, 0usize);
+                for y in 0..lbh {
+                    for x in 0..lbw {
+                        if pm[y * lbw + x] {
+                            rx0 = rx0.min(x);
+                            ry0 = ry0.min(y);
+                            rx1 = rx1.max(x + 1);
+                            ry1 = ry1.max(y + 1);
+                        }
+                    }
+                }
+                if rx1 <= rx0 || ry1 <= ry0 {
+                    continue;
+                }
+                let rbw = rx1 - rx0;
+                let rbh = ry1 - ry0;
+                let mut pm_r = Vec::with_capacity(rbw * rbh);
+                let mut p_r = Vec::with_capacity(rbw * rbh);
+                for y in ry0..ry1 {
+                    for x in rx0..rx1 {
+                        let idx = y * lbw + x;
+                        pm_r.push(pm[idx]);
+                        p_r.push(p_sub[idx]);
+                    }
+                }
+                for sm_ in split_1d(&pm_r, &p_r, rbw, rbh) {
+                    let (mut sxa, mut sya, mut sxb, mut syb) = (rbw, rbh, 0usize, 0usize);
+                    for y in 0..rbh {
+                        for x in 0..rbw {
+                            if sm_[y * rbw + x] {
+                                sxa = sxa.min(x);
+                                sya = sya.min(y);
+                                sxb = sxb.max(x + 1);
+                                syb = syb.max(y + 1);
+                            }
+                        }
+                    }
+                    if sxb <= sxa || syb <= sya {
+                        continue;
+                    }
+                    let gx0 = lx0 + rx0 + sxa;
+                    let gy0 = ly0 + ry0 + sya;
+                    let gbw = sxb - sxa;
+                    let gbh = syb - sya;
+                    let mut sub_t = Vec::with_capacity(gbw * gbh);
+                    let mut area_t = 0usize;
+                    let mut psum_t = 0.0f32;
+                    for y in sya..syb {
+                        for x in sxa..sxb {
+                            let on = sm_[y * rbw + x];
+                            sub_t.push(on);
+                            if on {
+                                area_t += 1;
+                                psum_t += p[(gy0 + y - sya) * mw + (gx0 + x - sxa)];
+                            }
+                        }
+                    }
+                    if area_t < 10 || gbw < 3 || gbh < 3 {
+                        continue;
+                    }
+                    for y in 0..gbh {
+                        for x in 0..gbw {
+                            if sub_t[y * gbw + x] {
+                                used_hi[(gy0 + y) * mw + (gx0 + x)] = true;
+                            }
+                        }
+                    }
+                    cand.push((gx0, gy0, gbw, gbh, sub_t, psum_t / area_t as f32));
+                }
+            }
+        }
+
+        // Pass 2: Hysteresis rescue on p > th_grow for unaccepted peaks >= 0.45 (or th_lo)
+        let th_grow = if self.th_lo > 0.0 {
+            self.th_lo.min(0.22)
+        } else {
+            0.22
+        };
+        let mask2: Vec<u8> = p.iter().map(|&v| u8::from(v > th_grow) * 255).collect();
+        let (n2, lab2, st2) = connected_components_8(&mask2, mw, mh);
+        let mut hit_hi = vec![false; n2];
+        for i in 0..mw * mh {
+            if used_hi[i] {
+                let l2 = lab2[i] as usize;
+                if l2 > 0 {
+                    hit_hi[l2] = true;
+                }
+            }
+        }
+        for k in 1..n2 {
+            if hit_hi[k] {
+                continue;
+            }
+            let [lx0_i, ly0_i, lbw_i, lbh_i, larea] = st2[k];
+            let (lx0, ly0, lbw, lbh) = (lx0_i as usize, ly0_i as usize, lbw_i as usize, lbh_i as usize);
+            let mut comp = vec![false; lbw * lbh];
+            let mut pmax = 0.0f32;
+            let mut psum = 0.0f32;
+            let mut cnt = 0usize;
+            for y in 0..lbh {
+                for x in 0..lbw {
+                    let g_idx = (ly0 + y) * mw + (lx0 + x);
+                    if lab2[g_idx] == k as i32 {
+                        comp[y * lbw + x] = true;
+                        let pv = p[g_idx];
+                        if pv > pmax {
+                            pmax = pv;
+                        }
+                        psum += pv;
+                        cnt += 1;
+                    }
+                }
+            }
+            if pmax >= 0.45 {
+                if larea < 9 || lbw < 3 || lbh < 3 {
+                    continue;
+                }
+            } else if self.th_lo > 0.0 && pmax >= self.th_lo {
+                if larea < 12 || lbw < 4 || lbh < 3 {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            cand.push((lx0, ly0, lbw, lbh, comp, psum / cnt.max(1) as f32));
         }
 
         struct CandItem {
             box_px: [i32; 4],
             score: f32,
+            crop_img: RgbImage,
             crop_128: RgbImage,
             p_seal: f32,
         }
+        let is_color = !cand.is_empty()
+            && small
+                .data
+                .chunks_exact(3)
+                .any(|c| (c[0] as i32 - c[2] as i32).abs() >= 18);
         let mut items = Vec::new();
-        for (pixels, st) in cand {
-            let [x0, y0, bw, bh, area] = st;
-            if area < 12 || bw < 4 || bh < 3 {
-                continue;
+        for (x0, y0, bw, bh, sub_t, sc) in cand {
+            let mut sx0 = 4 * x0;
+            let mut sy0 = 4 * y0;
+            let mut sx1 = (4 * (x0 + bw)).min(sw);
+            let mut sy1 = (4 * (y0 + bh)).min(sh);
+            if is_color && sx1 > sx0 && sy1 > sy0 {
+                let cw_s = sx1 - sx0;
+                let ch_s = sy1 - sy0;
+                let span0 = cw_s.max(ch_s);
+                let pad = (0.60 * span0 as f32).round() as usize + 12;
+                let wx0 = sx0.saturating_sub(pad);
+                let wy0 = sy0.saturating_sub(pad);
+                let wx1 = (sx1 + pad).min(sw);
+                let wy1 = (sy1 + pad).min(sh);
+                let ww = wx1 - wx0;
+                let wh = wy1 - wy0;
+                let mut red = vec![false; ww * wh];
+                let mut blu = vec![false; ww * wh];
+                let mut seed_w = vec![false; ww * wh];
+                let mut seed_cnt = 0usize;
+                for y in wy0..wy1 {
+                    let ly = y - wy0;
+                    for x in wx0..wx1 {
+                        let lx = x - wx0;
+                        let s_idx = (y * sw + x) * 3;
+                        let r = small.data[s_idx] as i32;
+                        let g = small.data[s_idx + 1] as i32;
+                        let b = small.data[s_idx + 2] as i32;
+                        let w_idx = ly * ww + lx;
+                        red[w_idx] = (r - g >= 22) && (r - b >= 16) && (r >= 70);
+                        blu[w_idx] = (b - r >= 22) && (b - g >= 12) && (b >= 65);
+                    }
+                }
+                for y in sy0..sy1 {
+                    let dy = (y - sy0) * bh / ch_s;
+                    let ly = y - wy0;
+                    for x in sx0..sx1 {
+                        let dx = (x - sx0) * bw / cw_s;
+                        if sub_t[dy * bw + dx] {
+                            seed_w[ly * ww + (x - wx0)] = true;
+                            seed_cnt += 1;
+                        }
+                    }
+                }
+                let n_red = (0..ww * wh).filter(|&i| red[i] && seed_w[i]).count();
+                let n_blu = (0..ww * wh).filter(|&i| blu[i] && seed_w[i]).count();
+                let ink = if n_red >= n_blu { &red } else { &blu };
+                let n_hit = n_red.max(n_blu);
+                if n_hit >= 16 && n_hit >= ((0.05 * seed_cnt.max(1) as f32) as usize) {
+                    let ink_u8: Vec<u8> = ink.iter().map(|&v| u8::from(v) * 255).collect();
+                    let bridged = morph_close_bin(&ink_u8, ww, wh, 7, 7);
+                    let (nb, lab_b, _) = connected_components_8(&bridged, ww, wh);
+                    let mut hits_b = vec![false; nb];
+                    let mut any_hit = false;
+                    for i in 0..ww * wh {
+                        if seed_w[i] && lab_b[i] > 0 {
+                            hits_b[lab_b[i] as usize] = true;
+                            any_hit = true;
+                        }
+                    }
+                    if any_hit {
+                        let (mut gx0, mut gy0, mut gx1, mut gy1) = (ww, wh, 0usize, 0usize);
+                        for y in 0..wh {
+                            for x in 0..ww {
+                                let i = y * ww + x;
+                                let l = lab_b[i] as usize;
+                                if ink[i] && l > 0 && hits_b[l] {
+                                    gx0 = gx0.min(x);
+                                    gy0 = gy0.min(y);
+                                    gx1 = gx1.max(x + 1);
+                                    gy1 = gy1.max(y + 1);
+                                }
+                            }
+                        }
+                        if gx1 > gx0 && gy1 > gy0 {
+                            let gx0_s = wx0 + gx0;
+                            let gy0_s = wy0 + gy0;
+                            let gx1_s = wx0 + gx1;
+                            let gy1_s = wy0 + gy1;
+                            let cx_s = 0.5 * (sx0 + sx1) as f32;
+                            let cy_s = 0.5 * (sy0 + sy1) as f32;
+                            let lim = 0.925 * span0 as f32;
+                            sx0 = sx0.min(gx0_s.max(((cx_s - lim).round() as isize).max(0) as usize));
+                            sy0 = sy0.min(gy0_s.max(((cy_s - lim).round() as isize).max(0) as usize));
+                            sx1 = sx1.max(gx1_s.min(((cx_s + lim).round() as usize).min(sw)));
+                            sy1 = sy1.max(gy1_s.min(((cy_s + lim).round() as usize).min(sh)));
+                        }
+                    }
+                }
             }
-            let sc: f32 = pixels.iter().map(|&i| p[i]).sum::<f32>() / pixels.len().max(1) as f32;
-            let m = 0.16 * bw.max(bh) as f32 + 1.0;
-            let fx0 = ((x0 as f32 - m) * 4.0 / f) as i32;
-            let fy0 = ((y0 as f32 - m) * 4.0 / f) as i32;
-            let fx1 = (((x0 + bw) as f32 + m) * 4.0 / f) as i32;
-            let fy1 = (((y0 + bh) as f32 + m) * 4.0 / f) as i32;
+            let ms = 0.16 * (sx1 - sx0).max(sy1 - sy0) as f32 + 4.0;
+            let fx0 = ((sx0 as f32 - ms) / f).round() as i32;
+            let fy0 = ((sy0 as f32 - ms) / f).round() as i32;
+            let fx1 = ((sx1 as f32 + ms) / f).round() as i32;
+            let fy1 = ((sy1 as f32 + ms) / f).round() as i32;
             let side = (fx1 - fx0).max(fy1 - fy0);
             if side <= 0 {
                 continue;
@@ -225,6 +610,7 @@ impl SealPlus {
             items.push(CandItem {
                 box_px: [xa, ya, xb, yb],
                 score: (sc * 1000.0).round() / 1000.0,
+                crop_img,
                 crop_128,
                 p_seal: 0.0,
             });
@@ -240,10 +626,10 @@ impl SealPlus {
             let pl = r * r;
             let mut x3 = vec![0.0f32; n_items * 3 * pl];
             for (k, it) in items.iter().enumerate() {
-                let im_r = if r == 128 {
-                    it.crop_128.clone()
+                let im_r = if it.crop_img.w == r && it.crop_img.h == r {
+                    it.crop_img.clone()
                 } else {
-                    resize_area_rgb(&it.crop_128, r, r)
+                    resize_area_rgb(&it.crop_img, r, r)
                 };
                 for y in 0..r {
                     for col in 0..r {
@@ -311,7 +697,33 @@ impl SealPlus {
                 clean: encode_rgb_png_b64(128, 128, &clean_rgb),
             });
         }
-        Ok(out)
+        out.sort_by(|a, b| {
+            b.sure
+                .cmp(&a.sure)
+                .then_with(|| b.p_seal.total_cmp(&a.p_seal))
+                .then_with(|| b.score.total_cmp(&a.score))
+        });
+        let mut nms_kept: Vec<SealResult> = Vec::with_capacity(out.len());
+        for o in out {
+            let a = o.box_px;
+            let aa = ((a[2] - a[0]).max(0) as f32 * (a[3] - a[1]).max(0) as f32).max(1.0);
+            let mut drop = false;
+            for k in &nms_kept {
+                let b = k.box_px;
+                let iw = (a[2].min(b[2]) - a[0].max(b[0])).max(0) as f32;
+                let ih = (a[3].min(b[3]) - a[1].max(b[1])).max(0) as f32;
+                let inter = iw * ih;
+                let ab = ((b[2] - b[0]).max(0) as f32 * (b[3] - b[1]).max(0) as f32).max(1.0);
+                if inter / (aa + ab - inter) > 0.55 || (inter / aa > 0.80 && ab <= 3.2 * aa) {
+                    drop = true;
+                    break;
+                }
+            }
+            if !drop {
+                nms_kept.push(o);
+            }
+        }
+        Ok(nms_kept)
     }
 
     pub fn oriented(&self, rgb: &RgbImage, side: bool, up: bool) -> Result<Vec<SealResult>, String> {
