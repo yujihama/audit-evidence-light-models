@@ -32,7 +32,7 @@ use unicode_normalization::UnicodeNormalization;
 
 fn decode_image_bytes(bytes: &[u8]) -> Result<RgbImage, String> {
     let im = image::load_from_memory(bytes).map_err(|e| format!("Image decode failed: {e}"))?;
-    let rgb = im.to_rgb8();
+    let rgb = im.into_rgb8();
     let (w, h) = rgb.dimensions();
     Ok(RgbImage {
         w: w as usize,
@@ -108,6 +108,7 @@ fn eval_norm(s: &str) -> String {
 #[derive(Clone)]
 struct AppState {
     engine: Arc<OcrEngine>,
+    pool: Arc<rayon::ThreadPool>,
     default_profile: String,
     max_workers: usize,
 }
@@ -148,22 +149,24 @@ async fn handle_run(
     State(st): State<Arc<AppState>>,
     Query(q): Query<RunQuery>,
     body: Bytes,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let prof = q.profile.unwrap_or_else(|| st.default_profile.clone());
     let do_seal = flag_true(&q.seal, true);
     let do_table = flag_true(&q.table, false);
-    let workers_tag = q.workers.unwrap_or(1);
+    let workers_tag = q.workers.unwrap_or(1).clamp(1, st.max_workers);
     let st2 = st.clone();
     let res = tokio::task::spawn_blocking(move || {
         let rgb = decode_image_bytes(&body)?;
-        st2.engine
-            .run_rgb(&rgb, &prof, do_seal, do_table, workers_tag, &st2.default_profile)
+        st2.pool.install(|| {
+            st2.engine
+                .run_rgb(&rgb, &prof, do_seal, do_table, workers_tag, &st2.default_profile)
+        })
     })
     .await;
     match res {
-        Ok(Ok(out)) => (StatusCode::OK, Json(serde_json::to_value(out).unwrap())),
-        Ok(Err(e)) => (StatusCode::OK, Json(serde_json::json!({ "error": e }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))),
+        Ok(Ok(out)) => (StatusCode::OK, Json(out)).into_response(),
+        Ok(Err(e)) => (StatusCode::OK, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -174,6 +177,12 @@ struct BatchB64Req {
     workers: Option<usize>,
     seal: Option<bool>,
     table: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+struct BatchLineOk<'a> {
+    k: usize,
+    r: &'a pipeline::PageResultJson,
 }
 
 async fn handle_batch_b64(
@@ -187,24 +196,24 @@ async fn handle_batch_b64(
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
     let st2 = st.clone();
-    std::thread::spawn(move || {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(w).build().unwrap();
-        pool.install(|| {
+    tokio::task::spawn_blocking(move || {
+        let sem = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let _ = &sem;
+        st2.pool.install(|| {
             req.images_b64
                 .into_par_iter()
                 .enumerate()
                 .for_each(|(idx, b64)| {
-                    let item_json = match base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+                    let mut line = match base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
                         Ok(bytes) => match decode_image_bytes(&bytes) {
                             Ok(rgb) => match st2.engine.run_rgb(&rgb, &prof, do_seal, do_table, w, &st2.default_profile) {
-                                Ok(r) => serde_json::json!({ "k": idx, "r": r }),
-                                Err(e) => serde_json::json!({ "k": idx, "r": { "error": e } }),
+                                Ok(r) => serde_json::to_string(&BatchLineOk { k: idx, r: &r }).unwrap(),
+                                Err(e) => serde_json::to_string(&serde_json::json!({ "k": idx, "r": { "error": e } })).unwrap(),
                             },
-                            Err(e) => serde_json::json!({ "k": idx, "r": { "error": e } }),
+                            Err(e) => serde_json::to_string(&serde_json::json!({ "k": idx, "r": { "error": e } })).unwrap(),
                         },
-                        Err(e) => serde_json::json!({ "k": idx, "r": { "error": e.to_string() } }),
+                        Err(e) => serde_json::to_string(&serde_json::json!({ "k": idx, "r": { "error": e.to_string() } })).unwrap(),
                     };
-                    let mut line = serde_json::to_string(&item_json).unwrap();
                     line.push('\n');
                     let _ = tx.send(line);
                 });
@@ -506,8 +515,15 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         cfg!(feature = "table"),
         table_flag
     );
+    let shared_pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(max_workers)
+            .build()
+            .map_err(|e| format!("Failed building Rayon pool: {e}"))?,
+    );
     let st = Arc::new(AppState {
         engine: eng,
+        pool: shared_pool,
         default_profile: profile,
         max_workers,
     });

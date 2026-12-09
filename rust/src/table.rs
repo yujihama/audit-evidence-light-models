@@ -341,9 +341,9 @@ impl TableFinder {
 
         let mut best_a = 0.0f32;
         let mut best_sc = f32::NEG_INFINITY;
-        let n_coarse = ((2.0 * self.max_skew) / 0.5).round() as i32;
+        let n_coarse = ((2.0 * self.max_skew) / 0.2).round() as i32;
         for step in 0..=n_coarse {
-            let a = -self.max_skew + 0.5 * step as f32;
+            let a = -self.max_skew + 0.2 * step as f32;
             let sc = score(a);
             if sc > best_sc {
                 best_sc = sc;
@@ -352,7 +352,7 @@ impl TableFinder {
         }
         let center = best_a;
         for step in -4..=4 {
-            let a = center + 0.1 * step as f32;
+            let a = center + 0.05 * step as f32;
             let sc = score(a);
             if sc > best_sc {
                 best_sc = sc;
@@ -1171,7 +1171,99 @@ impl TableFinder {
                 }
             }
             let lm = dilate_rect_bin(&line_union, sw, sh, 3, 3);
-            let (nc, mut lab, mut st) = connected_components_8(&lm, sw, sh);
+            let (_, mut lab, mut st) = connected_components_8(&lm, sw, sh);
+            let mut kc = 1usize;
+            while kc < st.len() {
+                let [xc, yc, wc, hc, _] = st[kc];
+                if wc >= 2 * self.line_len as i32 && hc >= 4 * self.line_len as i32 {
+                    let mx0 = (xc.max(0) as usize / 2).min(mw);
+                    let my0 = (yc.max(0) as usize / 2).min(mh);
+                    let mx1 = (((xc + wc + 1).max(0) as usize) / 2).min(mw);
+                    let my1 = (((yc + hc + 1).max(0) as usize) / 2).min(mh);
+                    let bh_m = my1.saturating_sub(my0);
+                    if bh_m >= 28 && mx1 > mx0 {
+                        let mut low = vec![false; bh_m];
+                        for dy in 0..bh_m {
+                            let mut rmax = 0.0f32;
+                            for col in mx0..mx1 {
+                                let pv = p_at(0, my0 + dy, col);
+                                if pv > rmax {
+                                    rmax = pv;
+                                }
+                            }
+                            low[dy] = rmax < 0.25;
+                        }
+                        let mut best_cut: Option<(usize, usize)> = None;
+                        let mut ii = 0usize;
+                        while ii < bh_m {
+                            if !low[ii] {
+                                ii += 1;
+                                continue;
+                            }
+                            let mut jj = ii;
+                            while jj + 1 < bh_m && low[jj + 1] {
+                                jj += 1;
+                            }
+                            if ii >= 12 && bh_m - (jj + 1) >= 12 && (jj - ii + 1) >= 4 {
+                                if best_cut.map_or(true, |(ba, bb)| (jj + 1 - ii) > (bb - ba)) {
+                                    best_cut = Some((ii, jj + 1));
+                                }
+                            }
+                            ii = jj + 1;
+                        }
+                        if let Some((ca, cb_)) = best_cut {
+                            let cy_top = (2 * (my0 + ca)).min(sh);
+                            let cy_bot = (2 * (my0 + cb_)).min(sh);
+                            let x_st = xc.max(0) as usize;
+                            let x_en = ((xc + wc).max(0) as usize).min(sw);
+                            let y_st = yc.max(0) as usize;
+                            let y_en = ((yc + hc).max(0) as usize).min(sh);
+                            for yy in cy_top..cy_bot.min(y_en) {
+                                for xx in x_st..x_en {
+                                    if lab[yy * sw + xx] == kc as i32 {
+                                        lab[yy * sw + xx] = 0;
+                                    }
+                                }
+                            }
+                            let new_id = st.len() as i32;
+                            let (mut bx0, mut by0, mut bx1, mut by1, mut b_area) = (sw, sh, 0usize, 0usize, 0i32);
+                            for yy in cy_bot..y_en {
+                                for xx in x_st..x_en {
+                                    if lab[yy * sw + xx] == kc as i32 {
+                                        lab[yy * sw + xx] = new_id;
+                                        bx0 = bx0.min(xx);
+                                        by0 = by0.min(yy);
+                                        bx1 = bx1.max(xx + 1);
+                                        by1 = by1.max(yy + 1);
+                                        b_area += 1;
+                                    }
+                                }
+                            }
+                            if b_area > 0 {
+                                st.push([bx0 as i32, by0 as i32, (bx1 - bx0) as i32, (by1 - by0) as i32, b_area]);
+                            }
+                            let (mut tx0, mut ty0, mut tx1, mut ty1, mut t_area) = (sw, sh, 0usize, 0usize, 0i32);
+                            for yy in y_st..cy_top.min(y_en) {
+                                for xx in x_st..x_en {
+                                    if lab[yy * sw + xx] == kc as i32 {
+                                        tx0 = tx0.min(xx);
+                                        ty0 = ty0.min(yy);
+                                        tx1 = tx1.max(xx + 1);
+                                        ty1 = ty1.max(yy + 1);
+                                        t_area += 1;
+                                    }
+                                }
+                            }
+                            if t_area > 0 {
+                                st[kc] = [tx0 as i32, ty0 as i32, (tx1 - tx0) as i32, (ty1 - ty0) as i32, t_area];
+                                continue;
+                            }
+                        }
+                    }
+                }
+                kc += 1;
+            }
+            let nc = st.len();
             let mut dead: HashSet<usize> = HashSet::new();
 
             let merge_comp = |a: usize, b_id: usize, st: &mut Vec<[i32; 5]>, lab: &mut [i32], dead: &mut HashSet<usize>| {
@@ -2374,7 +2466,13 @@ pub fn finish_tables(
                 if !elig_crops.is_empty() {
                     let c_outs = cspec.read.run(&elig_crops, false, 0)?;
                     for (i, co) in elig_idx.into_iter().zip(c_outs) {
-                        if !co.text.is_empty() && co.conf > confs[i] {
+                        let has_a = texts[i].chars().any(|c| c.is_ascii_alphabetic());
+                        let _ = has_a;
+                        let min_gain = 0.002;
+                        if !co.text.is_empty() && co.conf >= confs[i] + min_gain {
+                            if texts[i].contains(',') && co.text.contains('.') && texts[i].replace(',', ".") == co.text {
+                                continue;
+                            }
                             texts[i] = co.text;
                             confs[i] = co.conf;
                         }

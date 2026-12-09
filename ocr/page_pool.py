@@ -154,13 +154,15 @@ def expand(paths, dpi=150):
     return out
 
 
+import numpy as _np
+
+
 def _plain(o):
     """JSON に書ける形にする(numpy の数・配列をふつうの数・リストに)"""
-    import numpy as np
     if isinstance(o, dict): return {k: _plain(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)): return [_plain(v) for v in o]
-    if isinstance(o, np.ndarray): return o.tolist()
-    if isinstance(o, np.generic): return o.item()
+    if isinstance(o, _np.ndarray): return o.tolist()
+    if isinstance(o, _np.generic): return o.item()
     return o
 
 
@@ -170,17 +172,16 @@ def png64(a):
 
 
 def rot_pts(pts, k, W, H):
-    import numpy as np
-    pts = np.array(pts, np.float32).reshape(-1, 2)
+    pts = _np.array(pts, _np.float32).reshape(-1, 2)
     for _ in range(k % 4):
-        pts = np.stack([pts[:, 1], W - 1 - pts[:, 0]], 1)
+        pts = _np.stack([pts[:, 1], W - 1 - pts[:, 0]], 1)
         W, H = H, W
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None):
     import table_pipe as TP
-    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale)
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read)
 
 
 def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=True):
@@ -201,6 +202,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
     lines = ocrp(work, info, seal=sealp if do_seal else None, auto_view=False,
                  det_limit_override=view["det_limit"], seal_bgr=img)
     t_ocr = time.time() - t0
+    g_or_cached = info.pop("_g_or", None)
     side, up = bool(info.get("side", False)), bool(info.get("up", False))
     pol = getattr(ocrp, "pol", "median")
     code = getattr(ocrp, "code", None)
@@ -211,7 +213,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
         tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
         tinfo = dict(getattr(tf, "info", {}))
         tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
-                               reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"])
+                               reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached)
 
         # Mixed-page local squashed-table refinement (M2-local)
         if abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
@@ -245,6 +247,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         loc_info = {}
                         old_t = list(ocrp.t)
                         loc_lines = ocrp(sub_bgr, loc_info, seal=None, auto_view=False, det_limit_override=loc_det_lim)
+                        loc_g_or = loc_info.pop("_g_or", None)
                         ocrp.t = old_t
                         # Local region is already upright; only keep if OCR stayed unrotated
                         if not loc_info.get("side") and not loc_info.get("up"):

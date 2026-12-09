@@ -85,7 +85,7 @@ class TableFinder:
             dy = np.rint(-math.sin(math.radians(a)) * xc).astype(np.int32); offs = pad - dy; v = Pp[0, int(offs[0]):int(offs[0]) + h].copy()
             for k in range(1, S): o = int(offs[k]); v += Pp[k, o:o + h]
             d = v[1:] - v[:-1]; return float(np.dot(d, d))
-        best = max(np.arange(-self.max_skew, self.max_skew + 1e-6, 0.5), key=score); best = max(np.arange(best - 0.4, best + 0.41, 0.1), key=score); return float(best)
+        best = max(np.arange(-self.max_skew, self.max_skew + 1e-6, 0.2), key=score); best = max(np.arange(best - 0.2, best + 0.21, 0.05), key=score); return float(best)
 
     def __call__(self, g, long_side=None):
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
@@ -261,8 +261,54 @@ class TableFinder:
         """つながった罫線のまとまりのうち、格子になっているもの(横線 2 本以上・縦線 2 本以上、合わせて 5 本以上)→ [(x0, y0, bw, bh, 番号)](地図の画素)"""
         if int(np.count_nonzero(self._hl)) < 2 * self.line_len or int(np.count_nonzero(self._vl)) < 2 * self.line_len:
             self._lab = None; return []
-        LM = cv2.dilate((self._hl | self._vl).astype(np.uint8), _K3); n, lab, st, _ = cv2.connectedComponentsWithStats(LM, connectivity=8); self._lab = lab; out = []; hh, ww = P.shape[1:]
-        runs = lambda v: int((np.diff(np.r_[0, v.astype(np.int8)]) == 1).sum()); st = st.copy(); dead = set()
+        LM = cv2.dilate((self._hl | self._vl).astype(np.uint8), _K3); n, lab, st_raw, _ = cv2.connectedComponentsWithStats(LM, connectivity=8); hh, ww = P.shape[1:]
+        st_list = list(st_raw)
+        k_c = 1
+        while k_c < len(st_list):
+            xc, yc, wc, hc = [int(v) for v in st_list[k_c][:4]]
+            if wc >= 2 * self.line_len and hc >= 4 * self.line_len:
+                mx0, my0 = xc // 2, yc // 2
+                mx1, my1 = min((xc + wc + 1) // 2, ww), min((yc + hc + 1) // 2, hh)
+                bh_m = my1 - my0
+                if bh_m >= 28 and mx1 > mx0:
+                    p0_rmax = P[0, my0:my1, mx0:mx1].max(1)
+                    low = p0_rmax < 0.25
+                    best_cut = None
+                    ii = 0
+                    while ii < bh_m:
+                        if not low[ii]: ii += 1; continue
+                        jj = ii
+                        while jj + 1 < bh_m and low[jj + 1]: jj += 1
+                        if ii >= 12 and bh_m - (jj + 1) >= 12 and (jj - ii + 1) >= 4:
+                            if best_cut is None or (jj - ii) > (best_cut[1] - best_cut[0]):
+                                best_cut = (ii, jj + 1)
+                        ii = jj + 1
+                    if best_cut is not None:
+                        ca, cb_ = best_cut
+                        cy_top = 2 * (my0 + ca)
+                        cy_bot = min(lab.shape[0], 2 * (my0 + cb_))
+                        sub_mid = lab[cy_top:cy_bot, xc:xc + wc]
+                        sub_mid[sub_mid == k_c] = 0
+                        new_id = len(st_list)
+                        sub_bot = lab[cy_bot:yc + hc, xc:xc + wc]
+                        bot_m = sub_bot == k_c
+                        if bot_m.any():
+                            sub_bot[bot_m] = new_id
+                            ys_b, xs_b = np.nonzero(bot_m)
+                            bx0, by0 = xc + int(xs_b.min()), cy_bot + int(ys_b.min())
+                            bx1, by1 = xc + int(xs_b.max()) + 1, cy_bot + int(ys_b.max()) + 1
+                            st_list.append(np.array([bx0, by0, bx1 - bx0, by1 - by0, int(bot_m.sum())], dtype=np.int32))
+                        sub_top = lab[yc:cy_top, xc:xc + wc]
+                        top_m = sub_top == k_c
+                        if top_m.any():
+                            ys_t, xs_t = np.nonzero(top_m)
+                            tx0, ty0 = xc + int(xs_t.min()), yc + int(ys_t.min())
+                            tx1, ty1 = xc + int(xs_t.max()) + 1, yc + int(ys_t.max()) + 1
+                            st_list[k_c] = np.array([tx0, ty0, tx1 - tx0, ty1 - ty0, int(top_m.sum())], dtype=np.int32)
+                            continue
+            k_c += 1
+        n = len(st_list); st = np.array(st_list, dtype=np.int32); self._lab = lab; out = []
+        runs = lambda v: int((np.diff(np.r_[0, v.astype(np.int8)]) == 1).sum()); dead = set()
         def merge(a_, b_):
             xa, ya, wa, ha = st[a_][:4]; xb, yb, wb, hb = st[b_][:4]
             sub_l = lab[yb:yb + hb, xb:xb + wb]; sub_l[sub_l == b_] = a_
@@ -386,84 +432,57 @@ def _rot(pts, k, W, H):
     return pts
 
 
-def _erase_border_lines(sub, ink, bg_val):
-    """セル外周の罫線を、文字画と直交交差する画素を保護しながら背景色で消す。"""
-    h, w = sub.shape
-    ink0 = ink.copy()
-    work = sub.copy()
-    ink_out = ink.copy()
+def _long_runs_1d(arr_bool, min_len):
+    n = len(arr_bool)
+    if n < min_len:
+        return np.zeros(n, bool)
+    pad = np.empty(n + 2, np.int8)
+    pad[0] = 0; pad[1:-1] = arr_bool; pad[-1] = 0
+    d = np.diff(pad)
+    starts = np.flatnonzero(d == 1)
+    ends = np.flatnonzero(d == -1)
+    keep = (ends - starts) >= min_len
+    if not keep.any():
+        return np.zeros(n, bool)
+    m = np.zeros(n, bool)
+    for s, e in zip(starts[keep], ends[keep]):
+        m[s:e] = True
+    return m
 
-    # Horizontal top/bottom border bands
+
+def _erase_border_lines(sub, ink, bg_val):
+    """セル外周の罫線を、文字画と直交交差する画素を保護しながら背景色で消す(2D NumPy ベクトル化版)。"""
+    h, w = sub.shape
+    ink0 = ink
     hb = min(h, max(5, int(round(0.22 * h))))
     min_run_h = max(10, int(0.42 * w))
     h_erase = np.zeros((h, w), bool)
     for y in list(range(0, hb)) + list(range(max(hb, h - hb), h)):
         row = ink0[y]
-        is_top = y < hb
-        erase_row = row.mean() >= 0.50
-        if erase_row:
-            x0, x1 = 0, w
-            runs = [(0, w)]
-        else:
-            runs = []
-            x = 0
-            while x < w:
-                if not row[x]:
-                    x += 1
-                    continue
-                xe = x + 1
-                while xe < w and row[xe]:
-                    xe += 1
-                if xe - x >= min_run_h:
-                    runs.append((x, xe))
-                x = xe
-        for x0, x1 in runs:
-            for x in range(x0, x1):
-                if not row[x]:
-                    continue
-                if is_top:
-                    if ink0[min(h, y + 2):min(h, y + 5), x].any():
-                        continue
-                else:
-                    if ink0[max(0, y - 4):max(0, y - 1), x].any():
-                        continue
-                h_erase[y, x] = True
+        if not row.any():
+            continue
+        cand = row if (int(row.sum()) >= 0.50 * w) else _long_runs_1d(row, min_run_h)
+        if not cand.any():
+            continue
+        guard = ink0[min(h, y + 2):min(h, y + 5), :].any(0) if y < hb else ink0[max(0, y - 4):max(0, y - 1), :].any(0)
+        h_erase[y] = cand & ~guard
 
-    # Vertical left/right border bands
     wb = min(w, max(5, int(round(0.20 * w))))
     min_run_v = max(8, int(0.50 * h))
     v_erase = np.zeros((h, w), bool)
     for x in list(range(0, wb)) + list(range(max(wb, w - wb), w)):
         col = ink0[:, x]
-        is_left = x < wb
-        if col.mean() >= 0.52:
-            runs = [(0, h)]
-        else:
-            runs = []
-            y = 0
-            while y < h:
-                if not col[y]:
-                    y += 1
-                    continue
-                ye = y + 1
-                while ye < h and col[ye]:
-                    ye += 1
-                if ye - y >= min_run_v:
-                    runs.append((y, ye))
-                y = ye
-        for y0, y1 in runs:
-            for y in range(y0, y1):
-                if not col[y]:
-                    continue
-                if is_left:
-                    if ink0[y, min(w, x + 2):min(w, x + 5)].any():
-                        continue
-                else:
-                    if ink0[y, max(0, x - 4):max(0, x - 1)].any():
-                        continue
-                v_erase[y, x] = True
+        if not col.any():
+            continue
+        cand = col if (int(col.sum()) >= 0.52 * h) else _long_runs_1d(col, min_run_v)
+        if not cand.any():
+            continue
+        guard = ink0[:, min(w, x + 2):min(w, x + 5)].any(1) if x < wb else ink0[:, max(0, x - 4):max(0, x - 1)].any(1)
+        v_erase[:, x] = cand & ~guard
 
     erase = h_erase | v_erase
+    work = sub.copy()
+    ink_out = ink.copy()
     if erase.any():
         work[erase] = bg_val
         ink_out[erase] = False
@@ -581,19 +600,25 @@ def _read_cell_crops(crops, reader, code=None):
         raw_r = getattr(reader, "raw", None)
         elig = []
         for i, (txt, cf) in enumerate(zip(texts, confs)):
-            mc = float(raw_r[i][1].min()) if (raw_r and i < len(raw_r) and len(raw_r[i][1])) else float(cf)
+            if raw_r and i < len(raw_r):
+                nb = raw_r[i][0] > 0
+                mc = float(raw_r[i][1][nb].min()) if nb.any() else float(cf)
+            else:
+                mc = float(cf)
             if code.eligible(txt, min(float(cf), mc)):
                 elig.append(i)
         if elig:
             c_txts, c_cfs = code([crops[i] for i in elig])
             for i, ct, ccf in zip(elig, c_txts, c_cfs):
-                if ct and float(ccf) > float(confs[i]):
+                if ct and float(ccf) > float(confs[i]) + 0.002:
+                    if "," in texts[i] and "." in ct and texts[i].replace(",", ".") == ct:
+                        continue
                     texts[i] = ct
                     confs[i] = float(ccf)
     return texts, confs
 
 
-def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0):
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None):
     """Cross-cell分割・罫線除去再読み取り・空白セル補完を含む共通表セル構築。"""
     if not tables:
         return []
@@ -692,13 +717,16 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                 m["orig_cf"] = line_cf.get(rc, 1.0)
 
     if reader is not None:
-        gray = g_tab
-        if g_tab.ndim == 3:
-            from ocr_pipe import ocr_to_gray
-            gray = ocr_to_gray(g_tab, pol)
-        elif pol == "color":
-            from ocr_pipe import _polar
-            gray = _polar(g_tab, "median")
+        if g_read is not None and g_read.shape[:2] == g_tab.shape[:2]:
+            gray = g_read
+        else:
+            gray = g_tab
+            if g_tab.ndim == 3:
+                from ocr_pipe import ocr_to_gray
+                gray = ocr_to_gray(g_tab, pol)
+            elif pol == "color":
+                from ocr_pipe import _polar
+                gray = _polar(g_tab, "median")
 
         cands = []
         seen = set()
