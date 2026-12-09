@@ -69,8 +69,11 @@ PP = DemoPool(initial_workers=WORKERS if WORKERS >= 2 else 0, max_workers=MAX_WO
 _DOCS = collections.OrderedDict()
 _DOC_LOCK = threading.Lock()
 _DOC_BYTES = [0]
-_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=4, recover=True, second=None, route=None, read_threads=2, batch_par=True, profile=_prof(p))
-SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=4, profile=PROF)
+_NCPU = os.cpu_count() or 2
+_ORT_TH = min(4, max(1, _NCPU))
+_SUB_PAR = _NCPU >= 8
+_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_ORT_TH, recover=True, second=None, route=None, read_threads=_ORT_TH, par=_SUB_PAR, batch_par=_SUB_PAR, profile=_prof(p))
+SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=_ORT_TH, profile=PROF)
 _TF = [None]; TF_LOCK = threading.Lock()
 
 
@@ -123,7 +126,7 @@ def _is_pdf(b):
     return bytes(b[:5]) == b"%PDF-"
 
 
-def _render_pdf_jpeg(pdf_bytes, page_idx, dpi=PDF_DPI):
+def _render_pdf_bgr(pdf_bytes, page_idx, dpi=PDF_DPI):
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
         if page_idx < 0 or page_idx >= len(doc):
             raise ValueError(f"ページ範囲外: {page_idx + 1}/{len(doc)}")
@@ -131,7 +134,11 @@ def _render_pdf_jpeg(pdf_bytes, page_idx, dpi=PDF_DPI):
         eff_dpi = int(round(max(72.0, min(float(dpi), 2600.0 * 72.0 / mx))))
         pm = pg.get_pixmap(dpi=eff_dpi, alpha=False)
         arr = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1]
-        return cv2.imencode(".jpg", np.ascontiguousarray(arr), [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+        return np.ascontiguousarray(arr)
+
+
+def _render_pdf_jpeg(pdf_bytes, page_idx, dpi=PDF_DPI):
+    return cv2.imencode(".jpg", _render_pdf_bgr(pdf_bytes, page_idx, dpi=dpi), [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
 
 
 def _evict_docs():
@@ -193,22 +200,29 @@ def _rust_run(data, req, do_seal, do_table, workers_tag=1):
 
 def run(data, pool=False, force=None, workers_tag=1, do_seal=True, do_table=False):
     """force: "commercial" / "commercial_lite" / "commercial_lite_int8"."""
-    if _is_pdf(data):
-        try:
-            data = _render_pdf_jpeg(data, 0)
-        except Exception as e:
-            return {"error": f"PDF を開けませんでした: {e}"}
     do_table = bool(do_table and TABLE_AVAILABLE)
     req = _norm_prof(force) if force else PNAME
     if RUST_URL:
+        if _is_pdf(data):
+            try:
+                data = _render_pdf_jpeg(data, 0)
+            except Exception as e:
+                return {"error": f"PDF を開けませんでした: {e}"}
         try:
             return _rust_run(data, req, do_seal, do_table, workers_tag=workers_tag)
         except Exception as e:
             return {"error": f"Rust 推論サーバ呼び出しエラー: {e}"}
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if _is_pdf(data):
+        try:
+            img = _render_pdf_bgr(data, 0)
+        except Exception as e:
+            return {"error": f"PDF を開けませんでした: {e}"}
+    else:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None: return {"error": "画像または PDF として読めませんでした(JPG・PNG・PDF に対応)"}
     from page_pool import run_ocr_and_tables
     tf_obj = _get_tf() if do_table else None
+    mode = "forced" if (force and req != PNAME) else "fixed"
     with LOCK:
         ocrp, sealp = _get_plus(req)
         if tf_obj is not None:
@@ -216,8 +230,7 @@ def run(data, pool=False, force=None, workers_tag=1, do_seal=True, do_table=Fals
                 lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(img, ocrp, tf=tf_obj, sealp=sealp, do_seal=do_seal, do_table=do_table)
         else:
             lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(img, ocrp, tf=None, sealp=sealp, do_seal=do_seal, do_table=False)
-    mode = "forced" if (force and req != PNAME) else "fixed"
-    return build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers_tag, do_seal=bool(do_seal), do_table=do_table)
+        return build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers_tag, do_seal=bool(do_seal), do_table=do_table)
 
 
 class H(BaseHTTPRequestHandler):

@@ -602,7 +602,7 @@ class LineReader:
         out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None; topks = [None] * n_crops if return_topk else None
         order_ = np.argsort(widths, kind="stable")
         pad = 8 if self.head is not None else 0
-        buckets = []; idx = 0; PIX_BUDGET = 8192; MAX_B = 64; MAX_WASTE = 0.16
+        buckets = []; idx = 0; PIX_BUDGET = 32768; MAX_B = 64; MAX_WASTE = 0.16
         while idx < n_crops:
             s = idx; sum_w = widths[order_[idx]]; w_cur = (sum_w + pad + 15) // 16 * 16; idx += 1
             while idx < n_crops and (idx - s) < MAX_B:
@@ -617,7 +617,7 @@ class LineReader:
             ids, w = bucket; x = np.ones((len(ids), 1, 32, w), np.float32)
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             o = self.sess.run(None, {"image": x})
-            mg = None; f_emb = None; raw_lg = None
+            mg = None; f_emb = None; raw_lg = None; z_act = None; act_idx = None
             if self.head is not None:
                 f, zb = o; f_emb = f; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)   # 門番が通さなかったコマは「自信のある空白」とみなす(振り分け v3 の入力を全コマ計算の版に近づける)
                 m = zb > tau
@@ -626,13 +626,19 @@ class LineReader:
                 n_act = int(m.sum()); self.nc[0] += n_act; self.nc[1] += sum(ns)
                 if n_act:
                     z = f.transpose(0, 2, 1)[m] @ W + b
+                    if return_topk:
+                        z_act = z.copy()
+                        act_idx = np.full(zb.shape, -1, np.int32)
+                        act_idx[m] = np.arange(n_act, dtype=np.int32)
                     if return_margin:
                         top2 = np.partition(z, -2, axis=1)[:, -2:]
                         mg = np.full(zb.shape, np.float32(1e9), np.float32); mg[m] = top2[:, 1] - top2[:, 0]
                         mx = top2[:, 1:2]
                     else:
                         mx = z.max(1, keepdims=True)
-                    j = z.argmax(1); z -= mx; np.exp(z, out=z); lg[m] = j; pm[m] = np.float32(1.0) / z.sum(1)
+                    j = z.argmax(1); z -= mx; np.exp(z, out=z); sum_z = z.sum(1); lg[m] = j; pm[m] = np.float32(1.0) / sum_z
+                    if return_topk:
+                        lse_act = mx[:, 0] + np.log(sum_z)
             elif len(o) == 2: lg, pm = o
             else:
                 raw = o[0]; raw_lg = raw
@@ -662,15 +668,28 @@ class LineReader:
                         if not unc_i:
                             topks[i] = None
                         else:
-                            t_unc = [t_bests[ri][0] for ri in unc_i]
-                            V_mat = (f_emb[k, :, t_unc] @ self.head[0] + self.head[1]) if f_emb is not None else raw_lg[k, :, t_unc]
                             tk = [([cid], [0.0], p1v) for _, p1v, cid in t_bests]
-                            for u_pos, ri in enumerate(unc_i):
-                                v = V_mat[u_pos]; p1v = t_bests[ri][1]
-                                mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
-                                ti = np.argpartition(v[1:], -K)[-K:] + 1
-                                ti = ti[np.argsort(-v[ti])]
-                                tk[ri] = ([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v)
+                            if z_act is not None and act_idx is not None:
+                                for ri in unc_i:
+                                    tb, p1v, _ = t_bests[ri]
+                                    ai = int(act_idx[k, tb])
+                                    if ai >= 0:
+                                        v = z_act[ai]; lse = float(lse_act[ai])
+                                    else:
+                                        v = f_emb[k, :, tb] @ self.head[0] + self.head[1]
+                                        mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
+                                    ti = np.argpartition(v[1:], -K)[-K:] + 1
+                                    ti = ti[np.argsort(-v[ti])]
+                                    tk[ri] = ([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v)
+                            else:
+                                t_unc = [t_bests[ri][0] for ri in unc_i]
+                                V_mat = raw_lg[k, :, t_unc].T
+                                for u_pos, ri in enumerate(unc_i):
+                                    v = V_mat[u_pos]; p1v = t_bests[ri][1]
+                                    mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
+                                    ti = np.argpartition(v[1:], -K)[-K:] + 1
+                                    ti = ti[np.argsort(-v[ti])]
+                                    tk[ri] = ([int(x) for x in ti], [float(v[x] - lse) for x in ti], p1v)
                             topks[i] = tk
                     else:
                         topks[i] = None

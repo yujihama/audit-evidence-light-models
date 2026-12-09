@@ -1080,70 +1080,144 @@ pub fn copy_make_border_const(src: &GrayImage, top: usize, bot: usize, left: usi
 pub fn adaptive_threshold_mean_inv(src: &GrayImage, block_size: usize, c_val: i32) -> Vec<u8> {
     let w = src.w;
     let h = src.h;
-    let r = (block_size / 2) as i32;
-    let stride = w + 1;
-    let mut integ = vec![0i64; (h + 1) * stride];
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let r = (block_size / 2) as isize;
+    // Horizontal box sum per row -> h_sum[y * w + x]
+    let mut h_sum = vec![0u32; w * h];
+    let mut ps = vec![0u32; w + 1];
     for y in 0..h {
-        let mut row_sum = 0i64;
+        let row = &src.data[y * w..(y + 1) * w];
         for x in 0..w {
-            row_sum += src.data[y * w + x] as i64;
-            integ[(y + 1) * stride + x + 1] = integ[y * stride + x + 1] + row_sum;
+            ps[x + 1] = ps[x] + row[x] as u32;
+        }
+        let dst = &mut h_sum[y * w..(y + 1) * w];
+        for x in 0..w {
+            let x0 = (x as isize - r).max(0) as usize;
+            let x1 = (x as isize + r + 1).min(w as isize) as usize;
+            dst[x] = ps[x1] - ps[x0];
+        }
+    }
+    // Sliding vertical window sum across rows (division-free comparison)
+    let mut col_acc = vec![0u32; w];
+    let init_y1 = ((r + 1) as usize).min(h);
+    for yy in 0..init_y1 {
+        let hs = &h_sum[yy * w..(yy + 1) * w];
+        for x in 0..w {
+            col_acc[x] += hs[x];
         }
     }
     let mut out = vec![0u8; w * h];
-    let wi = w as i32;
-    let hi = h as i32;
+    let mut cur_y0 = 0usize;
+    let mut cur_y1 = init_y1;
     for y in 0..h {
-        let y0 = (y as i32 - r).max(0) as usize;
-        let y1 = (y as i32 + r + 1).min(hi) as usize;
+        let y0 = (y as isize - r).max(0) as usize;
+        let y1 = (y as isize + r + 1).min(h as isize) as usize;
+        while cur_y1 < y1 {
+            let hs = &h_sum[cur_y1 * w..(cur_y1 + 1) * w];
+            for x in 0..w {
+                col_acc[x] += hs[x];
+            }
+            cur_y1 += 1;
+        }
+        while cur_y0 < y0 {
+            let hs = &h_sum[cur_y0 * w..(cur_y0 + 1) * w];
+            for x in 0..w {
+                col_acc[x] -= hs[x];
+            }
+            cur_y0 += 1;
+        }
+        let hy = (y1 - y0) as i32;
+        let src_row = &src.data[y * w..(y + 1) * w];
+        let out_row = &mut out[y * w..(y + 1) * w];
         for x in 0..w {
-            let x0 = (x as i32 - r).max(0) as usize;
-            let x1 = (x as i32 + r + 1).min(wi) as usize;
-            let cnt = ((y1 - y0) * (x1 - x0)) as i64;
-            let s = integ[y1 * stride + x1] - integ[y0 * stride + x1] - integ[y1 * stride + x0] + integ[y0 * stride + x0];
-            // round(mean) - C matching OpenCV BORDER_REPLICATE-close threshold
-            let thr = ((s + cnt / 2) / cnt) - c_val as i64;
-            if (src.data[y * w + x] as i64) < thr {
-                out[y * w + x] = 255;
+            let x0 = (x as isize - r).max(0) as usize;
+            let x1 = (x as isize + r + 1).min(w as isize) as usize;
+            let cnt = hy * (x1 - x0) as i32;
+            let s = col_acc[x] as i32;
+            // (val < ((s + cnt/2)/cnt) - c_val) <=> (val + c_val + 1) * cnt <= s + (cnt >> 1) when cnt > 0
+            let lhs = (src_row[x] as i32 + c_val + 1) * cnt;
+            if lhs <= s + (cnt >> 1) {
+                out_row[x] = 255;
             }
         }
     }
     out
 }
 
-/// Fast separable rectangular binary erosion (any nonzero -> 1). Output is 0/255.
+/// Fast row-major separable rectangular binary erosion (any nonzero -> 1). Output is 0/255.
 pub fn erode_rect_bin(mask: &[u8], w: usize, h: usize, kw: usize, kh: usize) -> Vec<u8> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    if kw <= 1 && kh <= 1 {
+        return mask.iter().map(|&v| if v > 0 { 255 } else { 0 }).collect();
+    }
     let rx0 = kw / 2;
-    let rx1 = kw - rx0 - 1;
+    let rx1 = kw.saturating_sub(rx0 + 1);
     let ry0 = kh / 2;
-    let ry1 = kh - ry0 - 1;
-    let mut tmp = vec![0u8; w * h];
-    // Horizontal pass using zero-prefix sum
-    let mut ps = vec![0u32; w + 1];
-    for y in 0..h {
-        let row = &mask[y * w..(y + 1) * w];
-        for x in 0..w {
-            ps[x + 1] = ps[x] + u32::from(row[x] > 0);
+    let ry1 = kh.saturating_sub(ry0 + 1);
+
+    let tmp: Vec<u8> = if kw <= 1 {
+        mask.iter().map(|&v| u8::from(v > 0)).collect()
+    } else {
+        let mut t_buf = vec![0u8; w * h];
+        let mut ps = vec![0u32; w + 1];
+        for y in 0..h {
+            let row = &mask[y * w..(y + 1) * w];
+            for x in 0..w {
+                ps[x + 1] = ps[x] + u32::from(row[x] > 0);
+            }
+            let dst = &mut t_buf[y * w..(y + 1) * w];
+            for x in 0..w {
+                let l = x.saturating_sub(rx0);
+                let r = (x + rx1 + 1).min(w);
+                dst[x] = u8::from(ps[r] - ps[l] == (r - l) as u32);
+            }
         }
+        if kh <= 1 {
+            for v in &mut t_buf {
+                *v *= 255;
+            }
+            return t_buf;
+        }
+        t_buf
+    };
+
+    let mut out = vec![0u8; w * h];
+    let mut col_sum = vec![0u32; w];
+    let init_b = (ry1 + 1).min(h);
+    for yy in 0..init_b {
+        let r_sl = &tmp[yy * w..(yy + 1) * w];
         for x in 0..w {
-            let l = x.saturating_sub(rx0);
-            let r = (x + rx1 + 1).min(w);
-            let need = (r - l) as u32;
-            tmp[y * w + x] = u8::from(ps[r] - ps[l] == need);
+            col_sum[x] += r_sl[x] as u32;
         }
     }
-    let mut out = vec![0u8; w * h];
-    let mut ps_col = vec![0u32; h + 1];
-    for x in 0..w {
-        for y in 0..h {
-            ps_col[y + 1] = ps_col[y] + tmp[y * w + x] as u32;
+    let mut cur_t = 0usize;
+    let mut cur_b = init_b;
+    for y in 0..h {
+        let t = y.saturating_sub(ry0);
+        let b = (y + ry1 + 1).min(h);
+        while cur_b < b {
+            let r_sl = &tmp[cur_b * w..(cur_b + 1) * w];
+            for x in 0..w {
+                col_sum[x] += r_sl[x] as u32;
+            }
+            cur_b += 1;
         }
-        for y in 0..h {
-            let t = y.saturating_sub(ry0);
-            let b = (y + ry1 + 1).min(h);
-            let need = (b - t) as u32;
-            if ps_col[b] - ps_col[t] == need {
-                out[y * w + x] = 255;
+        while cur_t < t {
+            let r_sl = &tmp[cur_t * w..(cur_t + 1) * w];
+            for x in 0..w {
+                col_sum[x] -= r_sl[x] as u32;
+            }
+            cur_t += 1;
+        }
+        let need = (b - t) as u32;
+        let dst = &mut out[y * w..(y + 1) * w];
+        for x in 0..w {
+            if col_sum[x] == need {
+                dst[x] = 255;
             }
         }
     }
@@ -1151,34 +1225,75 @@ pub fn erode_rect_bin(mask: &[u8], w: usize, h: usize, kw: usize, kh: usize) -> 
 }
 
 pub fn dilate_rect_bin(mask: &[u8], w: usize, h: usize, kw: usize, kh: usize) -> Vec<u8> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    if kw <= 1 && kh <= 1 {
+        return mask.iter().map(|&v| if v > 0 { 255 } else { 0 }).collect();
+    }
     let rx0 = kw / 2;
-    let rx1 = kw - rx0 - 1;
+    let rx1 = kw.saturating_sub(rx0 + 1);
     let ry0 = kh / 2;
-    let ry1 = kh - ry0 - 1;
-    let mut tmp = vec![0u8; w * h];
-    let mut ps = vec![0u32; w + 1];
-    for y in 0..h {
-        let row = &mask[y * w..(y + 1) * w];
-        for x in 0..w {
-            ps[x + 1] = ps[x] + u32::from(row[x] > 0);
+    let ry1 = kh.saturating_sub(ry0 + 1);
+
+    let tmp: Vec<u8> = if kw <= 1 {
+        mask.iter().map(|&v| u8::from(v > 0)).collect()
+    } else {
+        let mut t_buf = vec![0u8; w * h];
+        let mut ps = vec![0u32; w + 1];
+        for y in 0..h {
+            let row = &mask[y * w..(y + 1) * w];
+            for x in 0..w {
+                ps[x + 1] = ps[x] + u32::from(row[x] > 0);
+            }
+            let dst = &mut t_buf[y * w..(y + 1) * w];
+            for x in 0..w {
+                let l = x.saturating_sub(rx0);
+                let r = (x + rx1 + 1).min(w);
+                dst[x] = u8::from(ps[r] - ps[l] > 0);
+            }
         }
+        if kh <= 1 {
+            for v in &mut t_buf {
+                *v *= 255;
+            }
+            return t_buf;
+        }
+        t_buf
+    };
+
+    let mut out = vec![0u8; w * h];
+    let mut col_sum = vec![0u32; w];
+    let init_b = (ry1 + 1).min(h);
+    for yy in 0..init_b {
+        let r_sl = &tmp[yy * w..(yy + 1) * w];
         for x in 0..w {
-            let l = x.saturating_sub(rx0);
-            let r = (x + rx1 + 1).min(w);
-            tmp[y * w + x] = u8::from(ps[r] - ps[l] > 0);
+            col_sum[x] += r_sl[x] as u32;
         }
     }
-    let mut out = vec![0u8; w * h];
-    let mut ps_col = vec![0u32; h + 1];
-    for x in 0..w {
-        for y in 0..h {
-            ps_col[y + 1] = ps_col[y] + tmp[y * w + x] as u32;
+    let mut cur_t = 0usize;
+    let mut cur_b = init_b;
+    for y in 0..h {
+        let t = y.saturating_sub(ry0);
+        let b = (y + ry1 + 1).min(h);
+        while cur_b < b {
+            let r_sl = &tmp[cur_b * w..(cur_b + 1) * w];
+            for x in 0..w {
+                col_sum[x] += r_sl[x] as u32;
+            }
+            cur_b += 1;
         }
-        for y in 0..h {
-            let t = y.saturating_sub(ry0);
-            let b = (y + ry1 + 1).min(h);
-            if ps_col[b] - ps_col[t] > 0 {
-                out[y * w + x] = 255;
+        while cur_t < t {
+            let r_sl = &tmp[cur_t * w..(cur_t + 1) * w];
+            for x in 0..w {
+                col_sum[x] -= r_sl[x] as u32;
+            }
+            cur_t += 1;
+        }
+        let dst = &mut out[y * w..(y + 1) * w];
+        for x in 0..w {
+            if col_sum[x] > 0 {
+                dst[x] = 255;
             }
         }
     }
@@ -1429,33 +1544,73 @@ pub fn gaussian_blur_u8_sigma2(src: &[u8], w: usize, h: usize) -> Vec<u8> {
 }
 
 pub fn blur_box_f32(src: &[f32], w: usize, h: usize, kw: usize, kh: usize) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    if kw <= 1 && kh <= 1 {
+        return src.to_vec();
+    }
     let rx0 = kw / 2;
-    let rx1 = kw - rx0 - 1;
+    let rx1 = kw.saturating_sub(rx0 + 1);
     let ry0 = kh / 2;
-    let ry1 = kh - ry0 - 1;
-    let mut tmp = vec![0.0f32; w * h];
-    let mut ps = vec![0.0f64; w + 1];
-    for y in 0..h {
-        let row = &src[y * w..(y + 1) * w];
-        for x in 0..w {
-            ps[x + 1] = ps[x] + row[x] as f64;
+    let ry1 = kh.saturating_sub(ry0 + 1);
+
+    let tmp_owned: Option<Vec<f32>> = if kw <= 1 {
+        None
+    } else {
+        let mut t_buf = vec![0.0f32; w * h];
+        let mut ps = vec![0.0f64; w + 1];
+        for y in 0..h {
+            let row = &src[y * w..(y + 1) * w];
+            for x in 0..w {
+                ps[x + 1] = ps[x] + row[x] as f64;
+            }
+            let dst = &mut t_buf[y * w..(y + 1) * w];
+            for x in 0..w {
+                let l = x.saturating_sub(rx0);
+                let r = (x + rx1 + 1).min(w);
+                dst[x] = ((ps[r] - ps[l]) / (r - l) as f64) as f32;
+            }
         }
+        if kh <= 1 {
+            return t_buf;
+        }
+        Some(t_buf)
+    };
+    let tmp: &[f32] = tmp_owned.as_deref().unwrap_or(src);
+
+    let mut out = vec![0.0f32; w * h];
+    let mut col_sum = vec![0.0f64; w];
+    let init_b = (ry1 + 1).min(h);
+    for yy in 0..init_b {
+        let r_sl = &tmp[yy * w..(yy + 1) * w];
         for x in 0..w {
-            let l = x.saturating_sub(rx0);
-            let r = (x + rx1 + 1).min(w);
-            tmp[y * w + x] = ((ps[r] - ps[l]) / (r - l) as f64) as f32;
+            col_sum[x] += r_sl[x] as f64;
         }
     }
-    let mut out = vec![0.0f32; w * h];
-    let mut ps_col = vec![0.0f64; h + 1];
-    for x in 0..w {
-        for y in 0..h {
-            ps_col[y + 1] = ps_col[y] + tmp[y * w + x] as f64;
+    let mut cur_t = 0usize;
+    let mut cur_b = init_b;
+    for y in 0..h {
+        let t = y.saturating_sub(ry0);
+        let b = (y + ry1 + 1).min(h);
+        while cur_b < b {
+            let r_sl = &tmp[cur_b * w..(cur_b + 1) * w];
+            for x in 0..w {
+                col_sum[x] += r_sl[x] as f64;
+            }
+            cur_b += 1;
         }
-        for y in 0..h {
-            let t = y.saturating_sub(ry0);
-            let b = (y + ry1 + 1).min(h);
-            out[y * w + x] = ((ps_col[b] - ps_col[t]) / (b - t) as f64) as f32;
+        while cur_t < t {
+            let r_sl = &tmp[cur_t * w..(cur_t + 1) * w];
+            for x in 0..w {
+                col_sum[x] -= r_sl[x] as f64;
+            }
+            cur_t += 1;
+        }
+        let inv = 1.0f64 / (b - t) as f64;
+        let dst = &mut out[y * w..(y + 1) * w];
+        for x in 0..w {
+            dst[x] = (col_sum[x] * inv) as f32;
         }
     }
     out

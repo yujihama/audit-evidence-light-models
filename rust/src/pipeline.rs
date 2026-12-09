@@ -579,19 +579,85 @@ impl OcrEngine {
         }
         if let Some(cspec) = &b.code {
             let mut code_idx = Vec::new();
-            let mut code_crops = Vec::new();
+            let mut all_crops = Vec::new();
+            let mut span_jobs: Vec<(usize, usize, usize, Vec<char>, Vec<f32>)> = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                if who[j] == "main" && !vert[k] && cspec.eligible(&rd[j], mc[j]) {
+                if who[j] != "main" || vert[k] {
+                    continue;
+                }
+                if cspec.eligible(&rd[j], mc[j]) {
                     code_idx.push(j);
-                    code_crops.push(cs[k].clone());
+                    all_crops.push(cs[k].clone());
+                } else if mc[j] < cspec.conf_th && !rd[j].chars().all(|c| cspec.char_set.contains(&c)) {
+                    let mo = &main_outs[k];
+                    for (a_i, b_i, sub_c, probs_c, pad_im) in
+                        cspec.extract_subspans(&rd[j], &mo.raw_ids, &mo.raw_probs, &cs[k])
+                    {
+                        span_jobs.push((j, a_i, b_i, sub_c, probs_c));
+                        all_crops.push(pad_im);
+                    }
                 }
             }
-            if !code_crops.is_empty() {
-                let c_outs = cspec.read.run(&code_crops, false, 0)?;
-                for (j, co) in code_idx.into_iter().zip(c_outs) {
-                    if !co.text.is_empty() && co.conf >= cf[j] - 0.02 {
-                        rd[j] = co.text;
+            let n_full = code_idx.len();
+            if !all_crops.is_empty() {
+                let mut span_crops_reordered = Vec::new();
+                // Reorder all_crops so full-line crops come first, then span_jobs crops
+                all_crops.clear();
+                for &j in &code_idx {
+                    all_crops.push(cs[good[j]].clone());
+                }
+                for &(j, a_i, b_i, _, _) in &span_jobs {
+                    let k = good[j];
+                    let mo = &main_outs[k];
+                    for (sa, sb, _, _, pad_im) in
+                        cspec.extract_subspans(&rd[j], &mo.raw_ids, &mo.raw_probs, &cs[k])
+                    {
+                        if sa == a_i && sb == b_i {
+                            span_crops_reordered.push(pad_im);
+                            break;
+                        }
+                    }
+                }
+                all_crops.extend(span_crops_reordered);
+                let c_outs = cspec.read.run(&all_crops, false, 0)?;
+                for (&j, co) in code_idx.iter().zip(c_outs.iter().take(n_full)) {
+                    let has_a = rd[j].chars().any(|c| c.is_ascii_alphabetic());
+                    let thr_cf = if has_a { cf[j] - 0.02 } else { cf[j] + 0.005 };
+                    if !co.text.is_empty() && co.conf >= thr_cf {
+                        if rd[j].contains(',') && co.text.contains('.') && rd[j].replace(',', ".") == co.text {
+                            continue;
+                        }
+                        rd[j] = co.text.clone();
                         cf[j] = co.conf;
+                        who[j] = "code";
+                    }
+                }
+                if !span_jobs.is_empty() {
+                    let mut by_line: std::collections::HashMap<usize, Vec<(usize, usize, Vec<char>)>> =
+                        std::collections::HashMap::new();
+                    for ((j, a_i, b_i, sub_c, probs_c), co) in
+                        span_jobs.into_iter().zip(c_outs.into_iter().skip(n_full))
+                    {
+                        let l_txt = rd[j].chars().count();
+                        let rep = crate::reader::CodeSpecialist::apply_subspan(
+                            &sub_c,
+                            &probs_c,
+                            &co.text,
+                            co.conf,
+                            a_i > 0,
+                            b_i < l_txt,
+                        );
+                        if rep != sub_c {
+                            by_line.entry(j).or_default().push((a_i, b_i, rep));
+                        }
+                    }
+                    for (j, mut edits) in by_line {
+                        let mut cur_chars: Vec<char> = rd[j].chars().collect();
+                        edits.sort_by_key(|e| e.0);
+                        for (a_i, b_i, rep) in edits.into_iter().rev() {
+                            cur_chars.splice(a_i..b_i, rep);
+                        }
+                        rd[j] = cur_chars.into_iter().collect();
                         who[j] = "code";
                     }
                 }
@@ -660,7 +726,8 @@ impl OcrEngine {
             };
             let (raw_tables, g_tab, tinfo) = tf.oriented_with_long(&g_page, side, up, view.tf_long)?;
             let k_rot = usize::from(side) + if up { 2 } else { 0 };
-            let g_read = if k_rot > 0 { rot90_u8(g, k_rot) } else { g.clone() };
+            let g_read_owned = if k_rot > 0 { Some(rot90_u8(g, k_rot)) } else { None };
+            let g_read: &GrayImage = g_read_owned.as_ref().unwrap_or(g);
             let ol_input: Vec<(Quad, String, f32)> = reading_order(&all_lines)
                 .iter()
                 .map(|o| {
@@ -671,7 +738,7 @@ impl OcrEngine {
             let (mut tabs, rec_tab) = finish_tables(
                 &raw_tables,
                 &g_tab,
-                &g_read,
+                g_read,
                 g.w,
                 g.h,
                 &ol_input,

@@ -29,11 +29,12 @@ class LineChecker:
         widths = [c.shape[1] for c in crops]; o = np.argsort(widths, kind="stable"); inv255 = np.float32(1.0 / 255.0)   # ex = [手書きの確率, 日本語, 英数字, その他の言語]
         idx = 0
         while idx < n:
-            s = idx; w_cur = (widths[o[idx]] + 15) // 16 * 16; idx += 1
+            s = idx; sum_w = widths[o[idx]]; w_cur = (sum_w + 15) // 16 * 16; idx += 1
             while idx < n and (idx - s) < 64:
-                nw = (widths[o[idx]] + 15) // 16 * 16
-                if (idx - s + 1) * nw > 16384: break
-                w_cur = nw; idx += 1
+                wi = widths[o[idx]]; nw = (wi + 15) // 16 * 16; cnt = idx - s + 1
+                if cnt * nw > 16384: break
+                if nw > w_cur and cnt >= 4 and (cnt * nw - (sum_w + wi)) > 0.20 * (sum_w + wi): break
+                sum_w += wi; w_cur = nw; idx += 1
             ids = o[s:idx]; w = w_cur; x = np.ones((len(ids), 1, 32, w), np.float32)
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             lg = self.sess.run(None, {"image": x})[0]
@@ -264,17 +265,96 @@ def doc_quality(pages, th=None):
 _HOMOGLYPHS = frozenset("Oo0Il1|ー一カ力口ロタ夕")
 
 
+_CODE_HOMO = frozenset("0Oo1Il|vyB8S5Z2G6")
+
+
 class CodeSpecialist:
-    """ASCII・数字・コード・記号専門の小型読み取りモデル。英数字・記号のみの低信頼行だけを再読する。"""
+    """ASCII・数字・コード・記号専門の小型読み取りモデル。英字を含む低信頼コード行および日本語混在行のコード部分領域を再読する。"""
     def __init__(self, onnx_path, threads=2, pool=None, conf_th=0.985):
         self.read = LineReader(onnx_path, threads, fix=False, pool=pool)
         self.char_set = set(self.read.chars) - {"□"}
+        self.span_set = self.char_set - {" "}
         self.conf_th = conf_th
 
     def eligible(self, text, min_conf):
         if not text or len(text) > 56 or min_conf >= self.conf_th:
             return False
-        return any(c.isdigit() or (c.isascii() and c.isalpha()) for c in text) and all(c in self.char_set for c in text)
+        if not all(c in self.char_set for c in text):
+            return False
+        if any(c.isascii() and c.isalpha() for c in text):
+            return True
+        return any(c.isdigit() for c in text) and min_conf < 0.96
+
+    def extract_subspans(self, text, raw_item, crop_img):
+        if not text or len(text) < 5 or raw_item is None:
+            return []
+        row, pm = raw_item
+        n = len(row)
+        chars_t = []
+        t = 0
+        while t < n:
+            cid = int(row[t])
+            if cid > 0:
+                t0 = t
+                pmin = float(pm[t])
+                t += 1
+                while t < n and int(row[t]) == cid:
+                    if float(pm[t]) < pmin:
+                        pmin = float(pm[t])
+                    t += 1
+                chars_t.append((t0, t, pmin))
+            else:
+                t += 1
+        if len(chars_t) != len(text):
+            return []
+        L = len(text)
+        W = crop_img.shape[1]
+        scale = W / max(n, 1)
+        bg = int(np.percentile(crop_img, 85))
+        spans = []
+        i = 0
+        while i < L:
+            if text[i] not in self.span_set:
+                i += 1
+                continue
+            j = i + 1
+            while j < L and text[j] in self.span_set:
+                j += 1
+            a, b = i, j
+            while a < b and text[a] in ":,./":
+                a += 1
+            while b > a and text[b - 1] in ":,./":
+                b -= 1
+            sub = text[a:b]
+            if len(sub) >= 4 and any(c.isascii() and c.isalpha() for c in sub) and any(c.isdigit() or c in "-._/" for c in sub):
+                probs = [chars_t[p][2] for p in range(a, b)]
+                if min(probs) < self.conf_th:
+                    fa = 0.5 * (chars_t[a - 1][1] + chars_t[a][0]) if a > 0 else max(0.0, chars_t[a][0] - 2.5)
+                    fb = 0.5 * (chars_t[b - 1][1] + chars_t[b][0]) if b < L else min(float(n), chars_t[b - 1][1] + 2.5)
+                    px0 = max(0, int(np.floor(fa * scale)) - 1)
+                    px1 = min(W, int(np.ceil(fb * scale)) + 1)
+                    if px1 - px0 >= 12:
+                        padded = cv2.copyMakeBorder(crop_img[:, px0:px1], 0, 0, 8, 8, cv2.BORDER_CONSTANT, value=bg)
+                        spans.append((a, b, sub, probs, padded))
+            i = j
+        return spans
+
+    @staticmethod
+    def apply_subspan(sub, probs, cand_txt, cand_cf, left_adj, right_adj):
+        if not cand_txt or len(cand_txt) != len(sub):
+            return sub
+        mean_orig = sum(probs) / max(len(probs), 1)
+        if float(cand_cf) < mean_orig - 0.02:
+            return sub
+        out = list(sub)
+        n = len(sub)
+        for p, (c_old, c_new, pr) in enumerate(zip(sub, cand_txt, probs)):
+            if c_old == c_new or pr >= 0.90:
+                continue
+            if not (c_old in _CODE_HOMO and c_new in _CODE_HOMO):
+                continue
+            out[p] = c_new
+        return "".join(out)
 
     def __call__(self, crops):
         if not crops:
@@ -285,7 +365,7 @@ class CodeSpecialist:
 
 class CTCRescorer:
     """INT8 量子化文字単位双方向 Transformer による安全な CTC Top-K 候補リスコアラ。
-    文字 1/2 位がともに数字のみの箇所は対象外とし、金額・数量の捏造を原理的に防ぐ。"""
+    数字を含む候補置換はすべて保護し、金額・数量・管理コードの改変を原理的に防ぐ。"""
     def __init__(self, onnx_path, chars_path, reader_chars, threads=2, alpha=0.10, prob_th=0.96, second_prob_th=0.015):
         self.sess = ort.InferenceSession(onnx_path, ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
         self.chars = open(chars_path, encoding="utf-8").read().rstrip("\n")
@@ -310,7 +390,7 @@ class CTCRescorer:
                 if np.exp(logp_k[1]) < self.second_prob_th:
                     continue
                 c0, c1 = self.rchars[ids_k[0] - 1], self.rchars[ids_k[1] - 1]
-                if c0.isdigit() and c1.isdigit():
+                if (c0.isdigit() or c1.isdigit()) and not (c0 in _CODE_HOMO and c1 in _CODE_HOMO and not (c0.isdigit() and c1.isdigit())):
                     continue
                 if c0 in self.c2i and c1 in self.c2i:
                     unc.append((p, ids_k, logp_k))
@@ -318,37 +398,62 @@ class CTCRescorer:
                 cands.append((idx, txt, unc))
         if not cands:
             return texts
-        max_l = max(len(x[1]) for x in cands)
-        inp = np.zeros((len(cands), max_l), dtype=np.int64)
-        for bi, (_, txt, unc) in enumerate(cands):
-            inp[bi, :len(txt)] = [self.c2i[c] for c in txt]
-            for p, _, _ in unc:
-                inp[bi, p] = self.mask_id
-        lg = self.sess.run(None, {"ids": inp})[0]
+        cands.sort(key=lambda x: len(x[1]))
         out = list(texts)
-        for bi, (idx, txt, unc) in enumerate(cands):
-            chars_out = list(txt)
-            changed = False
-            for p, ids_k, logp_k in unc:
-                v = lg[bi, p]
-                mx = float(v.max())
-                lse = mx + float(np.log(np.exp(v - mx).sum()))
-                best_sc = -1e18
-                best_ch = chars_out[p]
-                for ci, lp_ctc in zip(ids_k, logp_k):
-                    ch = self.rchars[ci - 1]
-                    lm_id = self.c2i.get(ch)
-                    if lm_id is None:
+        n_c = len(cands)
+        s = 0
+        while s < n_c:
+            min_l = len(cands[s][1])
+            sum_l = min_l
+            e = s + 1
+            while e < n_c and (e - s) < 32:
+                le = len(cands[e][1])
+                cnt = e - s + 1
+                if le - min_l > 16 or (cnt >= 4 and (cnt * le - (sum_l + le)) > 0.25 * (sum_l + le)):
+                    break
+                sum_l += le
+                e += 1
+            batch = cands[s:e]
+            max_l = len(batch[-1][1])
+            inp = np.zeros((len(batch), max_l), dtype=np.int64)
+            for bi, (_, txt, unc) in enumerate(batch):
+                inp[bi, :len(txt)] = [self.c2i[c] for c in txt]
+                for p, _, _ in unc:
+                    inp[bi, p] = self.mask_id
+            lg = self.sess.run(None, {"ids": inp})[0]
+            for bi, (idx, txt, unc) in enumerate(batch):
+                chars_out = list(txt)
+                changed = False
+                for p, ids_k, logp_k in unc:
+                    v = lg[bi, p]
+                    mx = float(v.max())
+                    lse = mx + float(np.log(np.exp(v - mx).sum()))
+                    c0_ch = chars_out[p]
+                    lm_c0 = self.c2i.get(c0_ch)
+                    if lm_c0 is None:
                         continue
-                    sc = lp_ctc + self.alpha * float(v[lm_id] - lse)
-                    if sc > best_sc:
-                        best_sc = sc
-                        best_ch = ch
-                if best_ch != chars_out[p]:
-                    chars_out[p] = best_ch
-                    changed = True
-            if changed:
-                out[idx] = "".join(chars_out)
+                    v_c0 = float(v[lm_c0])
+                    c0_sc = float(logp_k[0]) + self.alpha * (v_c0 - lse)
+                    best_sc = c0_sc
+                    best_ch = c0_ch
+                    best_v = v_c0
+                    for ci, lp_ctc in zip(ids_k, logp_k):
+                        ch = self.rchars[ci - 1]
+                        lm_id = self.c2i.get(ch)
+                        if lm_id is None:
+                            continue
+                        vv = float(v[lm_id])
+                        sc = float(lp_ctc) + self.alpha * (vv - lse)
+                        if sc > best_sc:
+                            best_sc = sc
+                            best_ch = ch
+                            best_v = vv
+                    if best_ch != c0_ch and best_sc >= c0_sc + 0.03 and (best_v - v_c0) >= 2.5:
+                        chars_out[p] = best_ch
+                        changed = True
+                if changed:
+                    out[idx] = "".join(chars_out)
+            s = e
         return out
 
 
@@ -464,7 +569,7 @@ class OcrPlus:
                 for (k, _), a, x0, x1 in zip(tall, alt, c0, c1):
                     if x1 > x0: cs[k] = a; vert[k] = True
             info["vertical"] = [len(tall), int(sum(vert))]
-        self.t[2] += time.time() - t; info.update(side=bool(side), up=bool(up))
+        self.t[2] += time.time() - t; info.update(side=bool(side), up=bool(up), _g_or=(np.ascontiguousarray(G[::-1, ::-1]) if up else G))
         fseal = _POOL.submit(seal.oriented, bgr if seal_bgr is None else seal_bgr, bool(side), bool(up)) if seal is not None else None
         if on_orient is not None: on_orient(bool(side), bool(up))
 
@@ -538,12 +643,39 @@ class OcrPlus:
             self.t[6] += time.time() - t_r
         if self.code is not None and good:
             t_c = time.time()
-            code_idx = [j for j, k in enumerate(good) if who[j] == "main" and not vert[k] and self.code.eligible(rd[j], mc[j])]
-            if code_idx:
-                ct, cc = self.code([cs[good[j]] for j in code_idx])
-                for j, a, b in zip(code_idx, ct, cc):
-                    if a and b >= cf[j] - 0.02:
+            code_idx = []
+            span_jobs = []
+            for j, k in enumerate(good):
+                if who[j] != "main" or vert[k]:
+                    continue
+                if self.code.eligible(rd[j], mc[j]):
+                    code_idx.append(j)
+                elif mc[j] < self.code.conf_th and not all(c in self.code.char_set for c in rd[j]):
+                    for a_i, b_i, sub_s, probs_s, pad_crop in self.code.extract_subspans(rd[j], raw1[k], cs[k]):
+                        span_jobs.append((j, a_i, b_i, sub_s, probs_s, pad_crop))
+            all_crops = [cs[good[j]] for j in code_idx] + [x[5] for x in span_jobs]
+            if all_crops:
+                ct, cc = self.code(all_crops)
+                n_full = len(code_idx)
+                for j, a, b in zip(code_idx, ct[:n_full], cc[:n_full]):
+                    has_a = any(c.isascii() and c.isalpha() for c in rd[j])
+                    if a and float(b) >= (cf[j] - 0.02 if has_a else cf[j] + 0.005):
+                        if "," in rd[j] and "." in a and rd[j].replace(",", ".") == a:
+                            continue
                         rd[j] = a; cf[j] = float(b); who[j] = "code"
+                if span_jobs:
+                    by_line = {}
+                    for (j, a_i, b_i, sub_s, probs_s, _), c_txt, c_cf in zip(span_jobs, ct[n_full:], cc[n_full:]):
+                        L_txt = len(rd[j])
+                        rep = self.code.apply_subspan(sub_s, probs_s, c_txt, c_cf, a_i > 0, b_i < L_txt)
+                        if rep != sub_s:
+                            by_line.setdefault(j, []).append((a_i, b_i, rep))
+                    for j, edits in by_line.items():
+                        s_cur = rd[j]
+                        for a_i, b_i, rep in reversed(edits):
+                            s_cur = s_cur[:a_i] + rep + s_cur[b_i:]
+                        rd[j] = s_cur
+                        who[j] = "code"
             self.t[5] += time.time() - t_c
         out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]   # agree: 2 人目の読みと合ったか(2 人目が読んでいなければ None)。sim: 字の単位で同じ割合。diff: 2 人目と食い違う字の位置。vert: 縦組みの列として読んだ行
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
@@ -566,12 +698,21 @@ class SealChecker:
         self.more = [SealChecker(f, threads) for f in onnx[1:]] if isinstance(onnx, (list, tuple)) else []; onnx = onnx[0] if isinstance(onnx, (list, tuple)) else onnx
         so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128   # モデルが求める入力の大きさ(s3b〜s3d は 128、s3e は 160)
 
-    def __call__(self, items):
+    def _prep_batch(self, items):
+        if self.res == 128 and all("_c128" in o for o in items):
+            arr = np.stack([o["_c128"] for o in items])
+        else:
+            arr = np.stack([cv2.cvtColor(cv2.resize(o["crop"], (self.res, self.res), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB) for o in items])
+        return arr.transpose(0, 3, 1, 2).astype(np.float32) * np.float32(1.0 / 255.0)
+
+    def __call__(self, items, _x128=None):
         if not items: return items
-        x = np.stack([cv2.cvtColor(cv2.resize(o["crop"], (self.res, self.res), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB) for o in items]).transpose(0, 3, 1, 2).astype(np.float32) / 255.0; p = self.sess.run(None, {"image": x})[0]
+        x = _x128 if (_x128 is not None and self.res == 128) else self._prep_batch(items)
+        p = self.sess.run(None, {"image": x})[0]
         if self.more:
+            x128 = x if self.res == 128 else None
             ps = [np.asarray(p, np.float32).reshape(-1)]
-            for c in self.more: c(items); ps.append(np.array([o["p_seal"] for o in items], np.float32))
+            for c in self.more: c(items, _x128=x128); ps.append(np.array([o["p_seal"] for o in items], np.float32))
             p = np.mean(ps, 0)
         for o, v in zip(items, p): o["p_seal"] = round(float(v), 3)
         return items
@@ -596,8 +737,7 @@ class SealPlus:
         self.pipe = SealPipe(s1, s2, threads, keep=0, long_side=self.LONG, clean=False); self.chk = SealChecker(s3, threads)
 
     def __call__(self, bgr):
-        out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= self.P_CAND]; self.pipe.clean_items(out)   # 0.2〜0.5 は「候補」、0.5 以上は「確実」。印影だけにする s2 は、残った候補だけにかける
-        out = [o for o in out if o["strong"] >= self.STRONG]
+        out = [o for o in self.chk(self.pipe(bgr)) if o["p_seal"] >= self.P_CAND]
         out.sort(key=lambda o: (o["p_seal"] >= self.P_SURE, o["p_seal"], o["score"]), reverse=True)
         kept = []
         for o in out:
@@ -615,7 +755,8 @@ class SealPlus:
                     break
             if not drop:
                 kept.append(o)
-        out = kept
+        self.pipe.clean_items(kept)   # NMS 通過後の候補だけに s2 を適用する
+        out = [o for o in kept if o["strong"] >= self.STRONG] if self.STRONG > 0 else kept
         for o in out: o["sure"] = bool(o["p_seal"] >= self.P_SURE)
         return out
 

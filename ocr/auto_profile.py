@@ -38,13 +38,15 @@ def measure(g, limit=1280, small=8.0):
       ごま塩の点の割合: 黒い画素のうち、まわり 3×3 の中の黒が自分を含めて 2 個以下のもの(route_noise.feats の nz と同じ測り方)。"""
     if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
     h, w = g.shape; s = min(1.0, limit / max(w, h))
+    if s < 1.0:
+        g = cv2.resize(g, (max(16, int(round(w * s))), max(16, int(round(h * s)))), interpolation=cv2.INTER_AREA)
     _, b = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU); on = (b > 0).astype(np.uint8); n_on = int(on.sum())
     noise = float(((on > 0) & (cv2.boxFilter(on, cv2.CV_8U, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) <= 2)).sum() / n_on) if n_on else 0.0
     st = cv2.connectedComponentsWithStats(b, connectivity=8)[2][1:]
     if not len(st): return 0.0, noise
     cw, ch, ar = st[:, 2].astype(np.float32), st[:, 3].astype(np.float32), st[:, 4]; big = np.maximum(cw, ch); thin = np.minimum(cw, ch)
-    ok = (big * s >= 2.5) & (big * s <= 60) & (ar >= 4) & (big <= 6 * thin + 4)   # 点・汚れ、罫線、図や写真の大きなかたまりを外す
-    return (float((big[ok] * s < small).mean()) if ok.any() else 0.0), noise
+    ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)   # 点・汚れ、罫線、図や写真の大きなかたまりを外す
+    return (float((big[ok] < small).mean()) if ok.any() else 0.0), noise
 
 
 def small_share(g, limit=1280, small=8.0): return measure(g, limit, small)[0]
@@ -58,7 +60,8 @@ class NoiseModel:
 
     def __init__(self, onnx=None, threads=4):
         import os, onnxruntime as ort
-        so = ort.SessionOptions(); so.intra_op_num_threads = threads; so.inter_op_num_threads = 1
+        from ocr_pipe import ort_opts
+        so = ort_opts(threads, arena=True)
         self.sess = ort.InferenceSession(onnx or os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "n1", "noise.onnx"), so, providers=["CPUExecutionProvider"])
 
     def __call__(self, g, map=False):

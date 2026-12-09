@@ -57,7 +57,7 @@ def decode(y):
 
 
 if __name__ == "__main__":
-    out = sys.argv[1]; steps = int(sys.argv[2]) if len(sys.argv) > 2 else 12000; os.makedirs(out, exist_ok=True); dev = "cuda"; net = Net().to(dev); print("params", sum(p.numel() for p in net.parameters()), flush=True)
+    out = sys.argv[1]; steps = int(sys.argv[2]) if len(sys.argv) > 2 else 12000; os.makedirs(out, exist_ok=True); dev = "cuda" if torch.cuda.is_available() else "cpu"; net = Net().to(dev); print("params", sum(p.numel() for p in net.parameters()), flush=True)
     opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-2); sch = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps, pct_start=0.05); rng = np.random.default_rng(1); vr = np.random.default_rng(999); val = [batch(vr, 256) for _ in range(4)]; t0 = time.time(); tl = 0.0
     for step in range(1, steps + 1):
         ch, kd, y, _ = batch(rng, 96); lg = net(ch.to(dev), kd.to(dev)); loss = F.cross_entropy(lg.reshape(-1, NCLS), y.to(dev).reshape(-1), ignore_index=-100, label_smoothing=0.02); opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); sch.step(); tl += loss.item()

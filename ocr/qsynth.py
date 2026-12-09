@@ -16,14 +16,17 @@ CLOSE = ["", "", "を探して", "を探しています", "を見せて", "は�
 JOIN = ["の", "の", "、", "で", "に関する", "についての", "について", "と", "や", "および", "、それと", "で、", "かつ", "に対応する", "が載っている", "が書かれた", "を含む", "分の", "付の", "宛の", "からの", "における", "のうち", " ", " ", "/", "・"]
 PRE = {"id": ["", "", "", "番号", "No.", "ID ", "コード", "対象は"], "date": ["", "", "", "日付が", "期間は"], "amt": ["", "", "金額", "合計"], "name": ["", "", "", ""], "doc": ["", "", "", ""]}
 POST = {"id": ["", "", "", "番", "の件", "の分"], "date": ["", "", "", "分", "付", "時点", "の", "頃", "度", "支払", "締め", "の件で"], "amt": ["", "", "", "の", "分", "相当", "(税抜)", "(税込)"], "name": ["", "", "", "様", "さん", "宛", "向け", "の件", "担当"], "doc": ["", "", "", "など", "等", "一式", "の写し", "(控)", "(最新版)"]}
-L = "ABCDEFGHJKLMNPRSTUVWXYZ"
+L = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 ID_KANJI = ["発", "受", "注", "伝", "請", "契", "品", "整"]
 
 
 def _id(rng):
-    k = int(rng.integers(0, 15)); d = lambda n: "".join(str(int(rng.integers(0, 10))) for _ in range(n)); a = lambda n: "".join(rng.choice(list(L), n))
+    k = int(rng.integers(0, 18)); d = lambda n: "".join(str(int(rng.integers(0, 10))) for _ in range(n)); a = lambda n: "".join(rng.choice(list(L), n))
     return [lambda: a(2) + d(4) + "-" + d(4), lambda: a(1) + "-" + d(int(rng.integers(2, 5))), lambda: a(2) + "-" + d(4) + "-" + d(3), lambda: "No." + d(int(rng.integers(1, 4))), lambda: a(1) + d(4), lambda: a(2) + d(int(rng.integers(2, 7))), lambda: a(3) + d(2), lambda: "S" + str(int(rng.integers(1, 30))), lambda: a(2) + "-" + d(3), lambda: d(int(rng.integers(5, 11))), lambda: a(2) + d(2) + "-" + d(3) + "-" + a(1), lambda: "#" + d(4),
-            lambda: str(rng.choice(ID_KANJI)) + d(2) + "-" + d(4), lambda: a(2) + d(4) + "-" + d(3), lambda: a(1) + "-" + d(2) + "-" + d(3)][k]()
+            lambda: str(rng.choice(ID_KANJI)) + d(2) + "-" + d(4), lambda: a(2) + d(4) + "-" + d(3), lambda: a(1) + "-" + d(2) + "-" + d(3),
+            lambda: "#" + a(int(rng.integers(2, 5))) + "-" + d(int(rng.integers(2, 4))),
+            lambda: a(3) + "-" + d(4) + "-" + a(1) + d(1) + "-" + d(2),
+            lambda: a(3) + "-" + d(4) + "-" + a(1) + d(3)][k]()
 
 
 def _date(rng):

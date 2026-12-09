@@ -4,7 +4,7 @@ import collections, pickle, re, unicodedata
 import numpy as np
 from rapidfuzz import fuzz, process
 
-SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务与设备检验规记录项类术", "査様額日請単発処応対実際機総結訂購貨務与設備検験規記録項類術")   # PP-OCRv5(中国語モデル)が出す簡体字・異体字を日本の字に寄せる
+SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务与设备检验规记录项类术‐‑‒–—―−─━", "査様額日請単発処応対実際機総結訂購貨務与設備検験規記録項類術---------")   # PP-OCRv5(中国語モデル)が出す簡体字・異体字とダッシュ類を日本の字・半角ハイフンに寄せる
 nz = lambda s: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
 
 
