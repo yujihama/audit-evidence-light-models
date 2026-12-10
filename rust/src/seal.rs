@@ -1356,7 +1356,7 @@ impl SealPlus {
                     recheck_crops.push(wari);
                 }
             }
-            if it.orig_side <= 108 {
+            if it.orig_side <= 108 && (it.p_seal >= 0.04 || it.is_chroma) {
                 let bl = gaussian_blur_rgb_sigma(&it.crop_128, 1.6);
                 let mut sharp = vec![0u8; 128 * 128 * 3];
                 for i in 0..sharp.len() {

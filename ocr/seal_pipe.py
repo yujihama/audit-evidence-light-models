@@ -6,15 +6,20 @@ import numpy as np, cv2, onnxruntime as ort
 from ocr_pipe import ort_opts
 
 
-def _seal_chroma_masks(arr_i16):
-    """RGB int16 画像から朱肉(濃〜薄墨)・青印・紫印のマスクを返す。"""
-    R, G, B = arr_i16[:, :, 0], arr_i16[:, :, 1], arr_i16[:, :, 2]
-    # 標準〜やや薄い朱肉 + 薄墨(fade=0.65〜0.78、R>=135 & R-G>=14 & R-B>=12)
-    red_strong = (R - G >= 20) & (R - B >= 15) & (R >= 70) & (3 * (R - G) >= 2 * (R - B))
-    red_faint = (R >= 140) & (R - G >= 13) & (R - B >= 11) & (G <= 228) & (B <= 228) & ((R - G) + (R - B) >= 26) & (3 * (R - G) >= 2 * (R - B))
+def _seal_chroma_masks(rgb):
+    """RGB 画像(uint8 または int16)から朱肉(濃〜薄墨)・青印・紫印のマスクを OpenCV uint8 SIMD で高速に返す。"""
+    u8 = rgb if rgb.dtype == np.uint8 else np.clip(rgb, 0, 255).astype(np.uint8)
+    R, G, B = cv2.split(u8)
+    rg = cv2.subtract(R, G)
+    rb = cv2.subtract(R, B)
+    hue_ok = (rg.astype(np.uint16) * 3) >= (rb.astype(np.uint16) * 2)
+    red_strong = (rg >= 20) & (rb >= 15) & (R >= 70) & hue_ok
+    red_faint = (R >= 140) & (rg >= 13) & (rb >= 11) & (G <= 228) & (B <= 228) & (cv2.add(rg, rb) >= 26) & hue_ok
     red = red_strong | red_faint
-    blu = (B - R >= 20) & (B - G >= 11) & (B >= 65)
-    pur = (R >= 65) & (B >= 65) & (R - G >= 18) & (B - G >= 18) & (np.abs(R - B) <= 45)
+    br = cv2.subtract(B, R)
+    bg_ = cv2.subtract(B, G)
+    blu = (br >= 20) & (bg_ >= 11) & (B >= 65)
+    pur = (R >= 65) & (B >= 65) & (rg >= 18) & (bg_ >= 18) & (cv2.absdiff(R, B) <= 45)
     return red, blu, pur, red_strong
 
 
@@ -191,12 +196,17 @@ class SealPipe:
                     sub_p = p[ly0 + sy_a:ly0 + sy_b, lx0 + sx_a:lx0 + sx_b]
                     cand.append((lx0 + sx_a, ly0 + sy_a, gbw, gbh, sub_t, float(sub_p[sub_t].mean())))
 
-        small_i = small.astype(np.int16)
-        is_color = bool(small.size and int(np.max(small_i.max(axis=2) - small_i.min(axis=2))) >= 16)
+        if small.size:
+            sr, sg, sb = cv2.split(small)
+            is_color = int(cv2.subtract(cv2.max(cv2.max(sr, sg), sb), cv2.min(cv2.min(sr, sg), sb)).max()) >= 16
+        else:
+            is_color = False
+        red_all = blu_all = pur_all = any_chr_all = None
 
         # Pass 3: 6mm極小訂正印・4in1縮小印・薄墨角印の有彩色救済 (s1微弱ピーク >= 0.06 と重なる独立した朱/青/紫塊を候補追加)
         if is_color:
-            red_all, blu_all, pur_all, _ = _seal_chroma_masks(small_i)
+            red_all, blu_all, pur_all, _ = _seal_chroma_masks(small)
+            any_chr_all = red_all | blu_all | pur_all
             c_all = (red_all | blu_all | pur_all).astype(np.uint8) * 255
             if int(c_all.sum()) >= 255 * 18:
                 c_cl = cv2.morphologyEx(c_all, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
@@ -233,10 +243,8 @@ class SealPipe:
                     sx0, sy0, sx1, sy1 = 4 * x0, 4 * y0, min(w, 4 * (x0 + bw)), min(h, 4 * (y0 + bh))
                     if sx1 <= sx0 or sy1 <= sy0:
                         continue
-                    win = small_i[sy0:sy1, sx0:sx1]
-                    t_red, t_blu, t_pur, _ = _seal_chroma_masks(win)
                     seed_s = cv2.resize(sub_t.astype(np.uint8), (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST) > 0
-                    c_ink = ((t_red | t_blu | t_pur) & seed_s).astype(np.uint8)
+                    c_ink = (any_chr_all[sy0:sy1, sx0:sx1] & seed_s).astype(np.uint8)
                     closed = cv2.morphologyEx(c_ink, cv2.MORPH_CLOSE, _k9)
                     nc_i, _, st_i, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
                     for ki in range(1, nc_i):
@@ -277,8 +285,9 @@ class SealPipe:
                 span0 = max(sx1 - sx0, sy1 - sy0)
                 pad = int(round(0.85 * span0)) + 16
                 wx0, wy0, wx1, wy1 = max(0, sx0 - pad), max(0, sy0 - pad), min(w, sx1 + pad), min(h, sy1 + pad)
-                win = small_i[wy0:wy1, wx0:wx1]
-                red, blu, pur, _ = _seal_chroma_masks(win)
+                red = red_all[wy0:wy1, wx0:wx1]
+                blu = blu_all[wy0:wy1, wx0:wx1]
+                pur = pur_all[wy0:wy1, wx0:wx1]
                 if owner_map is not None:
                     ow_win = owner_map[wy0:wy1, wx0:wx1]
                     seed_w = ow_win == ci_idx
@@ -334,11 +343,9 @@ class SealPipe:
             canvas[ya - Y0:yb - Y0, xa - X0:xb - X0] = rgb[ya:yb, xa:xb]
             crop_bgr = cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR)
             c128_interp = cv2.INTER_AREA if side >= 128 else cv2.INTER_CUBIC
-            sub_c = small_i[max(0, sy0):min(h, sy1), max(0, sx0):min(w, sx1)]
-            has_chr = False
-            if is_color and sub_c.size >= 12:
-                cr_m, cb_m, cp_m, _ = _seal_chroma_masks(sub_c)
-                has_chr = int((cr_m | cb_m | cp_m).sum()) >= 16
+            sy_a, sy_b = max(0, sy0), min(h, sy1)
+            sx_a, sx_b = max(0, sx0), min(w, sx1)
+            has_chr = bool(is_color and (sy_b - sy_a) * (sx_b - sx_a) >= 12 and int(any_chr_all[sy_a:sy_b, sx_a:sx_b].sum()) >= 16)
             out.append({
                 "box": [tbx0, tby0, tbx1, tby1],
                 "score": round(sc, 3),
