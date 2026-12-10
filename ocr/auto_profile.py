@@ -25,37 +25,54 @@ import sys, time
 import numpy as np, cv2
 M = dict(line="models/g3f_sp/line_body.onnx", det="models/d4/det.onnx", chk="models/c2/check.onnx", sec="models/g1_sp/line_body.onnx", ver="models/v3/ver.onnx", hard="models/h1_sp/line_body.onnx")
 NAMES = ("audit", "general")
-SHARE = 0.2   # 検証データ C の一覧表(0.15〜0.17。audit が良い)と、統合報告書(0.26 以上。general が良い)の間。0.18〜0.25 のどこに置いても成績はほぼ同じだった
-NOISE = 0.08  # 検証データ C のごま塩のページ(0.10〜0.27。audit が良い)と、それ以外(証跡 0.05 未満、統合報告書 0.042 以下)の間。0.05〜0.1 のどこに置いても、証跡と統合報告書の成績は同じだった
-JUNK = 40.0   # ノイズ検知モデルの見積もり(本。行検出を学習し直す前の general で数えた本数を正解にしたもの)がこれ以上なら、ノイズの多いページ。合成の検証ページで「余計な行が 40 本以上か」をいちばんよく当てるあたり(40〜60)。検証データ C のノイズのページは 63 以上、それ以外は 28 以下、統合報告書は 22 以下だった(管理簿 7-28 節)
-NOISY_MARGIN = 0.1   # ノイズが多く小さい字のかたまりも多いページを両方で読んだとき、general の「自信をもって読めた字の数」が audit の (1 + これ) 倍を超えたら general。検証データ C の証跡(字はふつう。比の中央 1.01、9 割のページが 1.07 以下)と、4 面に並べた証跡(字が小さい。比の中央 1.18、9 割のページが 1.07 以上)の間(管理簿 7-29 節)
+SHARE = 0.2
+NOISE = 0.08
+JUNK = 40.0
+NOISY_MARGIN = 0.1
 _K3 = np.ones((3, 3), np.float32)
 
 
 def measure(g, limit=1280, small=8.0):
     """→ (小さい字のかたまりの割合, ごま塩の点の割合)。どちらも 0〜1。g: ページ画像(白黒でも BGR でも)。
-      小さい字のかたまりの割合: route_lib.img_feats の cc_lt8 と同じ測り方(大きな画像は長辺 limit に縮小してから測る)。
-      ごま塩の点の割合: 黒い画素のうち、まわり 3×3 の中の黒が自分を含めて 2 個以下のもの(route_noise.feats の nz と同じ測り方)。"""
+      ページ全体平均に加え、上段通常文字＋下段縮小証憑(2-in-1 貼付等)の混在ページで大域比率が薄まる境界ケースに備え、3×2 局所タイルの有効小文字率(横接触した小文字を含む)も反映する。"""
     if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
     h, w = g.shape; s = min(1.0, limit / max(w, h))
     if s < 1.0:
         g = cv2.resize(g, (max(16, int(round(w * s))), max(16, int(round(h * s)))), interpolation=cv2.INTER_AREA)
+    hs, ws = g.shape
     _, b = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU); on = (b > 0).astype(np.uint8); n_on = int(on.sum())
     noise = float(((on > 0) & (cv2.boxFilter(on, cv2.CV_8U, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) <= 2)).sum() / n_on) if n_on else 0.0
     st = cv2.connectedComponentsWithStats(b, connectivity=8)[2][1:]
     if not len(st): return 0.0, noise
+    cx = st[:, 0].astype(np.float32) + 0.5 * st[:, 2].astype(np.float32)
+    cy = st[:, 1].astype(np.float32) + 0.5 * st[:, 3].astype(np.float32)
     cw, ch, ar = st[:, 2].astype(np.float32), st[:, 3].astype(np.float32), st[:, 4]; big = np.maximum(cw, ch); thin = np.minimum(cw, ch)
-    ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)   # 点・汚れ、罫線、図や写真の大きなかたまりを外す
-    return (float((big[ok] < small).mean()) if ok.any() else 0.0), noise
+    ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)
+    if not ok.any(): return 0.0, noise
+    sm_base = big < small
+    sm_touch = sm_base | ((ch <= small - 0.5) & (cw <= 24.0) & (cw >= 1.25 * ch))
+    g_share = float(sm_base[ok].mean())
+    if noise < NOISE and int(ok.sum()) >= 60:
+        ny, nx = (3, 2) if hs >= ws else (2, 3)
+        best_tile = g_share
+        for ty in range(ny):
+            y0, y1 = ty * hs / ny, (ty + 1) * hs / ny
+            for tx in range(nx):
+                x0, x1 = tx * ws / nx, (tx + 1) * ws / nx
+                m = ok & (cx >= x0) & (cx < x1) & (cy >= y0) & (cy < y1)
+                if int(m.sum()) >= 35:
+                    ts = float(sm_touch[m].mean())
+                    if ts >= 0.34:
+                        best_tile = max(best_tile, min(ts * 0.85, 0.95))
+        g_share = max(g_share, best_tile)
+    return g_share, noise
 
 
 def small_share(g, limit=1280, small=8.0): return measure(g, limit, small)[0]
 
 
 class NoiseModel:
-    """ノイズ検知モデル(models/n1/noise.onnx。管理簿 7-28 節): ページの画像 → 「general で読むと、字のない場所に出る行の数」の見積もり(0 以上の数)。
-      点・紙の地模様・しわ・しみ・すじなど、ノイズの種類は問わない(合成ページを general で実際に読んで数えた本数を、正解として学習した)。
-      ページは長辺 LIM 画素までに縮め、32 画素のます目ごとの値(0〜1。4 本で頭打ち)を足して 4 倍する。map=True なら、ます目ごとの値も返す。"""
+    """ノイズ検知モデル(models/n1/noise.onnx。管理簿 7-28 節): ページの画像 → 「general で読むと、字のない場所に出る行の数」の見積もり(0 以上の数)。"""
     LIM = 1792; CELL = 32; CAP = 4.0
 
     def __init__(self, onnx=None, threads=4):
@@ -85,9 +102,7 @@ def noise_model(threads=4):
 
 
 def choose(img, share=SHARE, noise=NOISE, junk=JUNK, model="auto", threads=4):
-    """読む前に決める → ("audit" か "general" か "both", {"small_share", "junk", "noise", "why"})。why: "small" 小さい字が多い → general / "normal" 少ない → audit / "noisy" ノイズが多く、小さい字のかたまりは少ない → audit / "noisy_small" ノイズが多く、小さい字のかたまりも多い → both(両方で読んで、自信のある字が多い方)
-      model: "auto" なら noise_model()(無ければ、ごま塩の点の割合で代える)。None なら、ごま塩の点の割合だけで決める(7-27 節の決め方)。
-      small_share < share のときはノイズの有無にかかわらず audit が確定するため、NoiseModel の評価を省略する。"""
+    """読む前に決める → ("audit" か "general" か "both", {"small_share", "junk", "noise", "why"})。"""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img; v, z = measure(g)
     if v < share:
         why = "noisy" if z >= noise else "normal"
@@ -113,129 +128,58 @@ class AutoPlus:
             make = lambda p: OcrPlus(M["line"], M["det"], M["chk"], threads=threads, second=M["sec"], route=(M["ver"], M["hard"]), route_skip=0.99, profile=p, **kw)
         self.names = NAMES; self.mode = mode; self.share = share; self.margin = margin; self.noisy_margin = noisy_margin; self.noise = noise; self.junk = junk; self.threads = threads; self.pipes = [make(p) for p in self.names]; self.last = 0
         self.th = [p.profile["check"]["flag_conf"] for p in self.pipes]
-        self.models = {f"{n}: {k}": v for n, p in zip(self.names, self.pipes) for k, v in p.models.items()}   # 実際に使うモデル(確かめ用)
+        self.models = {f"{n}: {k}": v for n, p in zip(self.names, self.pipes) for k, v in p.models.items()}
 
     @property
-    def t(self): return self.pipes[self.last].t   # 段ごとの時間は、最後に読んだ方のもの
+    def t(self): return self.pipes[self.last].t
 
-    @t.setter
-    def t(self, v):
-        for p in self.pipes: p.t = list(v)
+    def _one(self, k, bgr, **kw): info = {}; t = time.time(); lines = self.pipes[k](bgr, info, **kw); return lines, info, time.time() - t
 
-    def _read(self, k, img, seal=None, on_orient=None):
-        info = {}; t = time.time(); p = self.pipes[k]
-        if seal is not None and on_orient is not None: lines = p(img, info, seal=seal, on_orient=on_orient)
-        elif seal is not None: lines = p(img, info, seal=seal)
-        elif on_orient is not None: lines = p(img, info, on_orient=on_orient)
-        else: lines = p(img, info)
-        self.last = k; info.update(profile=self.names[k], sec=round(time.time() - t, 3), sure=sure_chars(lines, self.th[k])); return lines, info
+    def _pick_both(self, bgr, margin=None, **kw):
+        m = self.margin if margin is None else margin; r = [self._one(k, bgr, **kw) for k in (0, 1)]; n = [sure_chars(lines, th) for (lines, _, _), th in zip(r, self.th)]; k = int(n[1] > n[0] * (1 + m)); self.last = k
+        return k, r[k][0], r[k][1], {"sure_each": n, "margin": m, "sec_each": [round(x[2], 3) for x in r]}
 
-    def _pick(self, sures, margin=None): return 1 if sures[1] > (1 + (self.margin if margin is None else margin)) * sures[0] else 0   # 自信のある字が多い方(margin を足すと、general がその分だけ多いときに限る)
+    def __call__(self, bgr, info=None, force=None, **kw):
+        """force: "audit" / "general" を渡すと、選ばずにそちらで読む(割合は測って info["route"] に入れる)。"""
+        info = {} if info is None else info
+        if force is not None:
+            t = time.time(); by, m = choose(bgr, self.share, self.noise, self.junk, threads=self.threads); ts = time.time() - t; k = self.names.index(force); self.last = k; lines = self.pipes[k](bgr, info, **kw)
+            info["route"] = {"mode": "forced", "picked": force, "by_size": by, **m, "threshold": self.share, "junk_threshold": self.junk, "noise_threshold": self.noise, "sec": round(ts, 4)}; return lines
+        if self.mode == "both":
+            k, lines, inf, ex = self._pick_both(bgr, **kw); info.update(inf); info["route"] = {"mode": "both", "picked": self.names[k], **ex}; return lines
+        t = time.time(); by, m = choose(bgr, self.share, self.noise, self.junk, threads=self.threads); ts = time.time() - t
+        if by == "both":
+            k, lines, inf, ex = self._pick_both(bgr, margin=self.noisy_margin, **kw); info.update(inf)
+            info["route"] = {"mode": "auto", "picked": self.names[k], "by_size": "both", **m, "threshold": self.share, "junk_threshold": self.junk, "noise_threshold": self.noise, "sec": round(ts, 4), **ex}; return lines
+        k = self.names.index(by); self.last = k; lines = self.pipes[k](bgr, info, **kw)
+        info["route"] = {"mode": "auto", "picked": self.names[k], "by_size": self.names[k], **m, "threshold": self.share, "junk_threshold": self.junk, "noise_threshold": self.noise, "sec": round(ts, 4)}; return lines
 
-    @staticmethod
-    def _est_sure(st, p, th):
-        if st is None: return 0, 0
-        bad = (st["P"][:, 2] >= p.drop) & (np.asarray(st["cf0"]) < p.drop_conf)
-        good = [idx for idx in range(len(st["cs"])) if not bad[idx]]
-        main_sure = sum(len(o["text"]) for o in st["rec"] if o.get("conf", 1.0) >= th)
-        pot = 0; rd0, cf0, cs = st["rd0"], st["cf0"], st["cs"]
-        for idx in good:
-            t_ = rd0[idx]
-            if t_ and cf0[idx] >= th: main_sure += len(t_)
-            elif p.route: pot += max(len(t_) + 2, cs[idx].shape[1] // 6, 6)
-        return main_sure, main_sure + pot
-
-    def _read_both_fast(self, img, g, seal=None, mg=0.1, on_orient=None):
-        p0, p1 = self.pipes[0], self.pipes[1]
-        if not (hasattr(p0, "_run_stage1") and hasattr(p1, "_run_stage1")):
-            l0, i0 = self._read(0, img, seal, on_orient=on_orient)
-            l1, i1 = self._read(1, img, None, on_orient=None)
-            k = self._pick([i0["sure"], i1["sure"]], mg)
-            if k == 1 and seal is not None:
-                if (i1.get("side"), i1.get("up")) == (i0.get("side"), i0.get("up")) and "seals" in i0:
-                    i1["seals"], i1["t_seal"] = i0["seals"], i0["t_seal"]
-                else:
-                    ts = time.time(); i1["seals"], i1["t_seal"] = seal.oriented(img, i1.get("side", False), i1.get("up", False)); i1["t_seal"] = time.time() - ts
-            if k == 1 and on_orient is not None and (i1.get("side"), i1.get("up")) != (i0.get("side"), i0.get("up")):
-                on_orient(bool(i1.get("side", False)), bool(i1.get("up", False)))
-            return (l0, i0), (l1, i1), k
-
-        i0 = {"profile": self.names[0]}; t0 = time.time()
-        st0 = p0._run_stage1(img if seal is not None else g, i0, seal=seal, on_orient=on_orient, defer_second=True)
-        dt0 = time.time() - t0
-        i1 = {"profile": self.names[1]}; t1 = time.time()
-        st1 = p1._run_stage1(g, i1, seal=None, on_orient=None, defer_second=True)
-        dt1 = time.time() - t1
-
-        m0, ub0 = self._est_sure(st0, p0, self.th[0])
-        m1, ub1 = self._est_sure(st1, p1, self.th[1])
-        l0 = l1 = None; s0 = s1 = None
-
-        if m1 > (1 + mg) * ub0:
-            t1b = time.time(); l1 = p1._run_stage2(st1, i1); dt1 += time.time() - t1b; s1 = sure_chars(l1, self.th[1])
-            if s1 > (1 + mg) * ub0:
-                k = 1; s0 = m0
-            else:
-                t0b = time.time(); l0 = p0._run_stage2(st0, i0); dt0 += time.time() - t0b; s0 = sure_chars(l0, self.th[0])
-                k = self._pick([s0, s1], mg)
-        else:
-            t0b = time.time(); l0 = p0._run_stage2(st0, i0); dt0 += time.time() - t0b; s0 = sure_chars(l0, self.th[0])
-            if ub1 <= (1 + mg) * s0:
-                k = 0; s1 = m1
-            else:
-                t1b = time.time(); l1 = p1._run_stage2(st1, i1); dt1 += time.time() - t1b; s1 = sure_chars(l1, self.th[1])
-                k = self._pick([s0, s1], mg)
-
-        if seal is not None:
-            if k == 0 and "seals" not in i0:
-                ts = time.time(); i0["seals"] = seal(img); i0["t_seal"] = time.time() - ts
-            elif k == 1:
-                if st0 is not None and st0["fseal"] is not None:
-                    seals0, t_seal0 = st0["fseal"].result()
-                    if (i1["side"], i1["up"]) == (i0["side"], i0["up"]):
-                        i1["seals"], i1["t_seal"] = seals0, t_seal0
-                    else:
-                        i1["seals"], i1["t_seal"] = seal.oriented(img, i1["side"], i1["up"])
-                else:
-                    ts = time.time(); i1["seals"] = seal(img) if st1 is None else seal.oriented(img, i1["side"], i1["up"])[0]; i1["t_seal"] = time.time() - ts
-        if k == 1 and on_orient is not None and (i1["side"], i1["up"]) != (i0["side"], i0["up"]):
-            on_orient(bool(i1["side"]), bool(i1["up"]))
-        i0["sec"] = round(dt0, 3); i0["sure"] = s0
-        i1["sec"] = round(dt1, 3); i1["sure"] = s1
-        self.last = k
-        return (l0, i0), (l1, i1), k
-
-    def __call__(self, img, info=None, seal=None, force=None, on_orient=None):
-        """force: "audit" か "general" を渡すと、選ばずにその決めごとで読む(小さい字のかたまりの割合は測って、info["route"] に入れる)。"""
-        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        t = time.time(); name, m = choose(g, self.share, self.noise, self.junk, threads=self.threads); dt = time.time() - t; route = dict(m, threshold=self.share, noise_threshold=self.noise, junk_threshold=self.junk, sec=round(dt, 4), by_size=name)   # by_size: 測った値で選ぶならどちらか
-        if force in self.names: lines, i = self._read(self.names.index(force), img, seal, on_orient=on_orient); route.update(mode="forced", picked=force)
-        elif self.mode == "size" and name != "both": lines, i = self._read(self.names.index(name), img, seal, on_orient=on_orient); route.update(mode="auto", picked=name)
-        else:   # 両方で読み、自信をもって読めた字の数で決める("both" の指定なら多い方。ノイズが多く小さい字のかたまりも多いページなら、general が noisy_margin 以上多いときだけ general)
-            mg = self.noisy_margin if self.mode == "size" else self.margin
-            r0, r1, k = self._read_both_fast(img, g, seal, mg, on_orient=on_orient)
-            R = [r0, r1]; self.last = k; lines, i = R[k]; route.update(mode="auto" if self.mode == "size" else "both", picked=self.names[k], sure_each=[r0[1]["sure"], r1[1]["sure"]], margin=mg, sec_each=[r0[1]["sec"], r1[1]["sec"]])
-        i["route"] = route
-        if info is not None: info.update(i)
-        return lines
-
-    def document(self, imgs, head=2, seal=None):
-        """imgs: ページ画像の並び → [(行, info)]。"size" はページごとに決める。"both" は先頭の head ページを両方で読み、字の数の合計で決めて、残りは決めた方だけで読む"""
-        imgs = list(imgs)
-        if self.mode == "size":
-            out = []
-            for im in imgs: info = {}; out.append((self(im, info, seal), info))
-            return out
-        both = [[self._read(k, im, seal) for k in range(2)] for im in imgs[:head]]; k = self._pick([sum(b[j][1]["sure"] for b in both) for j in range(2)])
-        out = [(b[k][0], dict(b[k][1], route={"mode": "both", "picked": self.names[k], "sec_each": [x[1]["sec"] for x in b]})) for b in both]
-        for im in imgs[head:]: lines, info = self._read(k, im, seal); out.append((lines, dict(info, route={"mode": "both", "picked": self.names[k]})))
-        return out
+    def document(self, items, load=None, head=2, **kw):
+        """文書(ページの並び)を読む。mode == "both" で head > 0 なら、先頭の head ページだけ両方で読んで文書全体の決めごとを 1 つに決め、残りはそちらだけで読む。"""
+        load = (lambda x: x) if load is None else load
+        if self.mode != "both" or not head or len(items) <= head:
+            for it in items: info = {}; yield self(load(it), info, **kw), info
+            return
+        tot = [0, 0]; buf = []
+        for it in items[:head]:
+            im = load(it); r = [self._one(k, im, **kw) for k in (0, 1)]; n = [sure_chars(lines, th) for (lines, _, _), th in zip(r, self.th)]; tot = [a + b for a, b in zip(tot, n)]; buf.append((r, n))
+        k = int(tot[1] > tot[0] * (1 + self.margin)); self.last = k
+        for r, n in buf:
+            lines, info, _ = r[k]; info["route"] = {"mode": "both_head", "picked": self.names[k], "head": head, "sure_each": n, "head_total": tot, "margin": self.margin, "sec_each": [round(x[2], 3) for x in r]}; yield lines, info
+        for it in items[head:]:
+            info = {}; lines = self.pipes[k](load(it), info, **kw); info["route"] = {"mode": "from_head", "picked": self.names[k], "head": head, "head_total": tot}; yield lines, info
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]; mode = a[a.index("--mode") + 1] if "--mode" in a else "size"; files = [f for f in a if f not in ("--mode", mode)]; A = AutoPlus(mode=mode)
-    for f in files:
-        img = cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR)   # 日本語のパスでも読めるように、ファイルを読んでから画像にする
-        if img is None: print(f"{f}: 画像として読めませんでした"); continue
-        info = {}; lines = A(img, info); r = info["route"]
-        print(f"{f}: {r['picked']} で読んだ(小さい字のかたまり {r['small_share']:.3f}、" + (f"ノイズの見積もり {r['junk']:.0f} 本、" if r.get("junk") is not None else f"ごま塩の点 {r['noise']:.3f}、") + (f"決めるのに {r['sec'] * 1000:.0f} ミリ秒、読むのに {info['sec']} 秒" if "sure_each" not in r else f"自信のある字 audit {r['sure_each'][0]} / general {r['sure_each'][1]}、{r['sec_each'][0]} 秒 + {r['sec_each'][1]} 秒") + f")、行 {len(lines)}")
+    a = sys.argv[1:]; mode = "size"
+    if "--mode" in a: i = a.index("--mode"); a.pop(i); mode = a.pop(i)
+    if not a: sys.exit(__doc__)
+    if mode == "measure":
+        for f in a:
+            im = cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR); t = time.time(); p, m = choose(im)
+            print(f"{f}: small_share = {m['small_share']:.3f}  junk = {m['junk']}  noise = {m['noise']:.3f}({m['why']}) → {p}  ({(time.time() - t)*1000:.1f} ms)")
+        sys.exit(0)
+    ocr = AutoPlus(mode=mode)
+    for f in a:
+        im = cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR); info = {}; t = time.time(); lines = ocr(im, info)
+        print(f"{f}: {info['route']} → {len(lines)} 行, {sure_chars(lines)} 確かな字, {time.time() - t:.2f} 秒")

@@ -1,7 +1,8 @@
 use crate::det::Quad;
 use crate::imgproc::{
-    copy_make_border_const, copy_make_border_replicate, get_perspective_transform, median_u8,
-    otsu_threshold, polar, resize_area_u8, rot90_u8, warp_perspective_bilinear_replicate, GrayImage,
+    copy_make_border_const, copy_make_border_replicate, get_perspective_transform, median_f32,
+    median_u8, otsu_threshold, polar, resize_area_u8, resize_bicubic_u8, rot90_u8,
+    warp_perspective_bilinear_replicate, GrayImage,
 };
 use crate::npz::load_npz;
 use crate::ort_api::Session;
@@ -94,10 +95,38 @@ pub fn tidy(img: &GrayImage) -> GrayImage {
     GrayImage { w, h, data }
 }
 
-fn finish_crop(img: &GrayImage) -> GrayImage {
-    let a = tidy(img);
-    let nw = ((a.w as f32 * 32.0 / a.h as f32).round() as usize).clamp(16, 1600);
-    resize_area_u8(&a, nw, 32)
+fn finish_crop(img: &GrayImage, trim_v: bool) -> GrayImage {
+    let mut a = tidy(img);
+    if trim_v && a.h >= 18 {
+        let mut first_y = None;
+        let mut last_y = 0usize;
+        let mut cnt_rows = 0usize;
+        for y in 0..a.h {
+            let dark = a.data[y * a.w..(y + 1) * a.w].iter().filter(|&&v| v < 200).count();
+            if dark as f32 / a.w.max(1) as f32 >= 0.02 {
+                if first_y.is_none() {
+                    first_y = Some(y);
+                }
+                last_y = y;
+                cnt_rows += 1;
+            }
+        }
+        if let Some(fy) = first_y {
+            if cnt_rows >= 6 {
+                let ya = fy.saturating_sub(3);
+                let yb = (last_y + 4).min(a.h);
+                if yb >= ya + 12 && (yb - ya) + 3 < a.h {
+                    a = a.crop_rect(0, ya, a.w, yb);
+                }
+            }
+        }
+    }
+    let nw = ((a.w as f32 * 32.0 / a.h.max(1) as f32).round() as usize).clamp(16, 4800);
+    if a.h >= 32 {
+        resize_area_u8(&a, nw, 32)
+    } else {
+        resize_bicubic_u8(&a, nw, 32)
+    }
 }
 
 pub fn warp_quad(g: &GrayImage, q: &Quad, short_pad: bool) -> Option<(GrayImage, f32, f32)> {
@@ -183,39 +212,26 @@ pub fn is_tall(q: &Quad) -> bool {
 }
 
 pub fn crop(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool) -> Option<GrayImage> {
-    let (mut a, w, h) = warp_quad(g, q, short_pad)?;
-    if h > 1.6 * w && h > 48.0 {
-        // CV_ROTATE_90_COUNTERCLOCKWISE == np.rot90(a, 1)
+    let tall = is_tall(q);
+    let (mut a, _, _) = warp_quad(g, q, short_pad || tall)?;
+    if tall {
         a = rot90_u8(&a, 1);
     }
-    Some(finish_crop(&polar(&a, pol)))
+    let was_dark = median_u8(&a.data) < 165.0;
+    Some(finish_crop(&polar(&a, pol), was_dark))
 }
 
 pub fn restack(a: &GrayImage) -> Option<GrayImage> {
-    let t = otsu_threshold(&a.data);
+    let t = otsu_threshold(&a.data).min(210);
     let mut xs = Vec::new();
     let mut ys = Vec::new();
-    let mut row_ink = vec![0.0f32; a.h];
     for y in 0..a.h {
-        let mut has_y = false;
-        for x in 0..a.w {
-            if a.data[y * a.w + x] < t {
-                has_y = true;
-            }
-        }
-        if has_y {
+        if (0..a.w).any(|x| a.data[y * a.w + x] < t) {
             ys.push(y);
         }
     }
     for x in 0..a.w {
-        let mut has_x = false;
-        for y in 0..a.h {
-            if a.data[y * a.w + x] < t {
-                has_x = true;
-                break;
-            }
-        }
-        if has_x {
+        if (0..a.h).any(|y| a.data[y * a.w + x] < t) {
             xs.push(x);
         }
     }
@@ -227,9 +243,11 @@ pub fn restack(a: &GrayImage) -> Option<GrayImage> {
     let top = ys[0];
     let bot = *ys.last().unwrap() + 1;
     let p = x1 - x0;
-    if p < 4 || ((bot - top) as f32) < 1.6 * p as f32 {
+    if p < 4 || ((bot - top) as f32) < 1.5 * p as f32 {
         return None;
     }
+    let mut prof = vec![0.0f32; a.h];
+    let mut on_ys = Vec::new();
     for y in 0..a.h {
         let mut cnt = 0usize;
         for x in x0..x1 {
@@ -237,45 +255,123 @@ pub fn restack(a: &GrayImage) -> Option<GrayImage> {
                 cnt += 1;
             }
         }
-        row_ink[y] = cnt as f32;
-    }
-    let mut cuts = vec![top];
-    let mut y = top;
-    while (bot - y) as f32 > 1.4 * p as f32 {
-        let lo = (y as f32 + 0.65 * p as f32) as usize;
-        let hi = ((bot as i32 - 1) as f32).min(y as f32 + 1.3 * p as f32) as usize;
-        if lo > hi {
-            break;
+        prof[y] = cnt as f32;
+        if cnt > 0 {
+            on_ys.push(y);
         }
-        let mut best_y = lo;
-        let mut best_sc = f32::INFINITY;
-        for c in lo..=hi {
-            let sc = row_ink[c] * 4.0 + ((c as f32 - (y + p) as f32).abs() / p as f32);
-            if sc < best_sc {
-                best_sc = sc;
-                best_y = c;
+    }
+    if on_ys.is_empty() {
+        return None;
+    }
+    let mut raw_runs: Vec<[usize; 2]> = Vec::new();
+    let mut s_y = on_ys[0];
+    let mut p_y = on_ys[0];
+    for &yy in &on_ys[1..] {
+        if yy > p_y + 1 {
+            raw_runs.push([s_y, p_y + 1]);
+            s_y = yy;
+        }
+        p_y = yy;
+    }
+    raw_runs.push([s_y, p_y + 1]);
+
+    let pf = p as f32;
+    let mut blocks: Vec<[usize; 2]> = vec![raw_runs[0]];
+    for &[ny0, ny1] in &raw_runs[1..] {
+        let last = blocks.last_mut().unwrap();
+        let gap = (ny0 - last[1]) as f32;
+        let comb_h = (ny1 - last[0]) as f32;
+        if (gap <= 0.56 * pf && comb_h <= 0.90 * pf) || (gap <= 0.28 * pf && comb_h <= 1.12 * pf) {
+            last[1] = ny1;
+        } else {
+            blocks.push([ny0, ny1]);
+        }
+    }
+
+    let single_cs: Vec<f32> = blocks
+        .iter()
+        .filter_map(|&[b0, b1]| {
+            let bh = (b1 - b0) as f32;
+            if bh >= 0.35 * pf && bh <= 1.25 * pf {
+                Some(0.5 * (b0 + b1) as f32)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let diffs: Vec<f32> = single_cs
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&d| d >= 0.70 * pf && d <= 2.35 * pf)
+        .collect();
+    let pitch = if diffs.len() >= 2 { median_f32(&diffs) } else { pf };
+    let split_ref = pitch.min(1.35 * pf).max(pf);
+
+    let mut final_spans: Vec<(usize, usize)> = Vec::new();
+    for [b0, b1] in blocks {
+        if (b1 - b0) as f32 <= 1.38 * pf {
+            final_spans.push((b0, b1));
+        } else {
+            let mut y = b0;
+            while (b1 - y) as f32 > 1.38 * pf {
+                let lo = (y as f32 + 0.65 * pf).round() as usize;
+                let hi = (y as f32 + 1.32 * split_ref).round() as usize;
+                let hi = hi.min(b1.saturating_sub(2));
+                if lo > hi {
+                    break;
+                }
+                let mut best_y = lo;
+                let mut best_sc = f32::INFINITY;
+                for c in lo..=hi {
+                    let sc = prof[c] * 4.0 + ((c as f32 - (y + p) as f32).abs() / pf);
+                    if sc < best_sc {
+                        best_sc = sc;
+                        best_y = c;
+                    }
+                }
+                final_spans.push((y, best_y));
+                y = best_y;
+            }
+            if b1 > y {
+                final_spans.push((y, b1));
             }
         }
-        y = best_y;
-        cuts.push(y);
     }
-    cuts.push(bot);
+
     let bg = median_u8(&a.data).round().clamp(0.0, 255.0) as u8;
-    let sep_w = (p / 12).max(1);
+    let sep_w = (p / 10).max(2);
     let mut cells: Vec<GrayImage> = Vec::new();
-    for pair in cuts.windows(2) {
-        let sub = a.crop_rect(x0, pair[0], x1, pair[1]);
-        if sub.h < 2 {
+    for (s0, s1) in final_spans {
+        let mut ry0 = None;
+        let mut ry1 = 0usize;
+        for yy in s0..s1 {
+            if prof[yy] > 0.0 {
+                if ry0.is_none() {
+                    ry0 = Some(yy);
+                }
+                ry1 = yy + 1;
+            }
+        }
+        let Some(ya) = ry0 else {
+            continue;
+        };
+        if ry1 < ya + 2 {
             continue;
         }
-        let c = if sub.h < p {
-            let d = p - sub.h;
-            copy_make_border_const(&sub, d / 2, d - d / 2, 0, 0, bg)
-        } else if sub.h > p {
-            resize_area_u8(&sub, p, p)
-        } else {
-            sub
-        };
+        let mut c = a.crop_rect(x0, ya, x1, ry1);
+        if c.h > p || c.w > p {
+            let sc = (pf / c.h.max(1) as f32).min(pf / c.w.max(1) as f32);
+            let nh_c = ((c.h as f32 * sc).round() as usize).clamp(2, p);
+            let nw_c = ((c.w as f32 * sc).round() as usize).clamp(2, p);
+            c = resize_area_u8(&c, nw_c, nh_c);
+        }
+        let pt = (p - c.h) / 2;
+        let pb = p - c.h - pt;
+        let pl = (p - c.w) / 2;
+        let pr = p - c.w - pl;
+        if pt > 0 || pb > 0 || pl > 0 || pr > 0 {
+            c = copy_make_border_const(&c, pt, pb, pl, pr, bg);
+        }
         cells.push(c);
     }
     if cells.is_empty() {
@@ -301,7 +397,7 @@ pub fn crop_restack(g: &GrayImage, q: &Quad, pol: &str) -> Option<GrayImage> {
     }
     let (a, _, _) = warp_quad(g, q, true)?;
     let st = restack(&polar(&a, pol))?;
-    Some(finish_crop(&st))
+    Some(finish_crop(&st, false))
 }
 
 pub fn fix_vertical(s: &str) -> String {
@@ -325,8 +421,8 @@ pub fn fix_vertical(s: &str) -> String {
 }
 
 pub struct SparseHead {
-    pub w_t: Vec<f32>, // [nc, emb] row-major as stored in npz["W"]
-    pub b: Vec<f32>,   // [nc]
+    pub w_t: Vec<f32>,
+    pub b: Vec<f32>,
     pub tau: f32,
     pub nc: usize,
     #[allow(dead_code)]
@@ -442,8 +538,8 @@ impl LineReader {
             }
             let outs = self.sess.run_f32(&x, &[bs as i64, 1, 32, w as i64])?;
             let (lg_all, pm_all, mg_all, topk_cache, t_len) = if let Some(head) = &self.head {
-                let f_out = &outs[0]; // [bs, E, T]
-                let zb_out = &outs[1]; // [bs, T]
+                let f_out = &outs[0];
+                let zb_out = &outs[1];
                 let emb_dim = f_out.shape[1] as usize;
                 let t_len = f_out.shape[2] as usize;
                 let mut lg = vec![0usize; bs * t_len];
@@ -471,7 +567,6 @@ impl LineReader {
                         }
                     }
                     let mut z = vec![0.0f32; n_act * head.nc];
-                    // f_act [n_act, emb_dim] @ W^T [emb_dim, nc]
                     unsafe {
                         matrixmultiply::sgemm(
                             n_act,
@@ -531,7 +626,6 @@ impl LineReader {
                 }
                 (lg, pm, mg, cache_opt, t_len)
             } else {
-                // Full-logit model [bs, nc, T]
                 let raw = &outs[0];
                 let nc = raw.shape[1] as usize;
                 let t_len = raw.shape[2] as usize;
@@ -809,9 +903,15 @@ impl LineChecker {
     }
 }
 
+#[inline]
+fn is_lower_hex_char(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, 'a'..='f' | '-')
+}
+
 pub struct CodeSpecialist {
     pub read: LineReader,
     pub char_set: HashSet<char>,
+    pub span_set: HashSet<char>,
     pub conf_th: f32,
 }
 
@@ -819,15 +919,29 @@ impl CodeSpecialist {
     pub fn load(sess: Arc<Session>, onnx_path: &Path, conf_th: f32) -> Result<Self, String> {
         let read = LineReader::load(sess, onnx_path)?;
         let char_set: HashSet<char> = read.chars.iter().copied().filter(|&c| c != '□').collect();
+        let span_set: HashSet<char> = char_set
+            .iter()
+            .copied()
+            .filter(|&c| c.is_ascii() && (c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#' | '.')))
+            .collect();
         Ok(Self {
             read,
             char_set,
+            span_set,
             conf_th,
         })
     }
 
     pub fn eligible(&self, text: &str, min_conf: f32) -> bool {
-        if text.is_empty() || text.chars().count() > 56 || min_conf >= self.conf_th {
+        let n_ch = text.chars().count();
+        if text.is_empty() || n_ch > 64 || min_conf >= self.conf_th {
+            return false;
+        }
+        if n_ch >= 24
+            && text.chars().any(|c| matches!(c, 'a'..='f'))
+            && text.chars().all(is_lower_hex_char)
+            && min_conf >= 0.88
+        {
             return false;
         }
         if !text.chars().all(|c| self.char_set.contains(&c)) {
@@ -848,7 +962,7 @@ impl CodeSpecialist {
     ) -> Vec<(usize, usize, Vec<char>, Vec<f32>, GrayImage)> {
         let tchars: Vec<char> = text.chars().collect();
         let l_len = tchars.len();
-        if l_len < 5 || raw_ids.is_empty() {
+        if l_len < 4 || raw_ids.is_empty() {
             return Vec::new();
         }
         let n = raw_ids.len();
@@ -879,16 +993,27 @@ impl CodeSpecialist {
         let mut sorted_px: Vec<u8> = crop_img.data.clone();
         sorted_px.sort_unstable();
         let bg = sorted_px[((sorted_px.len() * 85) / 100).min(sorted_px.len().saturating_sub(1))];
+        let ink_thr = bg.saturating_sub(26).max(20);
+        let mut col_ink = vec![0usize; w];
+        for x in 0..w {
+            let mut cnt = 0usize;
+            for y in 0..crop_img.h {
+                if crop_img.data[y * w + x] < ink_thr {
+                    cnt += 1;
+                }
+            }
+            col_ink[x] = cnt;
+        }
 
         let mut spans = Vec::new();
         let mut i = 0usize;
         while i < l_len {
-            if tchars[i] == ' ' || !self.char_set.contains(&tchars[i]) {
+            if !self.span_set.contains(&tchars[i]) {
                 i += 1;
                 continue;
             }
             let mut j = i + 1;
-            while j < l_len && tchars[j] != ' ' && self.char_set.contains(&tchars[j]) {
+            while j < l_len && self.span_set.contains(&tchars[j]) {
                 j += 1;
             }
             let mut a = i;
@@ -899,29 +1024,62 @@ impl CodeSpecialist {
             while b > a && matches!(tchars[b - 1], ':' | ',' | '.' | '/') {
                 b -= 1;
             }
-            if b - a >= 4 {
+            if b >= a + 4 {
                 let sub = &tchars[a..b];
+                if sub.len() >= 16
+                    && sub.iter().any(|&c| matches!(c, 'a'..='f'))
+                    && sub.iter().copied().all(is_lower_hex_char)
+                {
+                    i = j;
+                    continue;
+                }
                 let has_alpha = sub.iter().any(|c| c.is_ascii_alphabetic());
-                let has_dig_sep = sub.iter().any(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '/'));
+                let has_dig_sep = sub.iter().any(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '#'));
                 if has_alpha && has_dig_sep {
                     let probs: Vec<f32> = (a..b).map(|p| chars_t[p].2).collect();
                     let min_p = probs.iter().copied().fold(f32::INFINITY, f32::min);
-                    if min_p < self.conf_th {
-                        let fa = if a > 0 {
-                            0.5 * (chars_t[a - 1].1 + chars_t[a].0) as f32
+                    let has_homo = sub.iter().any(|&c| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l'))
+                        && sub.iter().any(|&c| c == '-' || c == '_');
+                    if min_p < self.conf_th || has_homo {
+                        let px0 = if a > 0 {
+                            let ca = (0.5 * (chars_t[a - 1].1 + chars_t[a].0) as f32 * scale).round() as isize;
+                            let la = (ca - 9).max(0) as usize;
+                            let lb = ((ca + 2).max(0) as usize).min(w);
+                            if lb > la {
+                                let mut best_x = la;
+                                for xx in (la + 1)..lb {
+                                    if col_ink[xx] < col_ink[best_x] {
+                                        best_x = xx;
+                                    }
+                                }
+                                best_x
+                            } else {
+                                (ca - 4).max(0) as usize
+                            }
                         } else {
-                            (chars_t[a].0 as f32 - 2.5).max(0.0)
+                            (((chars_t[a].0 as f32 - 3.5) * scale).floor() as isize).max(0) as usize
                         };
-                        let fb = if b < l_len {
-                            0.5 * (chars_t[b - 1].1 + chars_t[b].0) as f32
+                        let px1 = if b < l_len {
+                            let cb = (0.5 * (chars_t[b - 1].1 + chars_t[b].0) as f32 * scale).round() as isize;
+                            let ra = ((cb - 9).max((px0 + 4) as isize)) as usize;
+                            let rb = ((cb + 2).max(0) as usize).min(w);
+                            if rb > ra {
+                                let mut best_x = ra;
+                                for xx in (ra + 1)..rb {
+                                    if col_ink[xx] < col_ink[best_x] {
+                                        best_x = xx;
+                                    }
+                                }
+                                (best_x + 1).min(w)
+                            } else {
+                                (cb.max(0) as usize).min(w)
+                            }
                         } else {
-                            (chars_t[b - 1].1 as f32 + 2.5).min(n as f32)
+                            (((chars_t[b - 1].1 as f32 + 2.5) * scale).ceil() as usize).min(w)
                         };
-                        let px0 = ((fa * scale).floor() as isize - 1).max(0) as usize;
-                        let px1 = (((fb * scale).ceil() as usize) + 1).min(w);
                         if px1 >= px0 + 12 {
                             let sub_im = crop_img.crop_rect(px0, 0, px1, crop_img.h);
-                            let padded = crate::imgproc::copy_make_border_const(&sub_im, 0, 0, 8, 8, bg);
+                            let padded = copy_make_border_const(&sub_im, 0, 0, 10, 10, bg);
                             spans.push((a, b, sub.to_vec(), probs, padded));
                         }
                     }
@@ -940,25 +1098,79 @@ impl CodeSpecialist {
         left_adj: bool,
         right_adj: bool,
     ) -> Vec<char> {
-        let cchars: Vec<char> = cand_txt.chars().collect();
-        if cchars.is_empty() || cchars.len() != sub.len() {
+        if cand_txt.is_empty() {
             return sub.to_vec();
         }
-        let mean_orig: f32 = probs.iter().sum::<f32>() / probs.len().max(1) as f32;
-        if cand_cf < mean_orig - 0.02 {
-            return sub.to_vec();
-        }
-        let is_homo = |c: char| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6');
-        let mut out = sub.to_vec();
+        let is_trim_punc = |c: char| matches!(c, ' ' | ':' | ',' | '.' | '/' | '|' | '!' | '(' | ')' | '[' | ']');
+        let trimmed_str = cand_txt.trim_matches(is_trim_punc);
+        let c_clean: Vec<char> = trimmed_str.chars().collect();
+        let raw_c: Vec<char> = cand_txt.chars().collect();
         let n = sub.len();
+        let mut trimmed_bleed = false;
+        let cchars: Vec<char> = if c_clean.len() == n {
+            c_clean
+        } else if right_adj
+            && c_clean.len() == n + 1
+            && c_clean[..n].iter().zip(sub.iter()).filter(|(a, b)| a == b).count() + 2 >= n
+        {
+            trimmed_bleed = true;
+            c_clean[..n].to_vec()
+        } else if left_adj
+            && c_clean.len() == n + 1
+            && c_clean[1..].iter().zip(sub.iter()).filter(|(a, b)| a == b).count() + 2 >= n
+        {
+            trimmed_bleed = true;
+            c_clean[1..].to_vec()
+        } else if left_adj
+            && right_adj
+            && c_clean.len() == n + 2
+            && c_clean[1..n + 1].iter().zip(sub.iter()).filter(|(a, b)| a == b).count() + 2 >= n
+        {
+            trimmed_bleed = true;
+            c_clean[1..n + 1].to_vec()
+        } else if raw_c.len() == n {
+            raw_c
+        } else {
+            return sub.to_vec();
+        };
+
+        let mean_orig: f32 = probs.iter().sum::<f32>() / probs.len().max(1) as f32;
+        let min_cf_req = if trimmed_bleed {
+            (mean_orig - 0.08).min(0.86)
+        } else {
+            mean_orig - 0.03
+        };
+        if cand_cf < min_cf_req {
+            return sub.to_vec();
+        }
+        let pr_cap = if sub.contains(&'-') && cand_cf >= (if trimmed_bleed { 0.88 } else { 0.94 }) {
+            0.985
+        } else {
+            0.90
+        };
+        let is_homo = |c: char| {
+            matches!(
+                c,
+                '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6'
+            )
+        };
+        let mut out = sub.to_vec();
         for p in 0..n {
             let c_old = sub[p];
             let c_new = cchars[p];
-            if c_old == c_new || probs[p] >= 0.90 {
+            if c_old == c_new || probs[p] >= pr_cap {
                 continue;
             }
-            let _ = (left_adj, right_adj);
+            if matches!(c_old, 'O' | 'I') && matches!(c_new, '0' | '1') {
+                continue;
+            }
             if !(is_homo(c_old) && is_homo(c_new)) {
+                continue;
+            }
+            if left_adj && p == 0 && (c_new == '1' || c_new == 'I') && c_old != 'l' && c_old != '|' {
+                continue;
+            }
+            if right_adj && p + 1 == n && (c_new == '1' || c_new == 'I') && c_old != 'l' && c_old != '|' {
                 continue;
             }
             out[p] = c_new;
@@ -1010,7 +1222,7 @@ impl CTCRescorer {
             };
             let tchars: Vec<char> = txt.chars().collect();
             let l = tchars.len();
-            if !(3..=96).contains(&l) || tk.len() != l {
+            if !(2..=96).contains(&l) || tk.len() != l {
                 continue;
             }
             if tchars.iter().any(|ch| !self.c2i.contains_key(ch)) {
@@ -1026,10 +1238,7 @@ impl CTCRescorer {
                 }
                 let c0 = self.rchars.get(item.ids[0] - 1).copied().unwrap_or('\0');
                 let c1 = self.rchars.get(item.ids[1] - 1).copied().unwrap_or('\0');
-                let is_homo = |c: char| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6');
-                if (c0.is_ascii_digit() || c1.is_ascii_digit())
-                    && !(is_homo(c0) && is_homo(c1) && !(c0.is_ascii_digit() && c1.is_ascii_digit()))
-                {
+                if c0.is_ascii_digit() || c1.is_ascii_digit() {
                     continue;
                 }
                 if self.c2i.contains_key(&c0) && self.c2i.contains_key(&c1) {

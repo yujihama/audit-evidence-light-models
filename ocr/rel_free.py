@@ -29,7 +29,14 @@ def score(fields, names, pages, index=None):
     tk = {"pages": pages, "units": [{"pid": "X", "unit": fields[0][1] if fields else "", "fields": fields or [("name", "", set())]}], "procs": {"X": names} if names else {}}
     if index is not None:
         tk["index"] = index
-    X = R.pair_features(tk); return r2_np.predict(X.reshape(-1, X.shape[-1])).reshape(-1)
+    X = R.pair_features(tk)
+    Xf = X.reshape(-1, X.shape[-1])
+    p = r2_np.predict(Xf).reshape(-1)
+    # 複数項目一致でシグモイド確率が 0.999 付近に飽和した際、実一致重み W(feat 20)・完全一致率(feat 48)で同点順位崩れを防ぐ
+    if len(p) > 1:
+        tie = 1e-4 * np.clip(Xf[:, 20], 0.0, 20.0) + 5e-5 * Xf[:, 48] + 2e-5 * Xf[:, 40]
+        p = np.clip(p * (1.0 - 2.5e-3) + tie, 0.0, 1.0)
+    return p
 
 
 def by_doc(S, pages, top_pages=3):

@@ -1,18 +1,4 @@
-"""ページを並べて読む: 読み取り(と押印)を N 個のプロセスに持たせ、ページを同時に N 枚読む。
-  1 ページずつ 4 スレッドで読むより、1 スレッドのプロセスを並べる方が、同じ CPU で多くのページを読める(1 ページの中には並べられない計算があるため)。
-  読みは 1 ページずつ読むときと同じ(プロセスごとに同じモデル・同じ決めごとで読むだけ)。メモリはプロセス 1 つあたり general で約 1 GB、audit で約 0.6 GB。
-  部品として:
-      from page_pool import PagePool
-      with PagePool(workers=3, profile="general") as pool:
-          for r in pool.map(["a.png", "b.jpg", ("doc.pdf", 0, 150)]): print(r["sec"], len(r["lines"]))   # 入れた順に返る
-      入れられるもの: 画像の配列(BGR)、画像ファイルの中身(bytes)、画像ファイルのパス、(PDF のパス, ページ番号(0 始まり), dpi)。
-      返るもの: {"lines": 行の一覧(OcrPlus と同じ), "info": 向き・苦手の目安・押印など, "w", "h", "sec": 読むのにかかった秒, "t": 段ごとの秒}。
-  まとめ読みの道具として:
-      python page_pool.py OUT_DIR 入力… [--workers 3] [--profile general] [--dpi 150] [--seal] [--lite p60]
-      --profile auto: ページごとに、小さい字のかたまりの割合と、ノイズ検知モデルの見積もりで audit か general を選んで読む(ノイズが多く小さい字のかたまりも多いページは、両方で読んで、general の方が自信のある字が 1 割以上多いときだけ general。auto_profile.py。管理簿 7-27 節・7-28 節・7-29 節)。どちらで読んだかは、結果の info["route"](.json では "route")に入る。
-        プロセスごとに audit 用と general 用の読み取りを両方持つ(読んでいないときのメモリが、プロセス 1 つあたり約 0.17 GB。読むときに増える量は、選ばれた決めごとのもの)。
-      入力 = 画像(JPG・PNG など)、PDF、フォルダ(中の画像と PDF)。ページごとに OUT_DIR/<名前>.json(行の枠・文字・自信・要確認)と <名前>.txt(読んだ文)を書く。
-  workers を指定しなければ、CPU のコア数と 3 の小さい方(メモリ 8 GB の PC で general が収まる数)。メモリに余裕があれば 4 以上にしてよい。"""
+"""ページを並べて読む: 読み取り(と押印)を N 個のプロセスに持たせ、ページを同時に N 枚読む。"""
 import collections, itertools, json, os, sys, threading, time
 import multiprocessing as mp
 from concurrent.futures import Future
@@ -24,16 +10,16 @@ def default_workers(): return max(1, min(os.cpu_count() or 1, 3))
 
 
 def build(profile=None, lite="", seal=False, threads=1, reroute=True):
-    """1 プロセスぶんの読み取り(と押印)。モデルの組み合わせは簡易アプリ(demo_app.py)と同じ(general では、プロファイルが決めた行検出・読み手に置き換わる)。threads=1 では段の並列・束の並列を使わない(プロセスを並べるので要らない)。reroute=False なら 2 人目・振り分け・読み直しを使わない。"""
     from checks import OcrPlus, SealPlus
     import domain, auto_profile
-    if auto_profile.is_auto(profile):   # ページごとに audit / general を選ぶ(押印の決めごとは、どちらも同じなので audit のもの)
+    if auto_profile.is_auto(profile):
         return auto_profile.AutoPlus(lambda p: build(p, lite, False, threads, reroute=reroute)[0], threads=threads), (build("audit", lite, True, threads, reroute=reroute)[1] if seal else None)
-    pr = domain.without_models(profile) if lite else profile   # 軽い読み手を指定したときは、プロファイルが決めた読み手ではなく、そちらを使う
+    pr = domain.without_models(profile) if lite else profile
     many = threads > 1
     if not reroute:
         L = f"models/g3f_clean_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_clean_lite_{lite}") else "models/g4_clean/line_body.onnx"
-        ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=None, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
+        pn = domain.load(profile).get("name", "")
+        ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=("models/g1_clean/line_body.onnx" if (not lite and pn == "commercial") else None), second_skip=0.72, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
         return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=threads, profile=profile) if seal else None)
     L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"
     ocr = OcrPlus(L, "models/d4/det.onnx", "models/c2/check.onnx", threads=threads, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=max(1, threads // 2), par=many, batch_par=many, route_skip=0.99, profile=pr)
@@ -44,11 +30,10 @@ _PDF = [None, None, None]
 
 
 def load(item):
-    """入れられたもの → 画像の配列(BGR)"""
     import cv2, numpy as np
     if isinstance(item, np.ndarray): return item
     if isinstance(item, (bytes, bytearray)): img = cv2.imdecode(np.frombuffer(item, np.uint8), cv2.IMREAD_COLOR)
-    elif isinstance(item, str): img = cv2.imdecode(np.fromfile(item, np.uint8), cv2.IMREAD_COLOR)   # 日本語のパスでも読めるように、ファイルを読んでから画像にする
+    elif isinstance(item, str): img = cv2.imdecode(np.fromfile(item, np.uint8), cv2.IMREAD_COLOR)
     else:
         import pymupdf
         f, k, dpi = item; mt = os.path.getmtime(f)
@@ -64,7 +49,7 @@ def _worker(cfg, qi, qo):
     try:
         os.chdir(HERE); sys.path.insert(0, HERE)
         import pin, cv2, numpy as np
-        ocr, seal = build(**cfg); w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3)   # 初回だけ遅いので先に 1 回動かす
+        ocr, seal = build(**cfg); w = np.full((800, 600, 3), 255, np.uint8); cv2.putText(w, "warm up 123", (40, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 0), 3)
         if hasattr(ocr, "pipes"):
             for nm in ocr.names: ocr(w, {}, force=nm)
             if seal: seal(w)
@@ -84,16 +69,15 @@ def _worker(cfg, qi, qo):
 
 class PagePool:
     def __init__(self, workers=None, profile=None, lite="", seal=False, threads=1, reroute=True):
-        """workers: 同時に読むページの数(プロセスの数)。threads: 1 プロセスのスレッド数(ふつうは 1)。profile・lite・seal・reroute: build() と同じ。"""
         self.n = workers or default_workers(); ctx = mp.get_context("spawn"); self.qi, self.qo = ctx.Queue(), ctx.Queue(); self.fut = {}; self.k = itertools.count(); self.lock = threading.Lock()
         self.ps = [ctx.Process(target=_worker, args=(dict(profile=profile, lite=lite, seal=seal, threads=threads, reroute=reroute), self.qi, self.qo), daemon=True) for _ in range(self.n)]
-        main = sys.modules.get("__main__"); hide = _worker.__module__ != "__main__" and getattr(main, "__spec__", None) is None and hasattr(main, "__file__")   # 子プロセスが、呼び出し元のスクリプト(例: demo_app.py)を頭から読み直さないようにする(読み直すと、そこでまたモデルを読み、プロセスを作ってしまう)
+        main = sys.modules.get("__main__"); hide = _worker.__module__ != "__main__" and getattr(main, "__spec__", None) is None and hasattr(main, "__file__")
         if hide: mf = main.__file__; del main.__file__
         try:
             for p in self.ps: p.start()
         finally:
             if hide: main.__file__ = mf
-        for _ in self.ps:   # 全プロセスがモデルを読み終えるまで待つ
+        for _ in self.ps:
             m = self.qo.get()
             if m[2]: self.close(); raise RuntimeError("読み取りのプロセスを始められませんでした: " + m[2])
         self.th = threading.Thread(target=self._collect, daemon=True); self.th.start()
@@ -107,13 +91,11 @@ class PagePool:
             if f is not None: f.set_exception(RuntimeError(err)) if err else f.set_result(r)
 
     def submit(self, item, **kw):
-        """1 ページを頼む → Future(result() で結果。読めなければ例外)。kw は読み取りにそのまま渡す(profile="auto" のときの force="audit" など)"""
         f = Future(); k = next(self.k)
         with self.lock: self.fut[k] = f
         self.qi.put((k, item, kw)); return f
 
     def map(self, items):
-        """ページの一覧を読み、入れた順に結果を返す(読めなかったページは {"error": 理由})"""
         it = iter(items); win = max(self.n * 2, self.n + 2); q = collections.deque()
         for _ in range(win):
             try: q.append(self.submit(next(it)))
@@ -141,7 +123,6 @@ class PagePool:
 
 
 def expand(paths, dpi=150):
-    """入力(画像・PDF・フォルダ)→ [(名前, PagePool に入れるもの)]"""
     out = []
     for p in paths:
         fs = sorted(os.path.join(p, f) for f in os.listdir(p)) if os.path.isdir(p) else [p]
@@ -158,7 +139,6 @@ import numpy as _np
 
 
 def _plain(o):
-    """JSON に書ける形にする(numpy の数・配列をふつうの数・リストに)"""
     if isinstance(o, dict): return {k: _plain(v) for k, v in o.items()}
     if isinstance(o, (list, tuple)): return [_plain(v) for v in o]
     if isinstance(o, _np.ndarray): return o.tolist()
@@ -179,15 +159,15 @@ def rot_pts(pts, k, W, H):
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None):
     import table_pipe as TP
-    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read)
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read, color_or=color_or)
 
 
 def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=True):
-    """ActiveView と混在ページ局所縦補正(M2-local)を含む Python 共通 OCR・押印・表抽出パス。"""
+    """ActiveView(台形射影補正・低DPI拡大・極端縦横比適応を含む)と混在ページ局所縦補正(M2-local)を含む Python 共通 OCR・押印・表抽出パス。"""
     import math, cv2, numpy as np
-    from ocr_pipe import prepare_active_view, map_quad_view
+    from ocr_pipe import prepare_active_view, map_quad_view, map_box_view
     import table_pipe as TP
 
     ocrp.t = [0.0] * 7
@@ -197,10 +177,12 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
     base_tf_long = tf.long if tf is not None else 1024
     view = prepare_active_view(img, getattr(ocrp, "pol", "median"), ocrp.det.limit, base_tf_long)
     work = view["work_bgr"]
+    use_persp_seal = bool(view["is_active"] and view.get("h_inv") is not None)
 
     t0 = time.time()
     lines = ocrp(work, info, seal=sealp if do_seal else None, auto_view=False,
-                 det_limit_override=view["det_limit"], seal_bgr=img)
+                 det_limit_override=view["det_limit"], seal_bgr=view["persp_bgr"] if use_persp_seal else img,
+                 work_g_ready=view["work_g"])
     t_ocr = time.time() - t0
     g_or_cached = info.pop("_g_or", None)
     side, up = bool(info.get("side", False)), bool(info.get("up", False))
@@ -208,20 +190,37 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
     code = getattr(ocrp, "code", None)
 
     tables, tinfo, t_tab = [], {}, 0.0
+    tab_use_full = bool(view["is_active"] and abs(view["ys_scale"] - 1.0) < 1e-3 and view.get("up_s", 1.0) <= 1.12)
     if do_table and tf is not None:
         t1 = time.time()
-        tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
-        tinfo = dict(getattr(tf, "info", {}))
-        tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
-                               reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached)
+        if tab_use_full:
+            full_src = view["persp_bgr"]
+            rx_view = dict(is_active=True, rx0=view["rx0"], ry0=view["ry0"], sx=view["sx"], sy=view["sy"],
+                           orig_w=full_src.shape[1], orig_h=full_src.shape[0], h_inv=None)
+            lines_for_tab = [dict(o, box=map_quad_view(o["box"], rx_view)) for o in lines]
+            tables_raw, g_tab = tf.oriented(full_src, side, up, long_side=max(base_tf_long, 1024))
+            tinfo = dict(getattr(tf, "info", {}))
+            k_c = (1 if side else 0) + (2 if up else 0)
+            c_or_w = (np.ascontiguousarray(np.rot90(full_src, k_c)) if k_c else full_src) if full_src.ndim == 3 else None
+            tables = finish_tables(tables_raw, g_tab, full_src.shape[:2], lines_for_tab, side, up,
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=1.0, g_read=None, color_or=c_or_w)
+            lines = lines_for_tab
+        else:
+            tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
+            tinfo = dict(getattr(tf, "info", {}))
+            k_c = (1 if side else 0) + (2 if up else 0)
+            c_or_w = (np.ascontiguousarray(np.rot90(work, k_c)) if k_c else work) if work.ndim == 3 else None
+            tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached, color_or=c_or_w)
 
-        # Mixed-page local squashed-table refinement (M2-local)
-        if abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
+        if not tab_use_full and abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
             k_rot = (1 if side else 0) + (2 if up else 0)
             g_or_tab = g_tab if g_tab.ndim == 2 else cv2.cvtColor(g_tab, cv2.COLOR_BGR2GRAY)
             work_or = np.ascontiguousarray(np.rot90(work, k_rot)) if k_rot else work
             H_or, W_or = g_or_tab.shape[:2]
             for ti, rt in enumerate(tables_raw):
+                if ti >= len(tables):
+                    break
                 bx0, by0, bx1, by1 = rt["box"]
                 tw, th = float(bx1 - bx0), float(by1 - by0)
                 rows_y = rt.get("rows") or []
@@ -247,9 +246,8 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         loc_info = {}
                         old_t = list(ocrp.t)
                         loc_lines = ocrp(sub_bgr, loc_info, seal=None, auto_view=False, det_limit_override=loc_det_lim)
-                        loc_g_or = loc_info.pop("_g_or", None)
+                        loc_info.pop("_g_or", None)
                         ocrp.t = old_t
-                        # Local region is already upright; only keep if OCR stayed unrotated
                         if not loc_info.get("side") and not loc_info.get("up"):
                             loc_tabs = TP.finish_tables_oriented(
                                 loc_raw, sub_tab, sub_tab.shape[:2], loc_lines, False, False,
@@ -279,14 +277,21 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
         t_tab = time.time() - t1
 
     if view["is_active"]:
-        for o in lines:
-            o["box"] = map_quad_view(o["box"], view)
+        p_only = dict(is_active=(view.get("h_inv") is not None), rx0=0, ry0=0, sx=1.0, sy=1.0,
+                      orig_w=img.shape[1], orig_h=img.shape[0], h_inv=view.get("h_inv"))
+        v_map = p_only if (tab_use_full and do_table and tf is not None) else view
+        if v_map["is_active"]:
+            for o in lines:
+                o["box"] = map_quad_view(o["box"], v_map)
+            for tb in tables:
+                tb["box"] = map_quad_view(tb["box"], v_map)
+                for c in tb["cells"]:
+                    c["poly"] = map_quad_view(c["poly"], v_map)
         if info.get("dropped"):
             info["dropped"] = [map_quad_view(q, view) for q in info["dropped"]]
-        for tb in tables:
-            tb["box"] = map_quad_view(tb["box"], view)
-            for c in tb["cells"]:
-                c["poly"] = map_quad_view(c["poly"], view)
+        if use_persp_seal and info.get("seals"):
+            for s_item in info["seals"]:
+                s_item["box"] = map_box_view(s_item["box"], p_only)
     return lines, info, tables, tinfo, t_ocr, t_tab
 
 
@@ -305,7 +310,13 @@ def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp
     side, up = info.get("side", False), info.get("up", False)
     seals = info.get("seals", []); t_seal = info.get("t_seal", 0.0)
     ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "向き・行確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れ補完": ocrp.t[4]}
-    lines = reading_order(lines)
+    rot_k = (1 if side else 0) + (2 if up else 0)
+    if rot_k == 0 or not lines:
+        lines = reading_order(lines)
+    else:
+        H_p, W_p = img.shape[:2]
+        tmp = [{"box": rot_pts(o["box"], rot_k, W_p, H_p).tolist(), "vert": o.get("vert", False), "_orig": o} for o in lines]
+        lines = [x["_orig"] for x in reading_order(tmp)]
     for tb in tables:
         if "csv" not in tb:
             import table_pipe as TP
@@ -327,7 +338,7 @@ def _demo_worker(qi, qo, qr):
         from checks import OcrPlus, SealPlus
         pipes = {
             pn: OcrPlus("models/g4_clean/line_body.onnx", "models/d4_clean/det.onnx", "models/c2_clean/check.onnx",
-                        threads=1, recover=True, second=None, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
+                        threads=1, recover=True, second=("models/g1_clean/line_body.onnx" if pn == "commercial" else None), second_skip=0.72, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
             for pn in ("commercial", "commercial_lite", "commercial_lite_int8")
         }
         sealp = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=1, profile=domain.use_match("commercial"))
@@ -370,7 +381,7 @@ def _demo_worker(qi, qo, qr):
 
 
 class DemoPool:
-    """デモアプリ向けの弾力的なマルチプロセス並列プール(commercial / lite 両方保持し、必要なワーカー数だけオンデマンド起動)。"""
+    """デモアプリ向けの弾力的なマルチプロセス並列プール。"""
 
     def __init__(self, initial_workers=0, max_workers=12):
         self.max_workers = max(1, int(max_workers))
@@ -421,7 +432,6 @@ class DemoPool:
             return len(self.ps)
 
     def run_bounded(self, items, workers, req="commercial", mode="fixed", ocr_only=False, do_seal=True, do_table=True):
-        """同時に最大 workers 個まで投入し、完了した順に (index, result_dict) を返す。"""
         import concurrent.futures as cf
         w = max(1, min(int(workers), self.max_workers))
         self.ensure(w)
@@ -469,32 +479,183 @@ class DemoPool:
             self.th.join(timeout=5)
 
 
-def reading_order(lines):
-    """行の中心 Y 座標で行まとまりを作り、上から下・同じ行は左から右へ並べる。"""
-    if not lines:
+# ---------- 段組ガター・4-in-1 認識型の再帰的 XY-Cut 読み順整列 ----------
+def _leaf_row_order(sub):
+    """単一段内の行整列: 移動平均ドリフトを排除し、縦組み列は右→左、横組みは上→下・左→右に整列する。"""
+    if not sub:
         return []
     import numpy as np
-    items = []
-    for o in lines:
-        xs = [p[0] for p in o["box"]]; ys = [p[1] for p in o["box"]]
-        y0, y1 = min(ys), max(ys)
-        items.append((0.5 * (y0 + y1), max(1.0, y1 - y0), min(xs), o))
-    items.sort(key=lambda z: z[0])
-    tol = max(8.0, 0.42 * float(np.median([z[1] for z in items])))
-    rows = []
-    for yc, h, x0, o in items:
-        if not rows or abs(yc - rows[-1][0]) > min(tol, 0.50 * min(h, rows[-1][1])):
-            rows.append([yc, h, [(x0, o)]])
-        else:
-            n = len(rows[-1][2])
-            rows[-1][0] = (rows[-1][0] * n + yc) / (n + 1)
-            rows[-1][1] = min(rows[-1][1], h)
-            rows[-1][2].append((x0, o))
+    verts = [z for z in sub if z[8]]
+    horiz = [z for z in sub if not z[8]]
     out = []
-    for _, _, ritems in rows:
-        ritems.sort(key=lambda z: z[0])
-        out.extend(o for _, o in ritems)
+    if horiz:
+        horiz = sorted(horiz, key=lambda z: z[5])
+        tol = max(7.0, 0.38 * float(np.median([z[7] for z in horiz])))
+        rows = []
+        for z in horiz:
+            x0, y0, x1, y1, xc, yc, w, h, _, o = z
+            placed = False
+            if rows:
+                ryc, rh_min, ritems = rows[-1]
+                # 同一X帯で上下に並ぶ密接2行を同一行へ誤結合しないガード
+                x_ov = any(min(x1, rx1) - max(x0, rx0) > 0.45 * min(w, rx1 - rx0) for rx0, rx1, _ in ritems)
+                lim = (0.18 * min(h, rh_min)) if x_ov else min(tol, 0.46 * min(h, rh_min))
+                if abs(yc - ryc) <= lim:
+                    ritems.append((x0, x1, o))
+                    rows[-1][1] = min(rh_min, h)
+                    placed = True
+            if not placed:
+                rows.append([yc, h, [(x0, x1, o)]])
+        for _, _, ritems in rows:
+            ritems.sort(key=lambda r: r[0])
+            out.extend(r[2] for r in ritems)
+    if verts:
+        # 縦書き列は右から左へ並べる
+        verts.sort(key=lambda z: (-z[4], z[1]))
+        if not out:
+            return [z[9] for z in verts]
+        # 右側表題などの縦書きが上段にあれば先頭へ、それ以外は末尾へ配置
+        v_right = [z[9] for z in verts if z[0] > max(h_z[2] for h_z in horiz) - 12.0]
+        v_other = [z[9] for z in verts if z[9] not in v_right]
+        out = v_right + out + v_other
     return out
+
+
+def _find_col_gutters(sub, page_w, med_h):
+    """垂直カラムガターを検出して左段→右段に分割する。単一表内の狭い数値列を縦割りしないよう列幅・散文幅ガードを設ける。"""
+    if len(sub) < 4:
+        return None
+    horiz = [z for z in sub if not z[8]]
+    if len(horiz) < 4:
+        return None
+    min_x = min(z[0] for z in sub)
+    max_x = max(z[2] for z in sub)
+    bw = max_x - min_x
+    min_col_w = max(5.0 * med_h, 0.145 * page_w)
+    if bw < 2.0 * min_col_w:
+        return None
+    min_gutter = max(1.65 * med_h, 0.020 * page_w)
+    # pad_x による微小な枠はみ出しを 0.06*h 内側に縮めた投影区間で空きガターを探す
+    ivs = sorted((z[0] + 0.06 * z[7], max(z[0] + 0.06 * z[7] + 1.0, z[2] - 0.06 * z[7])) for z in sub)
+    merged = [list(ivs[0])]
+    for a, b in ivs[1:]:
+        if a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    if len(merged) < 2:
+        return None
+    cuts = []
+    for i in range(len(merged) - 1):
+        g0, g1 = merged[i][1], merged[i + 1][0]
+        if g1 - g0 >= min_gutter:
+            cuts.append(0.5 * (g0 + g1))
+    if not cuts:
+        return None
+    bounds = [-1e9] + cuts + [1e9]
+    cols = [[] for _ in range(len(bounds) - 1)]
+    for z in sub:
+        xc = z[4]
+        for ci in range(len(cols)):
+            if bounds[ci] <= xc < bounds[ci + 1]:
+                cols[ci].append(z)
+                break
+    cols = [c for c in cols if c]
+    if len(cols) < 2:
+        return None
+    prose_w = max(4.0 * med_h, 0.12 * page_w)
+    for c in cols:
+        cw = max(z[2] for z in c) - min(z[0] for z in c)
+        max_lw = max(z[6] for z in c)
+        if cw < min_col_w or max_lw < prose_w or len(c) < 2:
+            return None
+    return cols
+
+
+def _split_y_bands(sub, min_gap, allow_spanning, bw, page_w):
+    """全幅見出し/フッター行、または大きな水平ガター(4-in-1 上下境界やセクション間)で水平バンドに分割する。"""
+    if len(sub) < 3:
+        return None
+    min_x = min(z[0] for z in sub)
+    ordered = sorted(sub, key=lambda z: z[1])
+    if allow_spanning and bw >= 0.45 * page_w:
+        # 全幅見出し・フッター行の分離
+        for idx, z in enumerate(ordered):
+            if not z[8] and z[6] >= max(0.54 * bw, 0.42 * page_w):
+                rel_l = (z[0] - min_x) / max(bw, 1.0)
+                rel_r = (z[2] - min_x) / max(bw, 1.0)
+                if rel_l <= 0.34 and rel_r >= 0.66:
+                    # 他の行と実質的に Y 重複していない単独全幅行か確認
+                    ov_other = any(k != idx and (min(z[3], ordered[k][3]) - max(z[1], ordered[k][1])) > 0.25 * min(z[7], ordered[k][7]) for k in range(len(ordered)))
+                    if not ov_other:
+                        top_b = [ordered[k] for k in range(len(ordered)) if k != idx and ordered[k][5] < z[1]]
+                        bot_b = [ordered[k] for k in range(len(ordered)) if k != idx and ordered[k][5] >= z[1]]
+                        res = [b for b in (top_b, [z], bot_b) if b]
+                        if len(res) >= 2:
+                            return res
+    # 水平空きガター分割
+    ivs = sorted((z[1] + 0.05 * z[7], max(z[1] + 0.05 * z[7] + 1.0, z[3] - 0.05 * z[7])) for z in ordered)
+    merged = [list(ivs[0])]
+    for a, b in ivs[1:]:
+        if a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    if len(merged) < 2:
+        return None
+    cuts = [0.5 * (merged[i][1] + merged[i + 1][0]) for i in range(len(merged) - 1) if (merged[i + 1][0] - merged[i][1]) >= min_gap]
+    if not cuts:
+        return None
+    bounds = [-1e9] + cuts + [1e9]
+    bands = [[] for _ in range(len(bounds) - 1)]
+    for z in ordered:
+        yc = z[5]
+        for bi in range(len(bands)):
+            if bounds[bi] <= yc < bounds[bi + 1]:
+                bands[bi].append(z)
+                break
+    bands = [b for b in bands if b]
+    return bands if len(bands) >= 2 else None
+
+
+def _xy_order(sub, page_w, depth=0):
+    import numpy as np
+    if len(sub) <= 1 or depth > 10:
+        return _leaf_row_order(sub)
+    horiz_h = [z[7] for z in sub if not z[8]]
+    med_h = float(np.median(horiz_h if horiz_h else [z[6] for z in sub]))
+    bw = max(z[2] for z in sub) - min(z[0] for z in sub)
+
+    bands = _split_y_bands(sub, min_gap=2.25 * med_h, allow_spanning=True, bw=bw, page_w=page_w)
+    if bands is not None:
+        return [o for b in bands for o in _xy_order(b, page_w, depth + 1)]
+
+    cols = _find_col_gutters(sub, page_w, med_h)
+    if cols is not None:
+        return [o for c in cols for o in _xy_order(c, page_w, depth + 1)]
+
+    sub_bands = _split_y_bands(sub, min_gap=1.02 * med_h, allow_spanning=False, bw=bw, page_w=page_w)
+    if sub_bands is not None:
+        if any(_find_col_gutters(b, page_w, float(np.median([z[7] for z in b]))) is not None for b in sub_bands if len(b) >= 4):
+            return [o for b in sub_bands for o in _xy_order(b, page_w, depth + 1)]
+
+    return _leaf_row_order(sub)
+
+
+def reading_order(lines):
+    """再帰的 XY-Cut により全幅見出し・2段組/3段組・4-in-1・サイドバー・縦組みを認識して正しい読み順に整列する。"""
+    if not lines:
+        return []
+    items = []
+    max_x = 1.0
+    for o in lines:
+        xs = [float(p[0]) for p in o["box"]]; ys = [float(p[1]) for p in o["box"]]
+        x0, x1 = min(xs), max(xs); y0, y1 = min(ys), max(ys)
+        max_x = max(max_x, x1)
+        is_v = bool(o.get("vert", False))
+        items.append((x0, y0, x1, y1, 0.5 * (x0 + x1), 0.5 * (y0 + y1), max(1.0, x1 - x0), max(1.0, y1 - y0), is_v, o))
+    page_w = max(max_x, max(z[2] for z in items) - min(z[0] for z in items))
+    return _xy_order(items, page_w, depth=0)
 
 
 if __name__ == "__main__":

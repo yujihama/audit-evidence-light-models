@@ -18,6 +18,108 @@ def _peaks(v, th, gap):
     return sorted(out)
 
 
+def _dark_band_lines(sm, p0_map, line_len):
+    """濃紺・黒背景に白抜き文字/白細線が入った見出し・合計バーを検出し、
+    (1) b_clean から消去すべき帯内部マスク、(2) 帯の上下端横線、(3) 帯の左右端＋白抜き縦区切り線 を返す。"""
+    sh, sw = sm.shape
+    mh, mw = p0_map.shape
+    dark = (sm < 108).astype(np.uint8) * 255
+    if int(dark.sum()) < 255 * line_len * 4:
+        return None, None, None
+    band = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((3, 15), np.uint8))
+    band = cv2.morphologyEx(band, cv2.MORPH_OPEN, np.ones((5, max(2 * line_len, 40)), np.uint8))
+    n_b, lab_b, st_b, _ = cv2.connectedComponentsWithStats(band, connectivity=8)
+    if n_b <= 1:
+        return None, None, None
+    mask_interior = np.zeros((sh, sw), bool)
+    dh = np.zeros((sh, sw), bool)
+    dv = np.zeros((sh, sw), bool)
+    any_ok = False
+    for k in range(1, n_b):
+        bx, by, bw, bh, barea = [int(v) for v in st_b[k]]
+        if bw < max(2 * line_len, 48) or bh < 8 or bh > max(76, sh // 6) or bw < 2.5 * bh:
+            continue
+        sub = sm[by:by + bh, bx:bx + bw]
+        # 黒文字行のクロージング誤結合を除外するため、元の未クロージング暗画素比率 >= 62% かつ中央値 < 105 を要求
+        if float((sub < 115).mean()) < 0.62 or float(np.median(sub)) >= 105.0:
+            continue
+        white_r = float((sub >= 148).mean())
+        if not (0.015 <= white_r <= 0.38):
+            continue
+        mx0, mx1 = max(0, bx // 2), min(mw, (bx + bw + 1) // 2)
+        my0 = max(0, (by - bh) // 2)
+        my1 = min(mh, (by + 2 * bh + 1) // 2)
+        if mx1 <= mx0 or my1 <= my0 or float(p0_map[my0:my1, mx0:mx1].max()) < 0.25:
+            continue
+        any_ok = True
+        if bh > 4 and bw > 4:
+            mask_interior[by + 1:by + bh - 1, bx + 1:bx + bw - 1] = True
+        dh[by:min(sh, by + 2), bx:bx + bw] = True
+        dh[max(0, by + bh - 2):by + bh, bx:bx + bw] = True
+        dv[by:by + bh, bx:min(sw, bx + 2)] = True
+        dv[by:by + bh, max(0, bx + bw - 2):bx + bw] = True
+        # 帯内部の白抜き縦区切り線
+        inv_b = (sub >= 145).astype(np.uint8) * 255
+        v_white = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 1), np.uint8)) > 0
+        # 文字ストロークと区別するため幅 <= 4px の細い縦線のみ採用
+        v_thick = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 5), np.uint8)) > 0
+        dv[by:by + bh, bx:bx + bw] |= (v_white & ~v_thick)
+    if not any_ok:
+        return None, None, None
+    return mask_interior, dh, dv
+
+
+def _subtle_and_dashed_lines(sm, hl_base, vl_base, p0_map, line_len):
+    """既存の実線格子がある領域には一切干渉せず、淡色細実線(ゼブラ表)および長い点線・破線罫線のみを抽出する。
+    文字行の上端/下端を罫線と誤認しないよう、線の両側(±3〜5px)が同時に空白であることを厳格に要求する。"""
+    sh, sw = sm.shape
+    if float(p0_map.max()) < 0.45:
+        return hl_base, vl_base
+    bg_h = cv2.medianBlur(sm, 9) if min(sh, sw) >= 18 else sm
+    diff = np.maximum(0, bg_h.astype(np.int16) - sm.astype(np.int16))
+    thin = (diff >= 8).astype(np.uint8) * 255
+    v_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((5, 1), np.uint8))
+    h_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
+    thin_h = thin & (~v_char)
+    thin_v = thin & (~h_char)
+    L_sub = max(3 * line_len, 96)
+    cl_h = cv2.morphologyEx(thin_h, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
+    cl_v = cv2.morphologyEx(thin_v, cv2.MORPH_CLOSE, np.ones((7, 1), np.uint8))
+    cand_h = cv2.morphologyEx(cl_h, cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0
+    cand_v = cv2.morphologyEx(cl_v, cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0
+    if not cand_h.any() and not cand_v.any():
+        return hl_base, vl_base
+    tf = (thin > 0).astype(np.float32)
+    fr_h = cv2.blur(tf, (L_sub, 1))
+    both_h = np.maximum(
+        0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
+        0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
+    )
+    cand_h &= (both_h < 0.055)
+    fr_v = cv2.blur(tf, (1, L_sub))
+    both_v = np.maximum(
+        0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
+        0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
+    )
+    cand_v &= (both_v < 0.055)
+    if not cand_h.any() and not cand_v.any():
+        return hl_base, vl_base
+    p0_up = cv2.resize((p0_map > 0.42).astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST)
+    p0_dil = cv2.dilate(p0_up, np.ones((15, 15), np.uint8)) > 0
+    forbid = np.zeros((sh, sw), bool)
+    lm_base = cv2.dilate((hl_base | vl_base).astype(np.uint8), np.ones((5, 5), np.uint8))
+    nb_c, _, st_b, _ = cv2.connectedComponentsWithStats(lm_base, connectivity=8)
+    for kc in range(1, nb_c):
+        bx, by, bw_c, bh_c, _ = [int(v) for v in st_b[kc]]
+        if bw_c >= 2 * line_len and bh_c >= 28:
+            nh_r = int((hl_base[by:by + bh_c, bx:bx + bw_c].mean(1) >= 0.45).sum())
+            nv_r = int((vl_base[by:by + bh_c, bx:bx + bw_c].mean(0) >= 0.45).sum())
+            if nh_r >= 3 and nv_r >= 2:
+                forbid[by:by + bh_c, bx:bx + bw_c] = True
+    allow = p0_dil & (~forbid)
+    return (hl_base | (cand_h & allow)), (vl_base | (cand_v & allow))
+
+
 class TableFinder:
     def __init__(self, onnx, threads=2, long_side=1024, th_reg=0.5, th_sep=0.3, th_merge=0.25, min_area=400, min_mean=0.0, q=None, mix=None, lines=False, line_len=25, line_cov=0.6, min_lines=2, add_lines=True, grow=True, agree=0.6, grow_r=0.7, keep_cov=0.2, split=True, split_cov=0.25, deskew=True, max_skew=4.0, photo_dark=40, soft=True, noise_th=0.03, partial="c", part_tol=6, th_merge_ruled=None, speck=3, comp=True, comp_span=0.5, comp_sup=0.0, comp_cov=0.2, comp_force=True, th_merge_comp=None, comp_prow=False, model_reg=0.82, model_cols=2, comp_edge=10, part_noisy=0.7, side=0.35, soft_all=False, soft_frac=0.7, join_gap=45, join_al=8, join_reg=0.6, keep_sc=0.8, join_closed=True, photo_ring=True, norm=True, bin_c=12, flat=True, dark_abs=90, norm_model=False, norm_skew=True, noisy_edge=8, noisy_tol=2, join_h=True, bridge=0, unruled_chk=True):
         self.join_h, self.bridge, self.unruled_chk = join_h, bridge, unruled_chk
@@ -33,33 +135,31 @@ class TableFinder:
         self.comp_force, self.th_merge_comp, self.comp_prow = comp_force, th_merge_comp, comp_prow
         self.speck = speck; self.comp, self.comp_span, self.comp_sup, self.comp_cov = comp, comp_span, comp_sup, comp_cov
         self.partial, self.part_tol, self.th_merge_ruled = partial, part_tol, th_merge if th_merge_ruled is None else th_merge_ruled
-        self.soft, self.noise_th = soft, noise_th; self.photo_dark = photo_dark; self.deskew, self.max_skew = deskew, max_skew; self.split, self.split_cov = split, split_cov; self.grow, self.agree, self.grow_r, self.keep_cov = grow, agree, grow_r, keep_cov; self.lines, self.line_len, self.line_cov, self.min_lines, self.add_lines = lines, line_len, line_cov, min_lines, add_lines   # lines: 罫線のある表では、実際の線で区切りを確かめる
-        onnx = onnx if isinstance(onnx, (list, tuple)) else [onnx]; self.sess_all = [ort.InferenceSession(f, ort_opts(threads), providers=["CPUExecutionProvider"]) for f in onnx]; self.sess = self.sess_all[0]; self.mix = mix   # 2 つ以上のモデルを渡すと、地図ごとに mix の重みで混ぜる(例: 領域と行は 1 つ目、列は 2 つ目)
-        self.long, self.th_reg, self.th_sep, self.th_merge, self.min_area, self.min_mean = long_side, th_reg, th_sep, th_merge, min_area, min_mean; self.q = q   # q: 区切りの点数を、平均ではなくこの分位点でまとめる(一部の行・列にしかない区切りを拾う)
+        self.soft, self.noise_th = soft, noise_th; self.photo_dark = photo_dark; self.deskew, self.max_skew = deskew, max_skew; self.split, self.split_cov = split, split_cov; self.grow, self.agree, self.grow_r, self.keep_cov = grow, agree, grow_r, keep_cov; self.lines, self.line_len, self.line_cov, self.min_lines, self.add_lines = lines, line_len, line_cov, min_lines, add_lines
+        onnx = onnx if isinstance(onnx, (list, tuple)) else [onnx]; self.sess_all = [ort.InferenceSession(f, ort_opts(threads), providers=["CPUExecutionProvider"]) for f in onnx]; self.sess = self.sess_all[0]; self.mix = mix
+        self.long, self.th_reg, self.th_sep, self.th_merge, self.min_area, self.min_mean = long_side, th_reg, th_sep, th_merge, min_area, min_mean; self.q = q
         self.t = 0.0
 
     def maps(self, g, long_side=None):
-        """白黒の画像 → (地図 [3, h, w](縦横は縮小した画像の 1/2)、縮小率)"""
         long_v = self.long if long_side is None else int(long_side)
         H, W = g.shape[:2]; f = long_v / max(H, W)
         sc = getattr(self, "_scache", None)
         if sc is not None and sc[0] is g:
             small, nsm = sc[1], sc[2]; self._scache = None
         else:
-            small = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA); nsm = None
+            small = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA if f <= 1.0 else cv2.INTER_CUBIC); nsm = None
         h, w = small.shape; hp, wp = (h + 31) // 32 * 32, (w + 31) // 32 * 32
         self._small = small; self._nsm = (nsm if nsm is not None else self._normalize(small)) if self.lines else small
         x = np.full((1, 1, hp, wp), 1.0, np.float32); x[0, 0, :h, :w] = (self._nsm if self.norm_model else small) / 255.0; t = time.time(); ps = [se.run(None, {"image": x})[0][0] for se in self.sess_all]; p = ps[0] if len(ps) == 1 else np.stack([sum(w[c] * q_[c] for w, q_ in zip(self.mix or [[1 / len(ps)] * 3] * len(ps), ps)) for c in range(3)]); self.t += time.time() - t; return p[:, :(h + 1) // 2, :(w + 1) // 2], f
 
     def _normalize(self, sm):
-        """線を拾いやすいように、紙の明るさのむら(影・色つきの紙)をならし、濃さをそろえる"""
-        if self.flat:   # 近くのいちばん明るい所(紙)で割る(背景は低周波なので 1/4 解像度で推定)
+        if self.flat:
             h, w = sm.shape
             q = cv2.resize(sm, (max(1, w // 4), max(1, h // 4)), interpolation=cv2.INTER_AREA)
             bg = cv2.GaussianBlur(cv2.morphologyEx(q, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8)), (0, 0), 2)
             bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
             sm = np.clip(sm.astype(np.float32) * 255.0 / np.maximum(bg, 1.0), 0, 255).astype(np.uint8)
-        if self.norm:   # いちばん濃い所を黒、紙を白に(ヒストグラム + LUT)
+        if self.norm:
             sub = sm[::4, ::4].ravel(); cdf = np.cumsum(np.bincount(sub, minlength=256)); n = sub.size
             lo = int(np.searchsorted(cdf, 0.01 * n, side="right")); hi = int(np.searchsorted(cdf, 0.90 * n, side="right"))
             if hi - lo > 30 and (lo > 40 or hi < 215):
@@ -67,9 +167,8 @@ class TableFinder:
         return sm
 
     def skew(self, g, long_side=None):
-        """ページの傾き(度)。縮小して 2 値にした画像を縦の短冊に分けてずらし、横方向の投影(行ごとの黒の量)がいちばん尖る角度"""
         long_v = self.long if long_side is None else int(long_side)
-        H, W = g.shape[:2]; f = long_v / max(H, W); sm = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA)
+        H, W = g.shape[:2]; f = long_v / max(H, W); sm = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA if f <= 1.0 else cv2.INTER_CUBIC)
         sub_s = sm[::4, ::4]
         if int(sub_s.max()) - int(sub_s.min()) < 15:
             self._scache = (g, sm, sm, True); return 0.0
@@ -91,7 +190,7 @@ class TableFinder:
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
         self._scache = None; a = self.skew(g, long_side=long_side) if self.deskew else 0.0
         if abs(a) < 0.15: out = self._find(g, long_side=long_side)
-        else:   # まっすぐにしたページで読み、セル・表の箱の 4 隅を元のページに戻す(箱は 4 隅を囲む長方形、quad に 4 隅)
+        else:
             self._scache = None; H, W = g.shape; M = cv2.getRotationMatrix2D((W / 2, H / 2), a, 1.0); out = self._find(cv2.warpAffine(g, M, (W, H), flags=cv2.INTER_LINEAR, borderValue=255), long_side=long_side); Mi = cv2.invertAffineTransform(M)
             def back(x0, y0, x1, y1): q = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float32) @ Mi[:, :2].T + Mi[:, 2]; return q
             for t in out:
@@ -99,25 +198,126 @@ class TableFinder:
                 for c in t["cells"]: q = back(*c[4:8]); c[4:8] = [float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max())]; c.append(q.tolist())
         self._scache = None
         for t in out: t["skew"] = a
-        self.info = {"skew": round(float(a), 1) if abs(a) >= 0.15 else 0.0, "noisy": bool(getattr(self, "_noisy", False))}   # このページをどう読んだか(傾きを直した角度、ごま塩のページとして読んだか)
+        self.info = {"skew": round(float(a), 1) if abs(a) >= 0.15 else 0.0, "noisy": bool(getattr(self, "_noisy", False))}
         return out
+
+    def _expand_h_ruled_box(self, x0, y0, bw, bh, ww, hh):
+        """縦罫線なし・横罫線のみの試算表(上端罫線・見出し下罫線・下端合計罫線)で、TableNet P[0] が見出し行や最下段の手前で切れた場合に同幅の横実線まで上下端を拡張する。"""
+        sh, sw = self._hl.shape
+        X0, X1 = max(0, 2 * x0), min(sw, 2 * (x0 + bw))
+        if X1 - X0 < 2 * self.line_len:
+            return x0, y0, bw, bh
+        # 既に十分な縦罫線がある場合は通常の _grow に任せる
+        Y0, Y1 = max(0, 2 * y0), min(sh, 2 * (y0 + bh))
+        if float(self._vl[Y0:Y1, X0:X1].mean(0).max(initial=0.0)) >= 0.55:
+            return x0, y0, bw, bh
+        h_cov = self._hl[:, X0:X1].mean(1)
+        if float(h_cov[Y0:Y1].max(initial=0.0)) < 0.55:
+            return x0, y0, bw, bh
+        max_reach = max(36, int(0.38 * (Y1 - Y0)))
+        ny0_s, ny1_s = Y0, Y1
+        # 上方向へ同幅の横実線を探す(例: 見出し行の上端太線)
+        top_scan = np.where(h_cov[max(0, Y0 - max_reach):Y0] >= 0.62)[0]
+        if len(top_scan):
+            ny0_s = max(0, Y0 - max_reach) + int(top_scan[0])
+        # 下方向へ同幅の横実線を探す(例: 最下段の下端太線)
+        bot_scan = np.where(h_cov[Y1:min(sh, Y1 + max_reach)] >= 0.62)[0]
+        if len(bot_scan):
+            ny1_s = Y1 + int(bot_scan[-1]) + 1
+        ny0 = max(0, ny0_s // 2)
+        ny1 = min(hh, (ny1_s + 1) // 2)
+        return x0, ny0, bw, max(bh, ny1 - ny0)
+
+    def _snap_unruled_cols(self, xs, x0, y0, bw, bh):
+        """縦罫線のない試算表等で、桁区切りカンマ(,000)や単語内部に立った偽の列区切りを除外し、実際の列間空白ガターへ補正する。"""
+        if len(xs) <= 2:
+            return xs
+        sh, sw = self._bin.shape
+        X0, Y0, X1, Y1 = max(0, 2 * x0), max(0, 2 * y0), min(sw, 2 * (x0 + bw)), min(sh, 2 * (y0 + bh))
+        if X1 - X0 < 24 or Y1 - Y0 < 16:
+            return xs
+        tb = (self._bin[Y0:Y1, X0:X1] & ~(self._hl[Y0:Y1, X0:X1] | self._vl[Y0:Y1, X0:X1])).astype(np.uint8)
+        # 同一単語・カンマ区切り数値内の 1〜4px 隙間を閉じて列塊にする
+        tb_cl = cv2.morphologyEx(tb, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8)) > 0
+        col_occ = tb_cl.mean(0).astype(np.float32)
+        kept = [xs[0]]
+        W_s = X1 - X0
+        for xv in xs[1:-1]:
+            rel = 2 * xv - X0
+            if rel <= 4 or rel >= W_s - 4:
+                continue
+            # 候補周辺 ±10px 以内に空白ガター(占有率 <= 0.04)があればその中央へ吸着、無ければ単語内部の偽ピークなので捨てる
+            w_lo, w_hi = max(2, rel - 12), min(W_s - 2, rel + 13)
+            win = col_occ[w_lo:w_hi]
+            if float(win.min()) > 0.08:
+                continue
+            emp = np.where(win <= max(0.03, float(win.min()) + 0.015))[0]
+            best_rel = w_lo + int(round(float(np.median(emp))))
+            nx = int(round((X0 + best_rel) / 2.0))
+            if nx - kept[-1] >= 6:
+                kept.append(nx)
+        if xs[-1] - kept[-1] >= 6:
+            kept.append(xs[-1])
+        else:
+            kept[-1] = xs[-1]
+        # 外端の完全空白マージン偽列を統合
+        while len(kept) >= 3:
+            r_last0 = max(0, 2 * kept[-2] - X0 + 2)
+            r_last1 = min(W_s, 2 * kept[-1] - X0 - 2)
+            if r_last1 > r_last0 and float(tb_cl[:, r_last0:r_last1].mean()) < 0.004:
+                kept.pop(-2)
+            else:
+                break
+        if Y1 - Y0 >= 48:
+            extra_x = []
+            for idx_k in range(len(kept) - 1):
+                ka, kb = kept[idx_k], kept[idx_k + 1]
+                if kb - ka < 84:
+                    continue
+                ra = max(0, 2 * ka - X0 + 14)
+                rb = min(W_s, 2 * kb - X0 - 14)
+                if rb - ra < 36:
+                    continue
+                emp_m = col_occ[ra:rb] <= 0.015
+                gi = 0
+                prev_rel = 2 * ka - X0
+                while gi < len(emp_m):
+                    if not emp_m[gi]:
+                        gi += 1; continue
+                    gj = gi + 1
+                    while gj < len(emp_m) and emp_m[gj]:
+                        gj += 1
+                    if gj - gi >= 12:
+                        g_mid = ra + (gi + gj) // 2
+                        lft_rows = int((tb_cl[:, max(0, prev_rel + 4):max(prev_rel + 5, g_mid - 4)].any(1)).sum())
+                        rgt_rows = int((tb_cl[:, min(W_s - 1, g_mid + 4):min(W_s, 2 * kb - X0 - 4)].any(1)).sum())
+                        if g_mid - prev_rel >= 36 and lft_rows >= int(0.16 * (Y1 - Y0)) and rgt_rows >= int(0.16 * (Y1 - Y0)):
+                            extra_x.append(int(round((X0 + g_mid) / 2.0)))
+                            prev_rel = g_mid
+                    gi = gj
+            if extra_x:
+                kept = sorted(set(kept + extra_x))
+        return kept if len(kept) >= 3 else xs
 
     def _find(self, g, long_side=None):
         sc = getattr(self, "_scache", None)
         if sc is not None and sc[0] is g and sc[3]: self._scache = None; self._noisy = False; return []
         P, f = self.maps(g, long_side=long_side); k = 2 / f; out = []; self._P = P; pmax = float(P[0].max())
         if pmax < self.th_reg and (not self.lines or not self.comp or pmax < self.comp_sup): self._noisy = False; return []
-        if self.lines:   # 画像の上の、実際の縦線・横線(字の画より長い、まっすぐな暗い線)
+        if self.lines:
             sm = self._nsm
             b = cv2.adaptiveThreshold(sm, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, self.bin_c)
             if pmax < self.th_reg and cv2.countNonZero(b) < 4 * self.line_len: self._noisy = False; return []
-            b01 = (b > 0).astype(np.uint8); nb = cv2.filter2D(b01, cv2.CV_8U, _K3, borderType=cv2.BORDER_CONSTANT); self._noise = float(np.count_nonzero((b01 > 0) & (nb <= 2))) / b01.size   # まわりに仲間のほとんどない黒い画素(ごま塩)の割合
-            self._noisy = self.soft and self._noise > self.noise_th; self._bin = (b01 > 0) & (nb >= self.speck)   # すき間の判定では、孤立した小さなごみを黒と数えない
+            b01 = (b > 0).astype(np.uint8); nb = cv2.filter2D(b01, cv2.CV_8U, _K3, borderType=cv2.BORDER_CONSTANT); self._noise = float(np.count_nonzero((b01 > 0) & (nb <= 2))) / b01.size
+            self._noisy = self.soft and self._noise > self.noise_th; self._bin = (b01 > 0) & (nb >= self.speck)
             if self._noisy: self._hl, self._vl = self._soft(b); self._bin = (b01 > 0) & (nb >= 4)
             elif self.soft_all: self._hl, self._vl = self._soft(b, frac=self.soft_frac)
             else:
+                dark_int, dh_band, dv_band = _dark_band_lines(self._small, P[0], self.line_len)
                 bf_ = (b > 0).astype(np.float32)
                 b_clean = np.where(cv2.blur(bf_, (9, 9)) >= 0.65, 0, b).astype(np.uint8)
+                if dark_int is not None:
+                    b_clean[dark_int] = 0
                 if self.bridge:
                     bv = cv2.morphologyEx(b_clean, cv2.MORPH_CLOSE, np.ones((self.bridge, 1), np.uint8))
                     bh_ = cv2.morphologyEx(b_clean, cv2.MORPH_CLOSE, np.ones((1, self.bridge), np.uint8))
@@ -126,6 +326,18 @@ class TableFinder:
                 else:
                     self._vl = cv2.morphologyEx(b_clean, cv2.MORPH_OPEN, np.ones((self.line_len, 1), np.uint8)) > 0
                     self._hl = cv2.morphologyEx(b_clean, cv2.MORPH_OPEN, np.ones((1, self.line_len), np.uint8)) > 0
+                if dh_band is not None:
+                    self._hl |= dh_band
+                    self._vl |= dv_band
+                self._hl, self._vl = _subtle_and_dashed_lines(self._small, self._hl, self._vl, P[0], self.line_len)
+
+            # ページ全面を覆う均一な方眼紙グリッド(周期が一定かつ P[0] 平均が低い)は表としない
+            if pmax < 0.72 and float((P[0] > 0.5).mean()) < 0.05:
+                h_ys = np.where(self._hl.mean(1) >= 0.55)[0]
+                v_xs = np.where(self._vl.mean(0) >= 0.55)[0]
+                if len(h_ys) >= 18 and len(v_xs) >= 14:
+                    self._noisy = False; return []
+
         if pmax >= self.th_reg:
             reg = cv2.morphologyEx((P[0] > self.th_reg).astype(np.uint8), cv2.MORPH_CLOSE, _K3); n, lab, st, _ = cv2.connectedComponentsWithStats(reg, connectivity=8); hh, ww = P.shape[1:]
         else:
@@ -135,18 +347,22 @@ class TableFinder:
         for i in range(1, n):
             x0, y0, bw, bh, area = st[i]
             if area < self.min_area or bw < 8 or bh < 6: continue
-            if P[0][lab == i].mean() < self.min_mean: continue   # 点数の弱い領域(何もない余白に出るもや)は表としない
-            if self.lines and self.grow: x0, y0, bw, bh = self._grow(x0, y0, bw, bh, ww, hh)
-            boxes += self._split(x0, y0, bw, bh) if self.lines and self.split else [(x0, y0, bw, bh)]
+            if P[0][lab == i].mean() < self.min_mean: continue
+            if self.lines and self.grow:
+                x0, y0, bw, bh = self._grow(x0, y0, bw, bh, ww, hh)
+            sub_b = self._split(x0, y0, bw, bh) if self.lines and self.split else [(x0, y0, bw, bh)]
+            if self.lines and self.grow:
+                sub_b = [self._expand_h_ruled_box(bx0, by0, bbw, bbh, ww, hh) for bx0, by0, bbw, bbh in sub_b]
+            boxes += sub_b
         cb = self._comps(P) if self.lines and self.comp else []
-        if cb:   # 罫線のまとまりで大半が覆われたモデルの領域は、まとまりの方に任せる
+        if cb:
             cv_ = lambda b: sum(max(0, min(b[0] + b[2], c[0] + c[2]) - max(b[0], c[0])) * max(0, min(b[1] + b[3], c[1] + c[3]) - max(b[1], c[1])) for c in cb) / max(b[2] * b[3], 1); boxes = [b for b in boxes if cv_(b) < self.comp_cov]
         VL, HL = (self._vl, self._hl) if self.lines else (None, None)
         for x0, y0, bw, bh, cid in [tuple(b) + (0,) for b in boxes] + cb:
-            if cid: self._vl, self._hl = VL & (self._lab == cid), HL & (self._lab == cid)   # このまとまりの線だけで読む
+            if cid: self._vl, self._hl = VL & (self._lab == cid), HL & (self._lab == cid)
             elif self.lines: self._vl, self._hl = VL, HL
             if bw < 8 or bh < 6: continue
-            if self.photo_dark:   # 写真は表としない: 4 辺のうち 3 辺以上で、枠のすぐ内側が外側より明らかに暗い。地が絶対的に暗い箱(黒板)も表としない
+            if self.photo_dark:
                 S_ = self._small; Hs, Ws = S_.shape; Xa, Ya, Xb, Yb = 2 * x0, 2 * y0, min(2 * (x0 + bw), Ws), min(2 * (y0 + bh), Hs); r_ = 12; q_ = lambda a: float(np.quantile(a, 0.75)) if a.size >= 40 else None
                 pairs = [(q_(S_[max(Ya - r_, 0):max(Ya - 2, 0), Xa:Xb]), q_(S_[Ya + 3:Ya + 3 + r_, Xa:Xb])), (q_(S_[Yb + 2:Yb + r_, Xa:Xb]), q_(S_[max(Yb - 3 - r_, 0):max(Yb - 3, 0), Xa:Xb])), (q_(S_[Ya:Yb, max(Xa - r_, 0):max(Xa - 2, 0)]), q_(S_[Ya:Yb, Xa + 3:Xa + 3 + r_])), (q_(S_[Ya:Yb, Xb + 2:Xb + r_]), q_(S_[Ya:Yb, max(Xb - 3 - r_, 0):max(Xb - 3, 0)]))]
                 pairs = [(o, n_) for o, n_ in pairs if o is not None and n_ is not None]; dark = sum(n_ < o - self.photo_dark for o, n_ in pairs)
@@ -156,35 +372,61 @@ class TableFinder:
             self._ruled = {}; self._force = bool(cid) and self.comp_force
             if self.lines: xs = self._by_lines(xs, x0, y0, bw, bh, 1); ys = self._by_lines(ys, x0, y0, bw, bh, 0)
             eg = self.comp_edge if cid else 4
-            er = self.noisy_edge if cid and self._noisy else 4   # ごま塩のページでは、線のかけらでまとまりの端が上下にもはみ出す
-            if not ys or ys[0] - y0 > er: ys = [y0] + ys   # 外枠の区切りが見えないときは、領域の端を使う(行は詰まっているので、端の扱いは列だけ変える)
+            er = self.noisy_edge if cid and self._noisy else 4
+            if not ys or ys[0] - y0 > er: ys = [y0] + ys
             if y0 + bh - 1 - ys[-1] > er: ys = ys + [y0 + bh - 1]
+            # 濃色ヘッダ上端など外枠二重線で生じる高さ <=6 map-px (<=12px) の極薄空ストリップを吸収
+            if len(ys) >= 3 and (ys[1] - ys[0]) <= 6:
+                ys = [ys[0]] + ys[2:]
+            if len(ys) >= 3 and (ys[-1] - ys[-2]) <= 6:
+                ys = ys[:-2] + [ys[-1]]
             if not xs or xs[0] - x0 > eg: xs = [x0] + xs
             if x0 + bw - 1 - xs[-1] > eg: xs = xs + [x0 + bw - 1]
+            if not cid and self.lines and not self._ruled.get(1):
+                xs = self._snap_unruled_cols(xs, x0, y0, bw, bh)
             self._P = P
-            if self.lines and self.partial and len(ys) >= 2 and len(xs) >= 2 and (not self._noisy or self.part_noisy < 1):   # ごま塩のページでは、字の並びが短い線に見えるので、モデルも区切りと見ている所だけ
+            if self.lines and self.partial and len(ys) >= 2 and len(xs) >= 2 and (not self._noisy or self.part_noisy < 1):
                 if self.partial in (True, 'c'): xs = self._partial(xs, ys, x0, y0, bw, bh, 1)
                 if self.partial in (True, 'r') or (cid and self.comp_prow): ys = self._partial(xs, ys, x0, y0, bw, bh, 0)
-            if len(ys) < 2 or len(xs) < 2 or (len(ys) - 1) * (len(xs) - 1) < 2: continue   # セルが 1 つだけのものは表としない
+            if len(ys) < 2 or len(xs) < 2 or (len(ys) - 1) * (len(xs) - 1) < 2: continue
             tmc = self.th_merge_ruled if self.lines and self._ruled.get(1) else self.th_merge; tmr = self.th_merge_ruled if self.lines and self._ruled.get(0) else self.th_merge
             if cid and self.th_merge_comp is not None: tmc = tmr = self.th_merge_comp
-            if not cid and self.lines and self.comp and (len(xs) - 1 < self.model_cols or float(P[0, y0:y0 + bh, x0:x0 + bw].mean()) < self.model_reg): continue   # 線の裏づけがない表は、モデルの確信が高いものだけ
+            if not cid and self.lines and self.comp:
+                p0_mean = float(P[0, y0:y0 + bh, x0:x0 + bw].mean())
+                p0_q75 = float(np.quantile(P[0, y0:y0 + bh, x0:x0 + bw], 0.75))
+                h_sub_p = self._hl[2 * y0:min(self._hl.shape[0], 2 * (y0 + bh)), 2 * x0:min(self._hl.shape[1], 2 * (x0 + bw))].mean(1)
+                has_3h = int((np.diff(np.r_[0, (h_sub_p >= 0.50).astype(np.int8)]) == 1).sum()) >= 3
+                if len(xs) - 1 < self.model_cols or (p0_mean < self.model_reg and not (has_3h and p0_q75 >= self.model_reg and p0_mean >= 0.58)):
+                    continue
             if not cid and self.lines and self.comp and self.unruled_chk and self._is_unruled_fp(x0, y0, bw, bh, xs, ys): continue
             nr, nc = len(ys) - 1, len(xs) - 1; par = list(range(nr * nc))
             def fd(a):
                 while par[a] != a: par[a] = par[par[a]]; a = par[a]
                 return a
+            # 実線格子(cid > 0)では、列・行全体には実線があるのに当該セル区間だけ物理罫線と二値インクが完全に欠落している多段結合セルを復元
+            y_all0, y_all1 = 2 * ys[0], min(self._vl.shape[0], 2 * ys[-1])
+            x_all0, x_all1 = 2 * xs[0], min(self._hl.shape[1], 2 * xs[-1])
             for r in range(nr):
                 a0, a1 = ys[r], ys[r + 1]; s0 = int(a0 + 0.25 * (a1 - a0)); s1 = max(int(a1 - 0.25 * (a1 - a0)), s0 + 1)
                 for c in range(nc - 1):
                     x = xs[c + 1]
-                    if self.lines and self._vl[2 * s0:2 * s1, max(2 * x - 3, 0):2 * x + 4].max(1).mean() >= 0.5: continue   # 画像に線があれば分けたまま
+                    if self.lines and self._vl[2 * s0:2 * s1, max(2 * x - 3, 0):2 * x + 4].max(1).mean() >= 0.5: continue
+                    if cid and self.lines and y_all1 > y_all0:
+                        col_solid = float(self._vl[y_all0:y_all1, max(2 * x - 3, 0):2 * x + 4].max(1).mean())
+                        seg_ink = float(self._bin[2 * s0:2 * s1, max(2 * x - 2, 0):2 * x + 3].max(1).mean()) if 2 * s1 > 2 * s0 else 1.0
+                        if col_solid >= 0.45 and seg_ink <= 0.08:
+                            par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
                     if P[2, s0:s1, max(x - 1, 0):x + 2].max(1).mean() < tmc: par[fd(r * nc + c)] = fd(r * nc + c + 1)
             for c in range(nc):
                 b0, b1 = xs[c], xs[c + 1]; s0 = int(b0 + 0.25 * (b1 - b0)); s1 = max(int(b1 - 0.25 * (b1 - b0)), s0 + 1)
                 for r in range(nr - 1):
                     y = ys[r + 1]
                     if self.lines and self._hl[max(2 * y - 3, 0):2 * y + 4, 2 * s0:2 * s1].max(0).mean() >= 0.5: continue
+                    if cid and self.lines and x_all1 > x_all0:
+                        row_solid = float(self._hl[max(2 * y - 3, 0):2 * y + 4, x_all0:x_all1].max(0).mean())
+                        seg_ink = float(self._bin[max(2 * y - 2, 0):2 * y + 3, 2 * s0:2 * s1].max(0).mean()) if 2 * s1 > 2 * s0 else 1.0
+                        if row_solid >= 0.45 and seg_ink <= 0.08:
+                            par[fd(r * nc + c)] = fd((r + 1) * nc + c); continue
                     if P[1, max(y - 1, 0):y + 2, s0:s1].max(0).mean() < tmr: par[fd(r * nc + c)] = fd((r + 1) * nc + c)
             grp = {}
             for r in range(nr):
@@ -197,14 +439,23 @@ class TableFinder:
         return out
 
     def _is_unruled_fp(self, x0, y0, bw, bh, xs, ys):
-        """罫線の裏づけがない候補について、列間の余白と密度から偽陽性(文章段落・裏写り・ログ)を弾く"""
         X0, Y0, X1, Y1 = 2 * x0, 2 * y0, min(2 * (x0 + bw), self._bin.shape[1]), min(2 * (y0 + bh), self._bin.shape[0])
         hl_sub, vl_sub = self._hl[Y0:Y1, X0:X1], self._vl[Y0:Y1, X0:X1]
         vsep = sum(1 for x in xs[1:-1] if 0 <= 2 * x - X0 < vl_sub.shape[1] and vl_sub[:, max(0, 2 * x - X0 - 4):2 * x - X0 + 5].max(1).mean() >= 0.25)
         vmax = float(vl_sub.mean(0).max()) if vl_sub.size else 0.0
-        hmax = float(hl_sub.mean(1).max()) if hl_sub.size else 0.0
+        h_prof = hl_sub.mean(1) if hl_sub.size else np.zeros(1, np.float32)
+        hmax = float(h_prof.max())
+        h_runs = int((np.diff(np.r_[0, (h_prof >= 0.45).astype(np.int8)]) == 1).sum())
+        # 3本以上の明確な横実線を持つ横罫線表(縦罫線なし試算表)は偽陽性扱いしない
+        if h_runs >= 3 and hmax >= 0.55 and len(ys) >= 4:
+            return False
         if not (vsep == 0 and (vmax < 0.50 or hmax < 0.20)): return False
         if len(ys) < 3: return True
+        # 横罫線も縦罫線も無い2段組の散文テキスト(両列とも表幅の34%以上の均等な散文幅)は表としない
+        if len(xs) == 3 and hmax < 0.20 and vmax < 0.20:
+            w_tot = max(1, xs[-1] - xs[0])
+            if (xs[1] - xs[0]) >= 0.34 * w_tot and (xs[2] - xs[1]) >= 0.34 * w_tot:
+                return True
         tb = self._bin[Y0:Y1, X0:X1] & ~(hl_sub | vl_sub)
         tink = float(tb.mean()) if tb.size else 0.0
         col_prof = tb.mean(0).astype(np.float32) if tb.size else np.zeros(1, np.float32)
@@ -218,12 +469,10 @@ class TableFinder:
         return False
 
     def _soft(self, b, frac=0.7, loc=0.6):
-        """2 値の画像 → (横線, 縦線)。長さ line_len の窓の中の黒の割合が frac 以上の所を線の芯とし(ごま塩で線が途切れていても拾える)、
-          芯の窓の範囲のうち近くが黒い所を線とする。線と直角の向きに太いもの(字のかたまり、塗り)と、短いものは捨てる。"""
         L = self.line_len; b = (b > 0).astype(np.float32); out = []
         for ax in (0, 1):
             ks = (L, 1) if ax == 0 else (1, L); fr = cv2.blur(b, ks); core = fr >= frac
-            if self.side < 1:   # 線のわき(直角の向きに 2〜4 画素)が、線に沿って見てほとんど空いていること
+            if self.side < 1:
                 sd = [sum(np.roll(fr, d * k_, 0 if ax == 0 else 1) for k_ in (2, 3, 4)) / 3 for d in (-1, 1)]; core &= (sd[0] < self.side) & (sd[1] < self.side)
             core = core.astype(np.uint8); ext = cv2.dilate(core, np.ones(ks[::-1], np.uint8)); near = cv2.blur(b, (5, 1) if ax == 0 else (1, 5)) >= loc
             thick = cv2.blur(b, (1, 7) if ax == 0 else (7, 1)) >= 0.7
@@ -232,12 +481,11 @@ class TableFinder:
         return out[0], out[1]
 
     def _partial(self, xs, ys, x0, y0, bw, bh, axis):
-        """一部の行(列)にだけある罫線を区切りに足す。axis 1 = 列(縦線)。線の両端が、もう一方の向きの区切り(表の端を含む)に届いているものだけ。"""
-        X0, Y0, X1, Y1 = 2 * x0, 2 * y0, 2 * (x0 + bw), 2 * (y0 + bh); sub = self._vl[Y0:Y1, X0:X1] if axis == 1 else self._hl[Y0:Y1, X0:X1].T   # sub[線に沿う向き, 区切りの位置]
+        X0, Y0, X1, Y1 = 2 * x0, 2 * y0, 2 * (x0 + bw), 2 * (y0 + bh); sub = self._vl[Y0:Y1, X0:X1] if axis == 1 else self._hl[Y0:Y1, X0:X1].T
         ps, qs = (list(xs), ys) if axis == 1 else (list(ys), xs); a0, b0 = (x0, y0) if axis == 1 else (y0, x0); n = sub.shape[1]
         if sub.shape[0] < self.line_len or n < 8: return ps
-        cnt = sub.sum(0); anc = np.array([2 * (q - b0) for q in qs], np.float32); add = []; i = 0; tol = min(self.part_tol, 0.3 * float(np.diff(np.sort(anc)).min())) if len(anc) > 1 else self.part_tol   # 行が詰まった表では、届いているかの判定を厳しくする
-        if self._noisy: tol = min(tol, self.noisy_tol)   # ごま塩のページでは、字の並びが線に見えることがあるので、さらに厳しく
+        cnt = sub.sum(0); anc = np.array([2 * (q - b0) for q in qs], np.float32); add = []; i = 0; tol = min(self.part_tol, 0.3 * float(np.diff(np.sort(anc)).min())) if len(anc) > 1 else self.part_tol
+        if self._noisy: tol = min(tol, self.noisy_tol)
         while i < n:
             if cnt[i] < self.line_len: i += 1; continue
             j = i
@@ -258,7 +506,6 @@ class TableFinder:
         return sorted(ps + add)
 
     def _comps(self, P):
-        """つながった罫線のまとまりのうち、格子になっているもの(横線 2 本以上・縦線 2 本以上、合わせて 5 本以上)→ [(x0, y0, bw, bh, 番号)](地図の画素)"""
         if int(np.count_nonzero(self._hl)) < 2 * self.line_len or int(np.count_nonzero(self._vl)) < 2 * self.line_len:
             self._lab = None; return []
         LM = cv2.dilate((self._hl | self._vl).astype(np.uint8), _K3); n, lab, st_raw, _ = cv2.connectedComponentsWithStats(LM, connectivity=8); hh, ww = P.shape[1:]
@@ -313,7 +560,7 @@ class TableFinder:
             xa, ya, wa, ha = st[a_][:4]; xb, yb, wb, hb = st[b_][:4]
             sub_l = lab[yb:yb + hb, xb:xb + wb]; sub_l[sub_l == b_] = a_
             x0_, y0_ = min(xa, xb), min(ya, yb); st[a_][:4] = (x0_, y0_, max(xa + wa, xb + wb) - x0_, max(ya + ha, yb + hb) - y0_); dead.add(b_)
-        if self.join_gap:   # 上下に割れたまとまりをつなぐ
+        if self.join_gap:
             cs = sorted((i for i in range(1, n) if st[i][2] >= 2 * self.line_len and st[i][3] >= 8), key=lambda i: st[i][1]); done = False
             while not done:
                 done = True
@@ -322,10 +569,10 @@ class TableFinder:
                         if a_ == b_ or a_ in dead or b_ in dead: continue
                         xa, ya, wa, ha = st[a_][:4]; xb, yb, wb, hb = st[b_][:4]; gap = yb - (ya + ha)
                         if not (-6 <= gap <= self.join_gap and abs(xa - xb) <= self.join_al and abs(xa + wa - xb - wb) <= self.join_al): continue
-                        if gap > 3 and self.join_closed and self._hl[max(ya + ha - 5, 0):ya + ha, xa:xa + wa].max(0).mean() >= 0.7 and self._hl[yb:yb + 5, xb:xb + wb].max(0).mean() >= 0.7: continue   # 両方とも閉じた枠 = 別の表
+                        if gap > 3 and self.join_closed and self._hl[max(ya + ha - 5, 0):ya + ha, xa:xa + wa].max(0).mean() >= 0.7 and self._hl[yb:yb + 5, xb:xb + wb].max(0).mean() >= 0.7: continue
                         if gap > 2 and P[0, (ya + ha) // 2:max(yb // 2, (ya + ha) // 2 + 1), max(xa, xb) // 2:min(xa + wa, xb + wb) // 2].mean() < self.join_reg: continue
                         merge(a_, b_); done = False
-        if self.join_gap and self.join_h:   # 左右に割れたまとまりをつなぐ(高さが十分にある複数行の表だけ。並んだ承認欄や 1 行の箱はつながない)
+        if self.join_gap and self.join_h:
             cs = sorted((i for i in range(1, n) if i not in dead and st[i][3] >= 3 * self.line_len and st[i][2] >= 8), key=lambda i: st[i][0]); done = False
             while not done:
                 done = True
@@ -334,13 +581,15 @@ class TableFinder:
                         if a_ == b_ or a_ in dead or b_ in dead: continue
                         xa, ya, wa, ha = st[a_][:4]; xb, yb, wb, hb = st[b_][:4]; gap = xb - (xa + wa)
                         if xb < xa or gap > self.join_gap or abs(ya - yb) > self.join_al or abs(ya + ha - yb - hb) > self.join_al: continue
+                        # A3見開き並列2表など、両側が閉じた縦枠を持つ場合は p1g にかかわらず別表として保護
+                        if gap > 3 and self.join_closed and self._vl[ya:ya + ha, max(xa + wa - 5, 0):xa + wa].max(1).mean() >= 0.7 and self._vl[yb:yb + hb, xb:xb + 5].max(1).mean() >= 0.7:
+                            continue
                         if gap >= 0:
                             gx0, gx1 = (xa + wa) // 2, max(xb // 2, (xa + wa) // 2 + 1)
                             gy0, gy1 = max(ya, yb) // 2, max(min(ya + ha, yb + hb) // 2, max(ya, yb) // 2 + 1)
                             p1g = float(P[1, gy0:gy1, gx0:gx1].mean())
-                            if p1g < 0.18:
-                                if gap > 3 and self.join_closed and self._vl[ya:ya + ha, max(xa + wa - 5, 0):xa + wa].max(1).mean() >= 0.7 and self._vl[yb:yb + hb, xb:xb + 5].max(1).mean() >= 0.7: continue
-                                if gap > 2 and P[0, gy0:gy1, gx0:gx1].mean() < self.join_reg: continue
+                            if p1g < 0.18 and gap > 2 and P[0, gy0:gy1, gx0:gx1].mean() < self.join_reg:
+                                continue
                         merge(a_, b_); done = False
         for i in range(1, n):
             if i in dead: continue
@@ -349,16 +598,15 @@ class TableFinder:
             m = lab[y:y + h, x:x + w] == i; nh = runs((self._hl[y:y + h, x:x + w] & m).sum(1) >= self.comp_span * w); nv = runs((self._vl[y:y + h, x:x + w] & m).sum(0) >= self.comp_span * h)
             if nh < 2 or nv < 2 or nh + nv < 5: continue
             x0, y0 = x // 2, y // 2; x1, y1 = min((x + w + 1) // 2, ww), min((y + h + 1) // 2, hh)
-            if P[0, y0:y1, x0:x1].mean() < self.comp_sup: continue   # モデルが表と見ていない所の格子(図・枠)は表としない
+            if P[0, y0:y1, x0:x1].mean() < self.comp_sup: continue
             out.append((x0, y0, x1 - x0, y1 - y0, i))
         return out
 
     def _split(self, x0, y0, bw, bh, depth=0):
-        """領域(地図の画素)を、両側に線のある何もないすき間で、縦・横に切り分ける(くり返し)。→ [(x0, y0, bw, bh)]"""
         X0, Y0, X1, Y1 = 2 * x0, 2 * y0, min(2 * (x0 + bw), self._bin.shape[1]), min(2 * (y0 + bh), self._bin.shape[0]); ink = self._bin[Y0:Y1, X0:X1]
         if depth >= 6 or ink.shape[0] < 12 or ink.shape[1] < 12: return [(x0, y0, bw, bh)] if depth == 0 else [self._trim(x0, y0, bw, bh)]
         best = None
-        for axis in (1, 0):   # 1 = 縦のすき間で左右に、0 = 横のすき間で上下に
+        for axis in (1, 0):
             prof = ink.sum(0 if axis == 1 else 1); L = ink.shape[0 if axis == 1 else 1]; emp = prof <= max(2, 0.02 * L); lm = (self._vl if axis == 1 else self._hl)[Y0:Y1, X0:X1]; n = len(prof); i = 0
             cov = lm.mean(0 if axis == 1 else 1)
             line = lambda a, b: float(cov[max(a, 0):min(b, n)].max(initial=0))
@@ -375,19 +623,17 @@ class TableFinder:
         return self._split(*a, depth + 1) + self._split(*b, depth + 1)
 
     def _trim(self, x0, y0, bw, bh):
-        """切り分けた後の箱を、中の字・線のある範囲に縮める"""
         X0, Y0 = 2 * x0, 2 * y0; ink = self._bin[Y0:2 * (y0 + bh), X0:2 * (x0 + bw)]; c = np.where(ink.sum(0) > 2)[0]; r = np.where(ink.sum(1) > 2)[0]
         if len(c) < 2 or len(r) < 2: return (x0, y0, bw, bh)
         nx0, ny0 = x0 + int(c[0]) // 2, y0 + int(r[0]) // 2; return (nx0, ny0, x0 + (int(c[-1]) + 1) // 2 - nx0, y0 + (int(r[-1]) + 1) // 2 - ny0)
 
     def _grow(self, x0, y0, bw, bh, ww, hh):
-        """罫線のある表で、領域が表の端の手前で切れているとき、横線(左右)・縦線(上下)が続く所まで広げる(地図の画素)"""
         X0, Y0, X1, Y1 = 2 * x0, 2 * y0, 2 * (x0 + bw), 2 * (y0 + bh); out = [x0, y0, x0 + bw, y0 + bh]
         for lm, ax in ((self._hl, 0), (self._vl, 1)):
             band = lm[Y0:Y1] if ax == 0 else lm[:, X0:X1]; cnt = band.sum(0 if ax == 0 else 1).astype(np.float32); a, b = (X0, X1) if ax == 0 else (Y0, Y1)
             if b - a < 8: continue
             ref = float(np.median(cnt[a:b]))
-            if ref < 2: continue   # 線がほとんどない表は広げない
+            if ref < 2: continue
             lo, hi = a, b
             while hi < len(cnt) and cnt[hi] >= self.grow_r * ref: hi += 1
             while lo > 0 and cnt[lo - 1] >= self.grow_r * ref: lo -= 1
@@ -396,8 +642,6 @@ class TableFinder:
         return out[0], out[1], out[2] - out[0], out[3] - out[1]
 
     def _by_lines(self, ps, x0, y0, bw, bh, axis):
-        """罫線のある表(内側に、表の高さ・幅の大半にわたる線が 2 本以上ある表)では、線のない所の区切りを捨て、モデルが見落とした線を足す。
-          ps: 区切りの位置(地図の画素)、axis 1 = 列(縦線)、0 = 行(横線)。線のない表は ps のまま。"""
         X0, Y0, X1, Y1 = 2 * x0, 2 * y0, 2 * (x0 + bw), 2 * (y0 + bh)
         if axis == 1: cov = self._vl[Y0:Y1, X0:X1].mean(0)
         else: cov = self._hl[Y0:Y1, X0:X1].mean(1)
@@ -413,20 +657,18 @@ class TableFinder:
         a0 = x0 if axis == 1 else y0; a1 = a0 + (bw if axis == 1 else bh); inner = [v for v in ln if a0 + 4 < v < a1 - 4]
         pin = [p for p in ps if a0 + 4 < p < a1 - 4]
         if not getattr(self, "_force", False) and (len(inner) < self.min_lines or len(inner) < self.agree * len(pin)): return ps
-        self._ruled[axis] = True   # 線がモデルの区切りの一部にしかない表(見出しの下だけの線など)は、線で判断しない
-        near = lambda p: float(raw[max(2 * (p - a0) - 6, 0):2 * (p - a0) + 7].max(initial=0))   # 区切りの近く(±3 画素)の、線の気配
-        P_ = self._P; full = lambda p: float((P_[2, y0:y0 + bh, max(p - 1, 0):p + 2].max(1) if axis == 1 else P_[1, max(p - 1, 0):p + 2, x0:x0 + bw].max(0)).mean())   # モデルの区切りの点数を、表の端から端まで平均したもの
-        keep = [p for p in ps if any(abs(p - v) <= 3 for v in ln) or not (a0 + 4 < p < a1 - 4) or near(p) >= self.keep_cov or (axis == 0 and full(p) >= self.keep_sc)]   # モデルの点数で残すのは行だけ(列は、広いセルの余白に端から端まで偽の区切りが出る)
+        self._ruled[axis] = True
+        near = lambda p: float(raw[max(2 * (p - a0) - 6, 0):2 * (p - a0) + 7].max(initial=0))
+        P_ = self._P; full = lambda p: float((P_[2, y0:y0 + bh, max(p - 1, 0):p + 2].max(1) if axis == 1 else P_[1, max(p - 1, 0):p + 2, x0:x0 + bw].max(0)).mean())
+        keep = [p for p in ps if any(abs(p - v) <= 3 for v in ln) or not (a0 + 4 < p < a1 - 4) or near(p) >= self.keep_cov or (axis == 0 and full(p) >= self.keep_sc)]
         if self.add_lines: keep += [int(round(v)) for v in inner if all(abs(p - v) > 3 for p in keep)]
         return sorted(keep)
 
     def oriented(self, bgr, side=False, up=False, long_side=None):
-        """横倒し・上下逆のページを正しい向きにしてから読む(OCR の向きの判定を使う)。座標は回した後の画像のもの。→ (表の一覧, 回した画像)"""
         k = (1 if side else 0) + (2 if up else 0); g = np.ascontiguousarray(np.rot90(bgr, k)) if k else bgr; return self(g, long_side=long_side), g
 
 
 def _rot(pts, k, W, H):
-    """画像を反時計回りに 90 度 × k 回したときの点の移り先(W, H は回す前の画像の幅と高さ)"""
     pts = np.array(pts, np.float32).reshape(-1, 2)
     for _ in range(k % 4): pts = np.stack([pts[:, 1], W - 1 - pts[:, 0]], 1); W, H = H, W
     return pts
@@ -451,20 +693,23 @@ def _long_runs_1d(arr_bool, min_len):
 
 
 def _erase_border_lines(sub, ink, bg_val):
-    """セル外周の罫線を、文字画と直交交差する画素を保護しながら背景色で消す(2D NumPy ベクトル化版)。"""
+    """セル外周の罫線を、文字画と直交交差する画素を保護しながら背景色で消す。
+    高DPI太字での誤消去を防ぐため常に連続ラン長(_long_runs_1d)を要求し、空白ガターで文字と分離された端縦線も確実に除去する。"""
     h, w = sub.shape
     ink0 = ink
     hb = min(h, max(5, int(round(0.22 * h))))
     min_run_h = max(10, int(0.42 * w))
+    g_lo = max(2, int(round(0.055 * h)))
+    g_hi = max(g_lo + 2, int(round(0.14 * h)))
     h_erase = np.zeros((h, w), bool)
     for y in list(range(0, hb)) + list(range(max(hb, h - hb), h)):
         row = ink0[y]
         if not row.any():
             continue
-        cand = row if (int(row.sum()) >= 0.50 * w) else _long_runs_1d(row, min_run_h)
+        cand = _long_runs_1d(row, min_run_h)
         if not cand.any():
             continue
-        guard = ink0[min(h, y + 2):min(h, y + 5), :].any(0) if y < hb else ink0[max(0, y - 4):max(0, y - 1), :].any(0)
+        guard = ink0[min(h, y + g_lo):min(h, y + g_hi), :].any(0) if y < hb else ink0[max(0, y - g_hi + 1):max(0, y - g_lo + 1), :].any(0)
         h_erase[y] = cand & ~guard
 
     wb = min(w, max(5, int(round(0.20 * w))))
@@ -474,10 +719,16 @@ def _erase_border_lines(sub, ink, bg_val):
         col = ink0[:, x]
         if not col.any():
             continue
-        cand = col if (int(col.sum()) >= 0.52 * h) else _long_runs_1d(col, min_run_v)
+        cand = _long_runs_1d(col, min_run_v)
         if not cand.any():
             continue
-        guard = ink0[:, min(w, x + 2):min(w, x + 5)].any(1) if x < wb else ink0[:, max(0, x - 4):max(0, x - 1)].any(1)
+        if x < wb:
+            # 1〜2px 隣が空白ガター(文字から分離された縦罫線)なら文字ガードを発火させない
+            adj_empty = (x + 2 < w) and (float(ink0[:, x + 1:min(w, x + 3)].mean()) < 0.08)
+            guard = np.zeros(h, bool) if adj_empty else ink0[:, min(w, x + 2):min(w, x + 5)].any(1)
+        else:
+            adj_empty = (x >= 2) and (float(ink0[:, max(0, x - 2):x].mean()) < 0.08)
+            guard = np.zeros(h, bool) if adj_empty else ink0[:, max(0, x - 4):max(0, x - 1)].any(1)
         v_erase[:, x] = cand & ~guard
 
     erase = h_erase | v_erase
@@ -487,6 +738,31 @@ def _erase_border_lines(sub, ink, bg_val):
         work[erase] = bg_val
         ink_out[erase] = False
     return work, ink_out
+
+
+def _is_stamp_only_cell(img_or_gray, x0, y0, x1, y1):
+    """承認印欄など、無彩色の黒文字がほぼ無く有彩色印影(朱/青/紫)のみが押された空欄セルか判定する。"""
+    if img_or_gray is None or img_or_gray.ndim != 3:
+        return False
+    H, W = img_or_gray.shape[:2]
+    pad_in = max(7, int(round(0.09 * min(max(1.0, x1 - x0), max(1.0, y1 - y0)))))
+    ix0 = min(W, max(0, int(round(x0)) + pad_in))
+    iy0 = min(H, max(0, int(round(y0)) + pad_in))
+    ix1 = max(ix0, min(W, int(round(x1)) - pad_in))
+    iy1 = max(iy0, min(H, int(round(y1)) - pad_in))
+    if ix1 - ix0 < 10 or iy1 - iy0 < 10:
+        return False
+    sub = img_or_gray[iy0:iy1, ix0:ix1].astype(np.int32)
+    mx = sub.max(axis=2); mn = sub.min(axis=2)
+    sat = mx - mn
+    lum = (sub[:, :, 2] * 77 + sub[:, :, 1] * 150 + sub[:, :, 0] * 29) >> 8
+    bg_l = float(np.percentile(lum, 85))
+    if bg_l < 155.0:
+        return False
+    chroma = (sat >= 26) & (lum < bg_l - 12.0)
+    dark_achrom = (sat < 22) & (lum < min(138.0, bg_l - 72.0))
+    n_chr = int(chroma.sum()); n_ach = int(dark_achrom.sum())
+    return bool(n_chr >= 28 and n_ach <= max(6, int(0.06 * n_chr)))
 
 
 def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
@@ -501,21 +777,22 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
     iy1 = min(H, int(round(y1)) + ext)
     if ix1 - ix0 < 8 or iy1 - iy0 < 8:
         return []
-    sub_p = _polar(gray[iy0:iy1, ix0:ix1], pol)
+    raw_cell = gray[iy0:iy1, ix0:ix1]
+    eff_pol = "color" if (pol == "median" and float(np.median(raw_cell)) < 172.0) else pol
+    sub_p = _polar(raw_cell, eff_pol)
     bg = float(np.percentile(sub_p, 85))
-    if bg - float(sub_p.min()) < 36.0:
+    if bg - float(sub_p.min()) < 40.0:
         return []
     bg_val = int(round(bg))
     ink = sub_p < (bg - 30.0)
     work, ink = _erase_border_lines(sub_p, ink, bg_val)
     h, w = work.shape
-    # Clear 2px outer frame pixels disconnected from interior ink
     if h > 6 and w > 6 and ext > 0:
         outer = np.zeros((h, w), bool)
         outer[:ext, :] = outer[h - ext:, :] = outer[:, :ext] = outer[:, w - ext:] = True
         inner_any = ink[ext:h - ext, ext:w - ext]
         if inner_any.any():
-            n_cc, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+            _, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
             touch_inner = set(np.unique(lab[ext:h - ext, ext:w - ext]).tolist()) - {0}
             drop_cc = (lab > 0) & ~np.isin(lab, list(touch_inner)) & outer
             if drop_cc.any():
@@ -525,10 +802,9 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
             return []
 
     n_ink = int(ink.sum())
-    if n_ink < 4 or n_ink > int(0.55 * work.size):
+    if n_ink < 6 or n_ink > int(0.55 * work.size):
         return []
 
-    # Split multi-line cell into text bands if separated by blank rows
     bands = []
     ys_s = max(1.0, float(ys_scale))
     split_h = int(round(40.0 * ys_s))
@@ -577,7 +853,7 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
         sub_band = work[by0:by1, bx0:bx1]
         padded = cv2.copyMakeBorder(sub_band, py, py, px, px, cv2.BORDER_CONSTANT, value=bg_val)
         cleaned = tidy(padded)
-        nw = int(np.clip(round(cleaned.shape[1] * 32.0 / max(cleaned.shape[0], 1)), 16, 1600))
+        nw = int(np.clip(round(cleaned.shape[1] * 32.0 / max(cleaned.shape[0], 1)), 16, 4800))
         crop_u8 = cv2.resize(cleaned, (nw, 32), interpolation=cv2.INTER_AREA if cleaned.shape[0] >= 32 else cv2.INTER_CUBIC)
         q = [
             [float(ix0 + bx0 - px), float(iy0 + by0 - py)],
@@ -590,7 +866,6 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
 
 
 def _read_cell_crops(crops, reader, code=None):
-    """Read cleaned cell crops with optional CodeSpecialist override for low-confidence ASCII/digit cells."""
     if not crops:
         return [], np.zeros(0, np.float32)
     texts, confs = reader(crops)
@@ -613,22 +888,25 @@ def _read_cell_crops(crops, reader, code=None):
                 if ct and float(ccf) > float(confs[i]) + 0.002:
                     if "," in texts[i] and "." in ct and texts[i].replace(",", ".") == ct:
                         continue
+                    if "¥" in texts[i] and "¥" not in ct and len(ct) == len(texts[i]):
+                        continue
                     texts[i] = ct
                     confs[i] = float(ccf)
     return texts, confs
 
 
-def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None):
-    """Cross-cell分割・罫線除去再読み取り・空白セル補完を含む共通表セル構築。"""
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None):
+    """Cross-cell分割・罫線除去再読み取り・空白セル補完・印影のみ空欄幻覚防止・空方眼/単行印影枠除外を含む共通表セル構築。"""
     if not tables:
         return []
     k = (1 if side else 0) + (2 if up else 0)
     H, W = shape_orig[:2]
     h2, w2 = g_tab.shape[:2]
+    dpi_s = max(1.0, max(h2, w2) / 1754.0)
+    color_tab = color_or if (color_or is not None and color_or.ndim == 3 and color_or.shape[:2] == (h2, w2)) else (g_tab if g_tab.ndim == 3 else None)
     back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
     rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 
-    # Rotate lines into oriented coordinates
     L_or = []
     for o in lines_in:
         q = _rot(o["box"], k, W, H)
@@ -643,14 +921,21 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
         })
 
     grids = [{"n_rows": t["n_rows"], "n_cols": t["n_cols"], "grid": [["" for _ in range(t["n_cols"])] for _ in range(t["n_rows"])]} for t in tables]
-    cell_meta = []  # per table: dict[(r, c)] -> {"force": bool, "touch": bool, "orig_cf": float}
+    cell_meta = []
 
     for ti, t in enumerate(tables):
         cells = t["cells"]
         grid = grids[ti]["grid"]
         cmeta = {}
         cell_meta.append(cmeta)
-        if not cells or not L_or:
+        if not cells:
+            continue
+        # 印影のみ空欄セルを事前マーク
+        for c in cells:
+            rc = (c[0], c[1])
+            if _is_stamp_only_cell(color_tab, c[4], c[5], c[6], c[7]):
+                cmeta.setdefault(rc, {})["stamp_only"] = True
+        if not L_or:
             continue
         C = np.array([c[4:8] for c in cells], np.float32)
         cws = C[:, 2] - C[:, 0]
@@ -671,7 +956,6 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
             ia = iw * ih
             best_c = int(ia.argmax())
             ba = float(ia[best_c])
-            # Detect cross-cell spanning lines overlapping >= 2 cells
             multi = np.where((iw >= np.maximum(6.0, 0.25 * cws)) & (ih >= 0.45 * lh))[0]
             if len(multi) >= 2:
                 distinct_rc = {(cells[int(ci)][0], cells[int(ci)][1]) for ci in multi}
@@ -688,9 +972,12 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                 continue
             c = cells[best_c]
             rc = (c[0], c[1])
+            txt_l = L_or[li]["text"].strip()
+            cf = L_or[li]["conf"]
+            if cmeta.get(rc, {}).get("stamp_only") and len(txt_l) <= 2 and cf < 0.90:
+                continue
             buckets.setdefault(rc, []).append((0.5 * float(y0 + y1), lh, float(x0), L_or[li]["text"]))
             line_cnt[rc] = line_cnt.get(rc, 0) + 1
-            cf = L_or[li]["conf"]
             line_cf[rc] = min(line_cf.get(rc, 1.0), cf)
             m_pad = max(3.5, 0.25 * lh)
             near_border = (
@@ -730,30 +1017,36 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
 
         cands = []
         seen = set()
+        ys_lim = max(1.0, ys_scale, dpi_s)
         for ti, t in enumerate(tables):
             grid = grids[ti]["grid"]
             cmeta = cell_meta[ti]
             for c in t["cells"]:
-                r0, c0, _, _, x0, y0, x1, y1 = c[:8]
+                r0, c0, r1, c1, x0, y0, x1, y1 = c[:8]
                 rc = (r0, c0)
                 if (ti, r0, c0) in seen:
                     continue
                 seen.add((ti, r0, c0))
-                cw, ch = float(x1 - x0), float(y1 - y0)
                 meta = cmeta.get(rc, {})
+                if meta.get("stamp_only"):
+                    continue
+                cw, ch = float(x1 - x0), float(y1 - y0)
+                is_merged = (r1 - r0 > 1) or (c1 - c0 > 1)
                 is_empty = not grid[r0][c0]
                 is_force = bool(meta.get("force"))
                 is_touch = bool(meta.get("touch"))
+                max_w_cap = (1600.0 if is_merged else 480.0) * dpi_s
+                max_h_cap = (320.0 if is_merged else 140.0) * ys_lim
                 if is_force:
-                    if not (10.0 <= cw <= 420.0 and 10.0 <= ch <= 140.0 * max(1.0, ys_scale)):
+                    if not (10.0 <= cw <= max_w_cap and 10.0 <= ch <= max_h_cap):
                         continue
                     mode = "force"
                 elif is_empty:
-                    if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 112.0 * max(1.0, ys_scale)):
+                    if not (10.0 <= cw <= (1600.0 if is_merged else 380.0) * dpi_s and 10.0 <= ch <= (320.0 if is_merged else 120.0) * ys_lim):
                         continue
                     mode = "empty"
                 elif is_touch:
-                    if not (10.0 <= cw <= 300.0 and 10.0 <= ch <= 112.0 * max(1.0, ys_scale)):
+                    if not (10.0 <= cw <= 360.0 * dpi_s and 10.0 <= ch <= 120.0 * ys_lim):
                         continue
                     mode = "touch"
                 else:
@@ -779,9 +1072,12 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                 grid = grids[ti]["grid"]
                 accept = False
                 if mode in ("empty", "force"):
-                    accept = min_cf >= 0.52 and (not grid[r0][c0] or mode == "force")
+                    accept = min_cf >= 0.54 and (not grid[r0][c0] or mode == "force")
                 elif mode == "touch":
-                    accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.94 and min_cf >= 0.65)
+                    if orig_cf >= 0.96:
+                        accept = min_cf >= orig_cf + 0.004
+                    else:
+                        accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.94 and min_cf >= 0.65)
                 if accept:
                     old_empty = not grid[r0][c0]
                     grid[r0][c0] = joined
@@ -807,13 +1103,21 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
 
     out = []
     for t, gr in zip(tables, grids):
+        nr, nc = t["n_rows"], t["n_cols"]
+        non_empty = sum(1 for row in gr["grid"] for v in row if v.strip())
+        # 文字が全くない大マス方眼紙、または見出し行を持たない1行のみの押印枠列(例: 1×4 承認印ボックス単体)は表出力から除外
+        cmeta_t = cell_meta[tables.index(t)]
+        n_stamp = sum(1 for v_m in cmeta_t.values() if v_m.get("stamp_only"))
+        if non_empty == 0 and (nr * nc >= 12 or nr == 1 or nc == 1):
+            continue
+        if nr == 1 and n_stamp >= max(1, nc // 2):
+            continue
         cells = [{"r0": c[0], "c0": c[1], "r1": c[2], "c1": c[3], "poly": back(c[8] if len(c) > 8 else rect(*c[4:8])), "text": gr["grid"][c[0]][c[1]]} for c in t["cells"]]
-        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": t["n_rows"], "n_cols": t["n_cols"], "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
+        out.append({"box": back(t.get("quad") or rect(*t["box"])), "n_rows": nr, "n_cols": nc, "cells": cells, "grid": gr["grid"], "ruled": bool(t.get("ruled"))})
     return out
 
 
 def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
-    """互換用ラッパー: clean_cell_crop を使って空セルを補完する。"""
     if not tables or not grids or reader is None:
         return []
     from ocr_pipe import ocr_to_gray
@@ -826,8 +1130,10 @@ def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
             if (t_idx, r0, c0) in seen or gr["grid"][r0][c0]:
                 continue
             seen.add((t_idx, r0, c0))
+            if _is_stamp_only_cell(g_oriented if g_oriented.ndim == 3 else None, x0, y0, x1, y1):
+                continue
             cw, ch = float(x1 - x0), float(y1 - y0)
-            if not (10.0 <= cw <= 340.0 and 10.0 <= ch <= 96.0):
+            if not (10.0 <= cw <= 380.0 and 10.0 <= ch <= 110.0):
                 continue
             for q_b, cr_b in clean_cell_crop(gray, x0, y0, x1, y1, pol=pol):
                 cand.append((gr, r0, c0, q_b, cr_b))
@@ -837,27 +1143,25 @@ def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
     extra = []
     for (gr, r0, c0, q, _), txt, cf in zip(cand, texts, confs):
         txt = (txt or "").strip()
-        if txt and float(cf) >= 0.52 and not gr["grid"][r0][c0]:
+        if txt and float(cf) >= 0.54 and not gr["grid"][r0][c0]:
             gr["grid"][r0][c0] = txt
             extra.append({"box": q, "text": txt, "conf": round(float(cf), 3)})
     return extra
 
 
 def extract(tf, img, lines, side=False, up=False, reader=None, extra_lines=None, pol="median", code=None):
-    """ページ画像(元の向き)と OCR の行(元の画像の座標)から、表を読んで文字を入れる。OCR が決めたページの向きを使う。
-      → [{box: 4 隅, n_rows, n_cols, cells: [{r0, c0, r1, c1, poly: 4 隅, text}], grid: [[文字]]}](座標はすべて元の画像)"""
     tables, g = tf.oriented(img, side, up)
-    return finish_tables_oriented(tables, g, img.shape[:2], lines, side, up, reader=reader, extra_lines=extra_lines, pol=pol, code=code)
+    k = (1 if side else 0) + (2 if up else 0)
+    c_or = (np.ascontiguousarray(np.rot90(img, k)) if k else img) if img.ndim == 3 else None
+    return finish_tables_oriented(tables, g, img.shape[:2], lines, side, up, reader=reader, extra_lines=extra_lines, pol=pol, code=code, color_or=c_or)
 
 
 def to_csv(t):
-    """表 1 つを CSV の文字列に(結合セルは左上のマスに文字、ほかは空)"""
     q = lambda s: '"' + s.replace('"', '""') + '"' if any(ch in s for ch in ',"\n') else s
     return "\n".join(",".join(q(v) for v in row) for row in t["grid"])
 
 
 def _order_cell_items(items):
-    """セル内の複数行・複数断片を中心 Y で同じ行ごとにまとめ、左から右→上から下へ並べる。"""
     if len(items) <= 1:
         return " ".join(x[3] for x in items).strip()
     items = sorted(items, key=lambda z: z[0])
@@ -878,7 +1182,6 @@ def _order_cell_items(items):
 
 
 def assign(tables, lines):
-    """OCR の行([{box: 4 点, text}])を、重なりのいちばん大きいセルに入れる。→ 表ごとに {n_rows, n_cols, grid: [[文字...]]}(結合セルは左上のマスに入れる)"""
     if not lines or not tables:
         return [{"n_rows": t["n_rows"], "n_cols": t["n_cols"], "grid": [["" for _ in range(t["n_cols"])] for _ in range(t["n_rows"])]} for t in tables]
     L = np.empty((len(lines), 4), np.float32)
