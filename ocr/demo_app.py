@@ -12,7 +12,7 @@ from checks import OcrPlus, SealPlus
 import urllib.parse, urllib.request
 import domain
 import rel_demo as RD
-from page_pool import DemoPool, finish_tables, demo_models_dict, build_demo_result, reading_order
+from page_pool import DemoPool, detect_cpu_topology, finish_tables, demo_models_dict, build_demo_result, reading_order
 
 
 PROFILES = ("commercial", "commercial_lite", "commercial_lite_int8")
@@ -60,8 +60,9 @@ S1, S2 = "models/s1v4/s1.onnx", "models/s1v4/s2.onnx"
 LOCK = threading.Lock()
 _prof = lambda p: domain.without_models(p) if LITE else p
 _relm = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in v) if isinstance(v, (list, tuple)) else (v and os.path.relpath(v, HERE).replace("\\", "/"))
-MAX_WORKERS = min(max(os.cpu_count() or 4, 4), 12)
-DEFAULT_WORKERS = min(MAX_WORKERS, WORKERS if WORKERS > 0 else min(4, max(2, (os.cpu_count() or 4) // 4)))
+PHYS_CORES, LOGICAL_CPUS = detect_cpu_topology()
+MAX_WORKERS = min(max(LOGICAL_CPUS, WORKERS, 4), 12)
+DEFAULT_WORKERS = min(MAX_WORKERS, WORKERS if WORKERS > 0 else min(8, max(1, PHYS_CORES)))
 PDF_DPI = 180
 MAX_UPLOAD = 120 * 2 ** 20
 _models = demo_models_dict
@@ -69,11 +70,15 @@ PP = DemoPool(initial_workers=WORKERS if WORKERS >= 2 else 0, max_workers=MAX_WO
 _DOCS = collections.OrderedDict()
 _DOC_LOCK = threading.Lock()
 _DOC_BYTES = [0]
-_NCPU = os.cpu_count() or 2
-_ORT_TH = min(4, max(1, _NCPU))
-_SUB_PAR = _NCPU >= 8
-_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_ORT_TH, recover=True, second=("models/g1_clean/line_body.onnx" if p.get("name") == "commercial" else None), second_skip=0.72, route=None, read_threads=_ORT_TH, par=_SUB_PAR, batch_par=_SUB_PAR, profile=_prof(p))
-SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=_ORT_TH, profile=PROF)
+# 単発(in-process)推論時も同時稼働SIMDスレッド合計が物理コア数を超えてSMT競合しないよう配分する
+_DET_TH = min(4, max(1, PHYS_CORES))
+_SUB_PAR = (os.environ.get("OCR_PAR", "1") != "0") and (PHYS_CORES >= 4)
+_READ_TH = max(1, min(4, PHYS_CORES - 2)) if _SUB_PAR else _DET_TH
+_SEAL_TH = max(1, min(2, PHYS_CORES // 4)) if _SUB_PAR else _DET_TH
+_TAB_TH = min(4, max(1, PHYS_CORES // 2 if PHYS_CORES >= 4 else PHYS_CORES))
+_BATCH_PAR = _SUB_PAR and (PHYS_CORES >= 8)
+_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_DET_TH, recover=True, second=("models/g1_clean/line_body.onnx" if p.get("name") == "commercial" else None), second_skip=0.72, route=None, read_threads=_READ_TH, par=_SUB_PAR, batch_par=_BATCH_PAR, profile=_prof(p))
+SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=_SEAL_TH, profile=PROF)
 _TF = [None]; TF_LOCK = threading.Lock()
 
 
@@ -85,7 +90,7 @@ def _get_tf():
             import table_pipe as TP
             m = (PROF.get("table") or {}).get("model") or "models/t2/t2.onnx"
             m = m if os.path.isabs(m) else os.path.join(HERE, m)
-            tf = TP.TableFinder(m, threads=2, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
+            tf = TP.TableFinder(m, threads=_TAB_TH, th_sep=0.45, q=0.75, th_reg=0.7, min_mean=0.75, lines=True)
             tf(np.full((800, 600, 3), 255, np.uint8))
             _TF[0] = tf
     return _TF[0]
@@ -267,7 +272,7 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     mods = {}
             self.send(json.dumps({
-                "profile": PNAME, "profiles": list(PROFILES), "workers": DEFAULT_WORKERS, "max_workers": MAX_WORKERS,
+                "profile": PNAME, "profiles": list(PROFILES), "workers": DEFAULT_WORKERS, "max_workers": MAX_WORKERS, "physical_cores": PHYS_CORES, "logical_cpus": LOGICAL_CPUS,
                 "lite": LITE, "table_available": TABLE_AVAILABLE, "table_default": TABLE_DEFAULT,
                 "engine": "rust" if RUST_URL else "python", "models": mods,
             }, ensure_ascii=False).encode(), "application/json")
@@ -300,12 +305,25 @@ class H(BaseHTTPRequestHandler):
                                 pg_jpgs = [_render_pdf_jpeg(body, k, dpi=150) for k in range(npages)]
                                 res_by_k = {}
                                 if RUST_URL:
-                                    for k, jb in enumerate(pg_jpgs):
-                                        r = _rust_run(jb, rn, do_seal=False, do_table=False, workers_tag=w_req)
-                                        im = cv2.imdecode(np.frombuffer(jb, np.uint8), cv2.IMREAD_COLOR)
-                                        f = 1000 / max(im.shape[:2]); small = cv2.resize(im, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else im
-                                        lines = r.get("lines") or []
-                                        res_by_k[k] = {"raw": "\n".join(o["text"] for o in lines), "jpg": cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), "lines": len(lines), "ms": (r.get("ms") or {}).get("OCR 合計", 0)}
+                                    payload = json.dumps({
+                                        "images_b64": [base64.b64encode(jb).decode("ascii") for jb in pg_jpgs],
+                                        "profile": rn, "workers": w_req, "seal": False, "table": False,
+                                    }).encode("utf-8")
+                                    req_obj = urllib.request.Request(f"{RUST_URL.rstrip('/')}/batch_b64", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+                                    with urllib.request.urlopen(req_obj, timeout=300) as resp:
+                                        for raw_line in resp:
+                                            s_ln = raw_line.decode("utf-8").strip()
+                                            if not s_ln:
+                                                continue
+                                            item = json.loads(s_ln)
+                                            k = int(item["k"]); r = item.get("r") or {}
+                                            if "error" in r:
+                                                res_by_k[k] = {"error": r["error"]}; continue
+                                            jb = pg_jpgs[k]
+                                            im = cv2.imdecode(np.frombuffer(jb, np.uint8), cv2.IMREAD_COLOR)
+                                            f = 1000 / max(im.shape[:2]); small = cv2.resize(im, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else im
+                                            lines = r.get("lines") or []
+                                            res_by_k[k] = {"raw": "\n".join(o["text"] for o in lines), "jpg": cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes(), "lines": len(lines), "ms": (r.get("ms") or {}).get("OCR 合計", 0)}
                                 elif w_req >= 2 and npages >= 2:
                                     for idx, res in PP.run_bounded(pg_jpgs, workers=w_req, req=rn, ocr_only=True):
                                         res_by_k[idx] = res
