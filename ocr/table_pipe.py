@@ -273,7 +273,7 @@ class TableFinder:
         else:
             sm_n = self._nsm if self.norm_model else small
         hn, wn = sm_n.shape; hp, wp = (hn + 31) // 32 * 32, (wn + 31) // 32 * 32
-        x = np.full((1, 1, hp, wp), 1.0, np.float32); x[0, 0, :hn, :wn] = sm_n / 255.0
+        x = np.full((1, 1, hp, wp), 1.0, np.float32); np.multiply(sm_n, np.float32(1.0 / 255.0), out=x[0, 0, :hn, :wn], casting="unsafe")
         t = time.time()
         ps = [se.run(None, {"image": x})[0][0] for se in self.sess_all]
         p = ps[0] if len(ps) == 1 else np.stack([sum(w_[c] * q_[c] for w_, q_ in zip(self.mix or [[1 / len(ps)] * 3] * len(ps), ps)) for c in range(3)])
