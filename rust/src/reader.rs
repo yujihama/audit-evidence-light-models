@@ -560,7 +560,7 @@ impl LineReader {
                 if cnt * nw > PIX_BUDGET {
                     break;
                 }
-                if nw > w_cur && cnt >= 4 && ((cnt * nw - (sum_w + wi)) as f64) > MAX_WASTE * ((sum_w + wi) as f64) {
+                if nw > w_cur && ((cnt >= 4 && ((cnt * nw - (sum_w + wi)) as f64) > MAX_WASTE * ((sum_w + wi) as f64)) || nw - w_cur >= 256) {
                     break;
                 }
                 sum_w += wi;
@@ -1453,17 +1453,32 @@ fn is_labial_pair(a: char, b: char) -> bool {
     )
 }
 
-pub fn want_fp32_second(txt: &str, mc: f32, skip_th: f32) -> bool {
-    if mc < skip_th {
-        return true;
+pub fn want_fp32_second(txt: &str, cf: f32, mc: f32, skip_th: f32) -> bool {
+    if txt.is_empty() {
+        return mc < skip_th;
     }
-    if txt.is_empty() || mc >= 0.995 {
+    let n_ch = txt.chars().count();
+    if txt.is_ascii() && n_ch >= 20 {
+        return false;
+    }
+    if mc < skip_th {
+        if cf < 0.84 {
+            return true;
+        }
+        if txt.chars().any(is_labial_diacritic) {
+            return true;
+        }
+        if n_ch <= 36 && txt.chars().any(|c| c.is_ascii_uppercase()) {
+            return true;
+        }
+        return mc < 0.84 && cf <= 0.975 && !(cf >= 0.95 && n_ch > 40);
+    }
+    if mc >= 0.995 {
         return false;
     }
     if txt.chars().any(is_labial_diacritic) {
         return true;
     }
-    let n_ch = txt.chars().count();
     if n_ch <= 36 && txt.chars().any(|c| !c.is_ascii()) && txt.chars().any(|c| c.is_ascii_uppercase()) {
         return true;
     }

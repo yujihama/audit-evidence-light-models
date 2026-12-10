@@ -77,37 +77,10 @@ def _subtle_and_dashed_lines(sm, hl_base, vl_base, p0_map, line_len):
         return hl_base, vl_base
     is_dual_wide = (sw >= 1600 and sw >= int(1.65 * sh))
     if not is_dual_wide:
-        bg_h = cv2.medianBlur(sm, 9)
-        diff = np.maximum(0, bg_h.astype(np.int16) - sm.astype(np.int16))
-        thin = (diff >= 8).astype(np.uint8) * 255
-        v_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((5, 1), np.uint8))
-        h_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
-        thin_h = thin & (~v_char)
-        thin_v = thin & (~h_char)
-        L_sub = max(3 * line_len, 96)
-        cl_h = cv2.morphologyEx(thin_h, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
-        cl_v = cv2.morphologyEx(thin_v, cv2.MORPH_CLOSE, np.ones((7, 1), np.uint8))
-        cand_h = cv2.morphologyEx(cl_h, cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0
-        cand_v = cv2.morphologyEx(cl_v, cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0
-        if not cand_h.any() and not cand_v.any():
-            return hl_base, vl_base
-        tf = (thin > 0).astype(np.float32)
-        fr_h = cv2.blur(tf, (L_sub, 1))
-        both_h = np.maximum(
-            0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
-            0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
-        )
-        cand_h &= (both_h < 0.055)
-        fr_v = cv2.blur(tf, (1, L_sub))
-        both_v = np.maximum(
-            0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
-            0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
-        )
-        cand_v &= (both_v < 0.055)
-        if not cand_h.any() and not cand_v.any():
-            return hl_base, vl_base
         p0_up = cv2.resize((p0_map > 0.42).astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST)
         p0_dil = cv2.dilate(p0_up, np.ones((15, 15), np.uint8)) > 0
+        if not p0_dil.any():
+            return hl_base, vl_base
         forbid = np.zeros((sh, sw), bool)
         lm_base = cv2.dilate((hl_base | vl_base).astype(np.uint8), np.ones((5, 5), np.uint8))
         nb_c, _, st_b, _ = cv2.connectedComponentsWithStats(lm_base, connectivity=8)
@@ -119,7 +92,49 @@ def _subtle_and_dashed_lines(sm, hl_base, vl_base, p0_map, line_len):
                 if nh_r >= 3 and nv_r >= 2:
                     forbid[by:by + bh_c, bx:bx + bw_c] = True
         allow = p0_dil & (~forbid)
-        return (hl_base | (cand_h & allow)), (vl_base | (cand_v & allow))
+        if not allow.any():
+            return hl_base, vl_base
+        L_sub = max(3 * line_len, 96)
+        ys_a = np.flatnonzero(allow.any(1))
+        xs_a = np.flatnonzero(allow.any(0))
+        pad = L_sub + 8
+        ry0, ry1 = max(0, int(ys_a[0]) - pad), min(sh, int(ys_a[-1]) + 1 + pad)
+        rx0, rx1 = max(0, int(xs_a[0]) - pad), min(sw, int(xs_a[-1]) + 1 + pad)
+        sm_r = sm[ry0:ry1, rx0:rx1]
+        al_r = allow[ry0:ry1, rx0:rx1]
+        bg_h = cv2.medianBlur(sm_r, 9)
+        thin = cv2.compare(cv2.subtract(bg_h, sm_r), 8, cv2.CMP_GE)
+        v_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((5, 1), np.uint8))
+        h_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
+        thin_h = cv2.bitwise_and(thin, cv2.bitwise_not(v_char))
+        thin_v = cv2.bitwise_and(thin, cv2.bitwise_not(h_char))
+        cl_h = cv2.morphologyEx(thin_h, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
+        cl_v = cv2.morphologyEx(thin_v, cv2.MORPH_CLOSE, np.ones((7, 1), np.uint8))
+        cand_h = (cv2.morphologyEx(cl_h, cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0) & al_r
+        cand_v = (cv2.morphologyEx(cl_v, cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0) & al_r
+        if not cand_h.any() and not cand_v.any():
+            return hl_base, vl_base
+        tf = (thin > 0).astype(np.float32)
+        if cand_h.any():
+            fr_h = cv2.blur(tf, (L_sub, 1))
+            both_h = np.maximum(
+                0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
+                0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
+            )
+            cand_h &= (both_h < 0.055)
+        if cand_v.any():
+            fr_v = cv2.blur(tf, (1, L_sub))
+            both_v = np.maximum(
+                0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
+                0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
+            )
+            cand_v &= (both_v < 0.055)
+        if not cand_h.any() and not cand_v.any():
+            return hl_base, vl_base
+        hl_out = hl_base.copy(); vl_out = vl_base.copy()
+        hl_out[ry0:ry1, rx0:rx1] |= cand_h
+        vl_out[ry0:ry1, rx0:rx1] |= cand_v
+        return hl_out, vl_out
 
     # 2解像度ワイド表: 背景粗さ(中央値 <= 3)のときのみ 4階調以上の明灰色細線・パステル境界を抽出(FAX/ハーフトーン紙面ノイズは棄却)
     sm16 = sm.astype(np.int16)
@@ -909,11 +924,24 @@ def _erase_border_lines(sub, ink, bg_val):
     return work, ink_out
 
 
-def _is_stamp_only_cell(img_or_gray, x0, y0, x1, y1):
+def _prep_stamp_maps(bgr):
+    if bgr is None or bgr.ndim != 3:
+        return None
+    b, g, r = cv2.split(bgr)
+    sat = cv2.subtract(cv2.max(cv2.max(b, g), r), cv2.min(cv2.min(b, g), r))
+    lum = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    return sat, lum
+
+
+def _is_stamp_only_cell(img_or_gray, x0, y0, x1, y1, sat_lum=None):
     """承認印欄など、無彩色の黒文字がほぼ無く有彩色印影(朱/青/紫)のみが押された空欄セルか判定する。"""
-    if img_or_gray is None or img_or_gray.ndim != 3:
-        return False
-    H, W = img_or_gray.shape[:2]
+    if sat_lum is not None:
+        sat_full, lum_full = sat_lum
+        H, W = sat_full.shape
+    else:
+        if img_or_gray is None or img_or_gray.ndim != 3:
+            return False
+        H, W = img_or_gray.shape[:2]
     pad_in = max(7, int(round(0.09 * min(max(1.0, x1 - x0), max(1.0, y1 - y0)))))
     ix0 = min(W, max(0, int(round(x0)) + pad_in))
     iy0 = min(H, max(0, int(round(y0)) + pad_in))
@@ -921,10 +949,14 @@ def _is_stamp_only_cell(img_or_gray, x0, y0, x1, y1):
     iy1 = max(iy0, min(H, int(round(y1)) - pad_in))
     if ix1 - ix0 < 10 or iy1 - iy0 < 10:
         return False
-    sub = img_or_gray[iy0:iy1, ix0:ix1].astype(np.int32)
-    mx = sub.max(axis=2); mn = sub.min(axis=2)
-    sat = mx - mn
-    lum = (sub[:, :, 2] * 77 + sub[:, :, 1] * 150 + sub[:, :, 0] * 29) >> 8
+    if sat_lum is not None:
+        sat = sat_full[iy0:iy1, ix0:ix1]
+        lum = lum_full[iy0:iy1, ix0:ix1]
+    else:
+        sub = img_or_gray[iy0:iy1, ix0:ix1]
+        sb, sg, sr = cv2.split(sub)
+        sat = cv2.subtract(cv2.max(cv2.max(sb, sg), sr), cv2.min(cv2.min(sb, sg), sr))
+        lum = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
     bg_l = float(np.percentile(lum, 85))
     if bg_l < 155.0:
         return False
@@ -1048,7 +1080,7 @@ def _read_cell_crops(crops, reader, code=None, second=None):
             nb = raw_r[i][0] > 0
             mc_i = float(raw_r[i][1][nb].min()) if nb.any() else 0.0
             mcs.append(mc_i)
-            if _want_fp32_second(txt, mc_i, 0.72):
+            if _want_fp32_second(txt, mc_i, 0.72, cf=float(confs[i])):
                 need_s.append(i)
         if need_s:
             s_txts, s_cfs, s_raws = second.run([crops[i] for i in need_s])
@@ -1091,6 +1123,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
     h2, w2 = g_tab.shape[:2]
     dpi_s = max(1.0, max(h2, w2) / 1754.0)
     color_tab = color_or if (color_or is not None and color_or.ndim == 3 and color_or.shape[:2] == (h2, w2)) else (g_tab if g_tab.ndim == 3 else None)
+    stamp_maps = _prep_stamp_maps(color_tab)
     back = lambda q: _rot(q, (4 - k) % 4, w2, h2).round(1).tolist()
     rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 
@@ -1120,7 +1153,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
         # 印影のみ空欄セルを事前マーク
         for c in cells:
             rc = (c[0], c[1])
-            if _is_stamp_only_cell(color_tab, c[4], c[5], c[6], c[7]):
+            if _is_stamp_only_cell(color_tab, c[4], c[5], c[6], c[7], sat_lum=stamp_maps):
                 cmeta.setdefault(rc, {})["stamp_only"] = True
         if not L_or:
             continue
@@ -1166,20 +1199,13 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
             buckets.setdefault(rc, []).append((0.5 * float(y0 + y1), lh, float(x0), L_or[li]["text"]))
             line_cnt[rc] = line_cnt.get(rc, 0) + 1
             line_cf[rc] = min(line_cf.get(rc, 1.0), cf)
-            m_pad = max(3.5, 0.25 * lh)
-            near_border = (
-                x0 <= c[4] + m_pad
-                or x1 >= c[6] - m_pad
-                or y0 <= c[5] + m_pad
-                or y1 >= c[7] - m_pad
-            )
             strictly_inside = (
                 x0 >= c[4] + 1.5
                 and x1 <= c[6] - 1.5
                 and y0 >= c[5] + 1.5
                 and y1 <= c[7] - 1.5
             )
-            touches = (cf < 0.94) or (near_border and not (cf >= 0.985 and strictly_inside))
+            touches = (cf < 0.90) or ((not strictly_inside) and cf < 0.96)
             if touches:
                 line_touch[rc] = True
 
@@ -1264,7 +1290,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     if orig_cf >= 0.96:
                         accept = min_cf >= orig_cf + 0.004
                     else:
-                        accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.94 and min_cf >= 0.65)
+                        accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.78 and min_cf >= 0.65)
                 if accept:
                     old_empty = not grid[r0][c0]
                     grid[r0][c0] = joined

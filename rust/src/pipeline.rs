@@ -802,7 +802,7 @@ impl OcrEngine {
             let mut need_j = Vec::new();
             let mut need_crops = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                if !vert[k] && crate::reader::want_fp32_second(&rd[j], mc[j], b.second_skip) {
+                if !vert[k] && crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip) {
                     need_j.push(j);
                     need_crops.push(cs[k].clone());
                 }

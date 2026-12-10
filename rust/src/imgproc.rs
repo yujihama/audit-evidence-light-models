@@ -642,34 +642,68 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         return y;
     }
 
-    // (2) DPI-invariant isoluminant color contrast restoration (long side 440 + 7x7 median = same physical radius, ~16x faster)
+    // (2) DPI-invariant, dark-ROI bounded isoluminant color contrast restoration
     let f_bg = (440.0f32 / (h.max(w).max(1) as f32)).min(0.35);
     let bw_s = ((w as f32 * f_bg).round() as usize).max(16);
     let bh_s = ((h as f32 * f_bg).round() as usize).max(16);
     let bg_small = resize_area_rgb(rgb, bw_s, bh_s);
     let bg_s = median_blur_rgb(&bg_small, 7);
+    let mut min_bx = bw_s;
+    let mut min_by = bh_s;
+    let mut max_bx = 0usize;
+    let mut max_by = 0usize;
+    for sy in 0..bh_s {
+        for sx in 0..bw_s {
+            let idx = (sy * bw_s + sx) * 3;
+            let br = bg_s.data[idx] as i32;
+            let bg_ = bg_s.data[idx + 1] as i32;
+            let bb = bg_s.data[idx + 2] as i32;
+            let by_s = (4899 * br + 9617 * bg_ + 1868 * bb + 8192) >> 14;
+            if by_s < 218 {
+                min_bx = min_bx.min(sx);
+                min_by = min_by.min(sy);
+                max_bx = max_bx.max(sx + 1);
+                max_by = max_by.max(sy + 1);
+            }
+        }
+    }
+    if min_bx >= max_bx || min_by >= max_by {
+        return y;
+    }
+    let bx0 = min_bx.saturating_sub(2);
+    let by0 = min_by.saturating_sub(2);
+    let bx1 = (max_bx + 2).min(bw_s);
+    let by1 = (max_by + 2).min(bh_s);
+    let fx0 = bx0 * w / bw_s;
+    let fy0 = by0 * h / bh_s;
+    let fx1 = ((bx1 * w + bw_s - 1) / bw_s).min(w);
+    let fy1 = ((by1 * h + bh_s - 1) / bh_s).min(h);
     let bg = resize_bilinear_rgb(&bg_s, w, h);
     let mut out = y.data.clone();
     let mut any_cond = false;
-    for i in 0..out.len() {
-        let yi = y.data[i] as i16;
-        let br = bg.data[i * 3] as i16;
-        let bg_ = bg.data[i * 3 + 1] as i16;
-        let bb = bg.data[i * 3 + 2] as i16;
-        let by = ((4899i32 * br as i32 + 9617i32 * bg_ as i32 + 1868i32 * bb as i32 + 8192) >> 14) as i16;
-        let dy = (yi - by).abs();
-        let drgb = (rgb.data[i * 3] as i16 - br)
-            .abs()
-            .max((rgb.data[i * 3 + 1] as i16 - bg_).abs())
-            .max((rgb.data[i * 3 + 2] as i16 - bb).abs());
-        if by < 212 && dy <= 30 && drgb >= 65 {
-            any_cond = true;
-            let extra = drgb - dy * 2 - 24;
-            out[i] = if yi > by + 12 {
-                (yi + extra).min(255) as u8
-            } else {
-                (yi - extra).max(0) as u8
-            };
+    for yy in fy0..fy1 {
+        let row_off = yy * w;
+        for xx in fx0..fx1 {
+            let i = row_off + xx;
+            let yi = y.data[i] as i16;
+            let br = bg.data[i * 3] as i16;
+            let bg_ = bg.data[i * 3 + 1] as i16;
+            let bb = bg.data[i * 3 + 2] as i16;
+            let by = ((4899i32 * br as i32 + 9617i32 * bg_ as i32 + 1868i32 * bb as i32 + 8192) >> 14) as i16;
+            let dy = (yi - by).abs();
+            let drgb = (rgb.data[i * 3] as i16 - br)
+                .abs()
+                .max((rgb.data[i * 3 + 1] as i16 - bg_).abs())
+                .max((rgb.data[i * 3 + 2] as i16 - bb).abs());
+            if by < 212 && dy <= 30 && drgb >= 65 {
+                any_cond = true;
+                let extra = drgb - dy * 2 - 24;
+                out[i] = if yi > by + 12 {
+                    (yi + extra).min(255) as u8
+                } else {
+                    (yi - extra).max(0) as u8
+                };
+            }
         }
     }
     if !any_cond {
@@ -2424,8 +2458,12 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                         || single_quad_4in1
                         || (n_ok >= 1100 && glob_sm >= 0.45)
                     {
-                        det_lim = det_lim.max(m_max.max(1600).min(1920));
-                        tf_lim = tf_lim.max(m_max.max(1280).min(1440));
+                        if n_ok >= 950 || single_quad_4in1 {
+                            det_lim = det_lim.max(m_max.max(1600).min(1920));
+                            tf_lim = tf_lim.max(m_max.max(1280).min(1440));
+                        } else {
+                            det_lim = det_lim.max(m_max.min(1600));
+                        }
                     }
                 }
             }

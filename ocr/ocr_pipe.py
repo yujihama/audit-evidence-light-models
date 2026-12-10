@@ -743,8 +743,11 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
                                 if cnt_m >= 180 and float(np.median(big[m])) <= 7.5:
                                     single_quad_4in1 = True
                     if (med_big <= 9.5 and (dense_tiles >= 2 or n_ok >= 950)) or single_quad_4in1 or (n_ok >= 1100 and glob_sm >= 0.45):
-                        det_lim = max(det_lim, min(1920, max(1600, m_max)))
-                        tf_lim = max(tf_lim, min(1440, max(1280, m_max)))
+                        if n_ok >= 950 or single_quad_4in1:
+                            det_lim = max(det_lim, min(1920, max(1600, m_max)))
+                            tf_lim = max(tf_lim, min(1440, max(1280, m_max)))
+                        else:
+                            det_lim = max(det_lim, min(1600, m_max))
     return det_lim, tf_lim
 
 
@@ -908,45 +911,74 @@ def ocr_to_gray(bgr, pol="median"):
     if pol != "color": return Y
 
     sm = cv2.resize(bgr, (max(16, w // 8), max(16, h // 8)), interpolation=cv2.INTER_AREA)
-    sm_max = sm.max(axis=2).astype(np.int16)
-    sm_min = sm.min(axis=2).astype(np.int16)
-    sat = sm_max - sm_min
+    sb, sg, sr = cv2.split(sm)
+    sm_max = cv2.max(cv2.max(sb, sg), sr)
+    sm_min = cv2.min(cv2.min(sb, sg), sr)
+    sat = cv2.subtract(sm_max, sm_min)
     sm_y = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
 
-    # (1) 蛍光ペン強調帯の局所透過 (高明度・高彩度の横長帯で内部に全チャネル暗画素を含む領域のみ)
+    # (1) 蛍光ペン強調帯の局所透過 (OpenCV uint8 SIMD + 有効バウンディングROI限定でフルページ axis=2 走査を排除)
     hl_cand = ((sm_max >= 170) & (sat >= 48) & (sm_y >= 95)).astype(np.uint8) * 255
-    if int(hl_cand.sum()) >= 255 * 12:
+    if cv2.countNonZero(hl_cand) >= 12:
         hl_cl = cv2.morphologyEx(hl_cand, cv2.MORPH_CLOSE, np.ones((3, 7), np.uint8))
         n_hl, lab_hl, st_hl, _ = cv2.connectedComponentsWithStats(hl_cl, connectivity=8)
         valid_hl = np.zeros_like(hl_cl)
+        any_hl = False
         for k in range(1, n_hl):
             hx, hy, hw, hh, harea = st_hl[k]
             if harea >= 14 and hw >= 1.45 * max(hh, 1):
                 valid_hl[lab_hl == k] = 255
-        if valid_hl.any():
-            hl_full = cv2.resize(cv2.dilate(valid_hl, np.ones((3, 5), np.uint8)), (w, h), interpolation=cv2.INTER_NEAREST) > 0
-            mx_full = bgr.max(axis=2)
-            mn_full = bgr.min(axis=2)
-            # 黒文字もマーカー色素で減衰する(例: ピンク下で暗赤色になる)ため、最小チャネルが暗い文字を保持しつつ色素成分のみ持ち上げる
-            hl_bg = hl_full & (mx_full >= 155) & ((mx_full.astype(np.int16) - mn_full.astype(np.int16)) >= 36)
+                any_hl = True
+        if any_hl:
+            dil_hl = cv2.dilate(valid_hl, np.ones((3, 5), np.uint8))
+            bx, by, bw_h, bh_h = cv2.boundingRect(dil_hl)
+            sh_s, sw_s = dil_hl.shape
+            fx0 = max(0, int(bx * w // sw_s)); fy0 = max(0, int(by * h // sh_s))
+            fx1 = min(w, int(((bx + bw_h) * w + sw_s - 1) // sw_s)); fy1 = min(h, int(((by + bh_h) * h + sh_s - 1) // sh_s))
+            hl_full = cv2.resize(dil_hl, (w, h), interpolation=cv2.INTER_NEAREST)[fy0:fy1, fx0:fx1] > 0
+            roi = bgr[fy0:fy1, fx0:fx1]
+            rb, rg, rr = cv2.split(roi)
+            mx_r = cv2.max(cv2.max(rb, rg), rr)
+            mn_r = cv2.min(cv2.min(rb, rg), rr)
+            hl_bg = hl_full & (mx_r >= 155) & (cv2.subtract(mx_r, mn_r) >= 36)
             if hl_bg.any():
                 Y = Y.copy()
-                Y[hl_bg] = np.maximum(Y[hl_bg], mx_full[hl_bg])
+                y_sub = Y[fy0:fy1, fx0:fx1]
+                y_sub[hl_bg] = np.maximum(y_sub[hl_bg], mx_r[hl_bg])
 
     if float(((sat > 40) & (sm_y < 212)).mean()) < 0.0025:
         return Y
 
-    # (2) DPI不変・彩度ROI限定の色背景等輝度コントラスト復元 (長辺440・7x7メディアンで880・15x15と同一物理半径を約16倍高速に推定)
+    # (2) DPI不変・暗色背景ROI限定の色背景等輝度コントラスト復元 (uint8 absdiff SIMD化で int16 全画面変換を排除)
     f_bg = min(0.35, 440.0 / max(h, w, 1))
     bw_s, bh_s = max(16, int(round(w * f_bg))), max(16, int(round(h * f_bg)))
     bg_s = cv2.medianBlur(cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA), 7)
-    bg = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)
-    bg_y = cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY).astype(np.int16); yi = Y.astype(np.int16)
-    dy = np.abs(yi - bg_y); drgb = np.abs(bgr.astype(np.int16) - bg.astype(np.int16)).max(axis=2)
+    bg_sy = cv2.cvtColor(bg_s, cv2.COLOR_BGR2GRAY)
+    dark_m = (bg_sy < 218).astype(np.uint8)
+    if not cv2.countNonZero(dark_m):
+        return Y
+    bx, by, bw_d, bh_d = cv2.boundingRect(dark_m)
+    bx0 = max(0, bx - 2); by0 = max(0, by - 2)
+    bx1 = min(bw_s, bx + bw_d + 2); by1 = min(bh_s, by + bh_d + 2)
+    fx0 = max(0, int(bx0 * w // bw_s)); fy0 = max(0, int(by0 * h // bh_s))
+    fx1 = min(w, int((bx1 * w + bw_s - 1) // bw_s)); fy1 = min(h, int((by1 * h + bh_s - 1) // bh_s))
+    bg_roi = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+    bg_y = cv2.cvtColor(bg_roi, cv2.COLOR_BGR2GRAY)
+    y_roi = Y[fy0:fy1, fx0:fx1]
+    bgr_roi = bgr[fy0:fy1, fx0:fx1]
+    dy = cv2.absdiff(y_roi, bg_y)
+    db, dg, dr = cv2.split(cv2.absdiff(bgr_roi, bg_roi))
+    drgb = cv2.max(cv2.max(db, dg), dr)
     cond = (bg_y < 212) & (dy <= 30) & (drgb >= 65)
-    if not cond.any(): return Y
-    extra = np.where(cond, drgb - (dy * 2) - 24, 0)
-    return np.where(yi > bg_y + 12, np.minimum(255, yi + extra), np.maximum(0, yi - extra)).astype(np.uint8)
+    if not cond.any():
+        return Y
+    ys_i, xs_i = np.nonzero(cond)
+    yi_v = y_roi[ys_i, xs_i].astype(np.int16)
+    bgy_v = bg_y[ys_i, xs_i].astype(np.int16)
+    ext_v = drgb[ys_i, xs_i].astype(np.int16) - (dy[ys_i, xs_i].astype(np.int16) * 2) - 24
+    out = Y.copy()
+    out[fy0:fy1, fx0:fx1][ys_i, xs_i] = np.where(yi_v > bgy_v + 12, np.minimum(255, yi_v + ext_v), np.maximum(0, yi_v - ext_v)).astype(np.uint8)
+    return out
 
 
 def _polar(a, pol="median"):
@@ -1282,7 +1314,7 @@ class LineReader:
             while idx < n_crops and (idx - s) < MAX_B:
                 wi = widths[order_[idx]]; nw = (wi + pad + 15) // 16 * 16; cnt = idx - s + 1
                 if cnt * nw > PIX_BUDGET: break
-                if nw > w_cur and cnt >= 4 and (cnt * nw - (sum_w + wi)) > MAX_WASTE * (sum_w + wi): break
+                if nw > w_cur and ((cnt >= 4 and (cnt * nw - (sum_w + wi)) > MAX_WASTE * (sum_w + wi)) or nw - w_cur >= 256): break
                 sum_w += wi; w_cur = nw; idx += 1
             buckets.append((order_[s:idx], w_cur))
         inv255 = np.float32(1.0 / 255.0)

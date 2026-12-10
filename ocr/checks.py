@@ -387,11 +387,21 @@ _LABIAL_PAIRS = frozenset({
 })
 
 
-def _want_fp32_second(txt, mc, skip_th):
-    """INT8 主モデルの最小文字確信度が低い行、または微細な半濁点・薄縦線 'I' を含む候補行のみ選択的に FP32 2段目モデルへ送る。"""
+def _want_fp32_second(txt, mc, skip_th, cf=None):
+    """_accept_fp32_second が採択し得る行(低確信行・半濁点/濁点行・大文字隣接薄縦線 'I' 候補行)のみ選択的に FP32 2段目モデルへ送る。"""
+    if not txt:
+        return mc < skip_th
+    if txt.isascii() and len(txt) >= 20:
+        return False
     if mc < skip_th:
-        return True
-    if not txt or mc >= 0.995:
+        if cf is None or cf < 0.84:
+            return True
+        if not _LABIAL_DIACRITICS.isdisjoint(txt):
+            return True
+        if len(txt) <= 36 and any("A" <= c <= "Z" for c in txt):
+            return True
+        return bool(mc < 0.84 and cf <= 0.975 and not (cf >= 0.95 and len(txt) > 40))
+    if mc >= 0.995:
         return False
     if not _LABIAL_DIACRITICS.isdisjoint(txt):
         return True
@@ -730,16 +740,17 @@ class OcrPlus:
         else: why = "always" if self.two_scale is True else need_second(g, Q); out = (why, self.det(g, up=2.0, limit=limit)) if why else None
         self.t2 += time.time() - t; return out
 
-    def _select_second(self, cs, P, EX, rd0, cf0, raw1, margins):
+    def _select_second(self, cs, P, EX, rd0, cf0, raw1, margins, vert=None):
         bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf)
         if self.second_skip is not None:
             need = []
             for k in range(len(cs)):
-                if bad[k]:
+                if bad[k] or (vert is not None and vert[k] and self.route is None):
                     continue
                 nb = raw1[k][0] > 0
                 mc_k = float(raw1[k][1][nb].min()) if nb.any() else 0.0
-                if (not nb.any()) or _want_fp32_second(rd0[k], mc_k, self.second_skip):
+                cf_k = None if self.route is not None else float(cf0[k])
+                if (not nb.any()) or _want_fp32_second(rd0[k], mc_k, self.second_skip, cf=cf_k):
                     need.append(k)
             self.nsec[0] += len(need); self.nsec[1] += len(cs); return bad, need
         if self.smart_skip:
@@ -874,7 +885,9 @@ class OcrPlus:
 
         self.t[2] += time.time() - t
         info.update(side=bool(side), up=bool(up), _g_or=(np.ascontiguousarray(G[::-1, ::-1]) if up else G))
-        fseal = _POOL.submit(seal.oriented, bgr if seal_bgr is None else seal_bgr, bool(side), bool(up)) if seal is not None else None
+        s_src = bgr if seal_bgr is None else seal_bgr
+        fseal = _POOL.submit(seal.oriented, s_src, bool(side), bool(up)) if (seal is not None and self.par) else None
+        seal_fn = (lambda: seal.oriented(s_src, bool(side), bool(up))) if (seal is not None and not self.par) else None
         if on_orient is not None: on_orient(bool(side), bool(up))
 
         want_margin = bool(self.smart_skip and self.second and self.second_skip is None)
@@ -912,14 +925,14 @@ class OcrPlus:
         elif want_margin: rd0, cf0, raw1, margins = mres; topks = None
         elif want_topk: rd0, cf0, raw1, topks = mres; margins = None
         else: rd0, cf0, raw1 = mres; margins = None; topks = None
-        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, fseal=fseal, side=bool(side), up=bool(up))
+        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, fseal=fseal, seal_fn=seal_fn, side=bool(side), up=bool(up))
 
     def _run_stage2(self, st, info):
         if st is None: return []
         Q, keep, P, EX, cs, vert = st["Q"], st["keep"], st["P"], st["EX"], st["cs"], st["vert"]
         rd0, cf0, raw1, margins, topks, sec, rec, fseal = st["rd0"], st["cf0"], st["raw1"], st["margins"], st.get("topks"), st["sec"], st["rec"], st["fseal"]
         if sec is None and self.second:
-            bad, need = self._select_second(cs, P, EX, rd0, cf0, raw1, margins)
+            bad, need = self._select_second(cs, P, EX, rd0, cf0, raw1, margins, vert=vert)
             t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t
             sec = (list(rd0), list(cf0), [None] * len(cs))
             for j, k in enumerate(need): sec[0][k] = r[0][j]; sec[1][k] = r[1][j]; sec[2][k] = r[2][j]
@@ -1035,7 +1048,10 @@ class OcrPlus:
             self.t[5] += time.time() - t_c
         out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]
         info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
-        if fseal is not None and "seals" not in info: info["seals"], info["t_seal"] = fseal.result()
+        if fseal is not None and "seals" not in info:
+            info["seals"], info["t_seal"] = fseal.result()
+        elif st.get("seal_fn") is not None and "seals" not in info:
+            info["seals"], info["t_seal"] = st["seal_fn"]()
         rec = _filter_dup_rec(out, rec)
         all_out = out + rec
         if info.get("seals"):
@@ -1220,7 +1236,7 @@ class SealPlus:
             wari = _edge_wariin_crop(boosted, o["box"], W, H) if (o.get("is_chroma") and max(bx_w, bx_h) <= int(0.18 * max(W, H))) else None
             if wari is not None:
                 recheck_idx.append(idx); recheck_crops.append(wari)
-            if o.get("orig_side", 999) <= 108:
+            if o.get("orig_side", 999) <= 108 and (o["p_seal"] >= 0.04 or o.get("is_chroma")):
                 c128 = cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_CUBIC)
                 bl = cv2.GaussianBlur(c128, (0, 0), 1.6)
                 recheck_idx.append(idx); recheck_crops.append(cv2.addWeighted(c128, 1.95, bl, -0.95, 0))

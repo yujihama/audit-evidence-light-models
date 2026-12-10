@@ -3415,16 +3415,11 @@ pub fn finish_tables(
                         if cf < *cur_cf {
                             *cur_cf = cf;
                         }
-                        let m_pad = (0.25 * lh).max(3.5);
-                        let near_border = lbb[0] <= c.x0 + m_pad
-                            || lbb[2] >= c.x1 - m_pad
-                            || lbb[1] <= c.y0 + m_pad
-                            || lbb[3] >= c.y1 - m_pad;
                         let strictly_inside = lbb[0] >= c.x0 + 1.5
                             && lbb[2] <= c.x1 - 1.5
                             && lbb[1] >= c.y0 + 1.5
                             && lbb[3] <= c.y1 - 1.5;
-                        let touches = cf < 0.94 || (near_border && !(cf >= 0.985 && strictly_inside));
+                        let touches = cf < 0.90 || (!strictly_inside && cf < 0.96);
                         if touches {
                             line_touch.insert(rc, true);
                         }
@@ -3535,7 +3530,7 @@ pub fn finish_tables(
                     }
                     let mc_v = if any_nb { min_c } else { 0.0 };
                     mcs_i.push(mc_v);
-                    if crate::reader::want_fp32_second(&texts[i], mc_v, 0.72) {
+                    if crate::reader::want_fp32_second(&texts[i], confs[i], mc_v, 0.72) {
                         need_i.push(i);
                         need_c.push(crops[i].clone());
                     }
@@ -3641,7 +3636,7 @@ pub fn finish_tables(
                         if orig_cf >= 0.96 {
                             min_cf >= orig_cf + 0.004
                         } else {
-                            (min_cf >= orig_cf - 0.02) || (orig_cf < 0.94 && min_cf >= 0.65)
+                            (min_cf >= orig_cf - 0.02) || (orig_cf < 0.78 && min_cf >= 0.65)
                         }
                     }
                 };
