@@ -2327,6 +2327,11 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
         det_lim = det_lim.max(((base_det_limit as f32 * (asp * 0.78).sqrt()).round() as usize).min(4480));
         tf_lim = tf_lim.max(((base_tf_long as f32 * (asp * 0.75).sqrt()).round() as usize).min(3200));
     }
+    if asp >= 1.65 && m_min >= 680 {
+        let short_keep = m_min.min(1344);
+        det_lim = det_lim.max(((short_keep as f32 * asp).round() as usize).min(4160));
+        tf_lim = tf_lim.max(((m_min.min(1120) as f32 * asp).round() as usize).min(2880));
+    }
     if m_max >= 2200 {
         det_lim = det_lim.max(m_max.min(1920));
     }
@@ -2709,6 +2714,31 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
             let med_h = median_f32(&chs);
             if med_h <= 9.5 || med_h <= 0.0068 * rw as f32 {
                 ys_scale = (0.42 * asp_roi).clamp(1.35, 1.75);
+            }
+        }
+    }
+
+    let asp_full = w.max(h) as f32 / (w.min(h).max(1) as f32);
+    if up_s <= 1.12 && ys_scale <= 1.05 && asp_full >= 1.65 && w.min(h) < 1450 {
+        let b_chk = adaptive_threshold_mean_inv(&roi_g, 25, 15);
+        let lh_w = morph_open_bin(&b_chk, rw, rh, 21, 1);
+        let lv_w = morph_open_bin(&b_chk, rw, rh, 1, 21);
+        let ch_b: Vec<u8> = (0..rw * rh)
+            .map(|i| if b_chk[i] > 0 && lh_w[i] == 0 && lv_w[i] == 0 { 255 } else { 0 })
+            .collect();
+        let (nc_w, _, st_w) = connected_components_8(&ch_b, rw, rh);
+        let mut chs_w: Vec<f32> = Vec::new();
+        for i in 1..nc_w {
+            let [_, _, cw, ch, area] = st_w[i];
+            if area >= 6 && (3..=80).contains(&cw) && (3..=80).contains(&ch) {
+                chs_w.push(if rw >= rh { ch as f32 } else { cw as f32 });
+            }
+        }
+        if chs_w.len() >= 40 {
+            let med_hw = median_f32(&chs_w);
+            if med_hw <= 14.5 {
+                let t_up = (19.0f32 / med_hw.max(6.0)).clamp(1.30, 2.25);
+                up_s = t_up.min(4480.0f32 / (rw.max(rh).max(1) as f32));
             }
         }
     }

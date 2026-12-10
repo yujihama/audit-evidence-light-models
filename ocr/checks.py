@@ -378,6 +378,63 @@ def doc_quality(pages, th=None):
 _HOMOGLYPHS = frozenset("Oo0Il1|ー一カ力口ロタ夕")
 _CODE_HOMO = frozenset("0Oo1Il|vyB8S5Z2G6")
 _LOWER_HEX = frozenset("0123456789abcdef-")
+_LABIAL_DIACRITICS = frozenset("バビブベボパピプペポばびぶべぼぱぴぷぺぽ")
+_LABIAL_PAIRS = frozenset({
+    ("バ", "パ"), ("パ", "バ"), ("ビ", "ピ"), ("ピ", "ビ"), ("ブ", "プ"), ("プ", "ブ"),
+    ("ベ", "ペ"), ("ペ", "ベ"), ("ボ", "ポ"), ("ポ", "ボ"),
+    ("ば", "ぱ"), ("ぱ", "ば"), ("び", "ぴ"), ("ぴ", "び"), ("ぶ", "ぷ"), ("ぷ", "ぶ"),
+    ("べ", "ぺ"), ("ぺ", "べ"), ("ぼ", "ぽ"), ("ぽ", "ぼ"),
+})
+
+
+def _want_fp32_second(txt, mc, skip_th):
+    """INT8 主モデルの最小文字確信度が低い行、または微細な半濁点・薄縦線 'I' を含む候補行のみ選択的に FP32 2段目モデルへ送る。"""
+    if mc < skip_th:
+        return True
+    if not txt or mc >= 0.995:
+        return False
+    if not _LABIAL_DIACRITICS.isdisjoint(txt):
+        return True
+    if len(txt) <= 36 and any(not c.isascii() for c in txt) and any("A" <= c <= "Z" for c in txt):
+        return True
+    return False
+
+
+def _is_single_i_insertion(shorter, longer):
+    """longer が shorter に ASCII 大文字隣接の 'I' 1文字のみを補った文字列(同列内の半濁点/濁点ペア差のみ許容)か判定する。"""
+    if len(longer) != len(shorter) + 1:
+        return False
+    i = 0
+    n = len(shorter)
+    while i < n and (shorter[i] == longer[i] or (shorter[i], longer[i]) in _LABIAL_PAIRS):
+        i += 1
+    if i >= len(longer) or longer[i] != "I":
+        return False
+    if not all(a == b or (a, b) in _LABIAL_PAIRS for a, b in zip(shorter[i:], longer[i + 1:])):
+        return False
+    left_up = i > 0 and ("A" <= longer[i - 1] <= "Z")
+    right_up = (i + 1 < len(longer)) and ("A" <= longer[i + 1] <= "Z")
+    return left_up or right_up
+
+
+def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec):
+    """辞書・置換規則を一切使わず、INT8 主モデルと FP32 2段目モデルの純粋なニューラル出力・確信度のみで合議する。"""
+    if not sec_txt or sec_txt == rd_txt:
+        return False
+    if cf_main < 0.84 and cf_sec >= 0.90 and cf_sec >= cf_main + 0.08 and abs(len(sec_txt) - len(rd_txt)) <= 1:
+        return True
+    if len(sec_txt) == len(rd_txt):
+        diffs = [(a, b) for a, b in zip(rd_txt, sec_txt) if a != b]
+        if diffs and all(pair in _LABIAL_PAIRS for pair in diffs):
+            if cf_sec >= 0.92 and (cf_sec >= cf_main - 0.028 or mc_sec >= mc_main + 0.015):
+                return True
+        if len(diffs) == 1 and mc_main < 0.84 and cf_sec >= 0.92 and cf_sec >= cf_main + 0.025 and mc_sec >= mc_main + 0.15:
+            a_ch, b_ch = diffs[0]
+            if not (a_ch.isdigit() or b_ch.isdigit()) or mc_main < 0.55:
+                return True
+    if _is_single_i_insertion(rd_txt, sec_txt) and cf_sec >= 0.90 and cf_sec >= cf_main - 0.028:
+        return True
+    return False
 
 
 class CodeSpecialist:
@@ -676,7 +733,14 @@ class OcrPlus:
     def _select_second(self, cs, P, EX, rd0, cf0, raw1, margins):
         bad = (P[:, 2] >= self.drop) & (np.asarray(cf0) < self.drop_conf)
         if self.second_skip is not None:
-            need = [k for k in range(len(cs)) if not bad[k] and (not (raw1[k][0] > 0).any() or float(raw1[k][1][raw1[k][0] > 0].min()) < self.second_skip)]
+            need = []
+            for k in range(len(cs)):
+                if bad[k]:
+                    continue
+                nb = raw1[k][0] > 0
+                mc_k = float(raw1[k][1][nb].min()) if nb.any() else 0.0
+                if (not nb.any()) or _want_fp32_second(rd0[k], mc_k, self.second_skip):
+                    need.append(k)
             self.nsec[0] += len(need); self.nsec[1] += len(cs); return bad, need
         if self.smart_skip:
             conf_th, margin_th = self.smart_skip if isinstance(self.smart_skip, tuple) else (0.995, 5.5)
@@ -865,6 +929,30 @@ class OcrPlus:
         for k in range(len(cs)):
             if not bad[k] and P[k, 2] >= 0.62 and len(rd0[k].strip()) <= 2 and float(cf0[k]) < 0.85:
                 bad[k] = True
+        # KPIカード外枠など、内部に複数の高確信テキスト行(>=0.85)を包含する低確信コンテナ枠(<0.62)を除去
+        if len(cs) >= 4:
+            B_k = np.array([[float(Q[keep[k]][:, 0].min()), float(Q[keep[k]][:, 1].min()),
+                             float(Q[keep[k]][:, 0].max()), float(Q[keep[k]][:, 1].max())] for k in range(len(cs))], np.float32)
+            hs_k = B_k[:, 3] - B_k[:, 1]
+            areas_k = np.maximum(1.0, (B_k[:, 2] - B_k[:, 0]) * hs_k)
+            med_hk = float(np.median(hs_k))
+            hi_idx = [m for m in range(len(cs)) if not bad[m] and float(cf0[m]) >= 0.85]
+            if len(hi_idx) >= 2:
+                for k in range(len(cs)):
+                    if bad[k] or vert[k] or float(cf0[k]) >= 0.62 or hs_k[k] < 1.75 * med_hk:
+                        continue
+                    bx0, by0, bx1, by1 = B_k[k]
+                    n_in = 0
+                    for m in hi_idx:
+                        if m == k or areas_k[m] >= 0.55 * areas_k[k]:
+                            continue
+                        iw = max(0.0, min(bx1, float(B_k[m, 2])) - max(bx0, float(B_k[m, 0])))
+                        ih = max(0.0, min(by1, float(B_k[m, 3])) - max(by0, float(B_k[m, 1])))
+                        if (iw * ih) >= 0.75 * float(areas_k[m]):
+                            n_in += 1
+                            if n_in >= 2:
+                                bad[k] = True
+                                break
 
         good = [k for k in range(len(cs)) if not bad[k]]; vf = lambda k, s_: fix_vertical(s_) if vert[k] and s_ else s_; rd = [vf(k, rd0[k]) for k in good]; cf = [cf0[k] for k in good]
         raw_cur = [raw1[k] for k in good]
@@ -891,15 +979,17 @@ class OcrPlus:
                         nb_h = rw_h[0] > 0
                         mc[j] = round(float(rw_h[1][nb_h].min()), 3) if nb_h.any() else 0.0
             self.t[6] += time.time() - t
-        # 主・hard ともに低確信(<0.84)で、別構造の2人目(second)が大幅に高確信(+0.10以上かつ>=0.90)な場合はニューラル合議で採用
+        # INT8 主モデルと FP32 2段目モデル(second)の純粋ニューラル確信度合議
         if sec is not None and good:
             for j, k in enumerate(good):
-                if not vert[k] and r2[j] and float(cf[j]) < 0.84:
+                if not vert[k] and r2[j] and sec[2][k] is not None:
                     c_sec = float(sec[1][k])
-                    if c_sec >= 0.90 and c_sec >= float(cf[j]) + 0.10 and abs(len(r2[j]) - len(rd[j])) <= 1:
-                        rd[j] = r2[j]; cf[j] = c_sec; who[j] = "second"
-                        if sec[2][k] is not None:
-                            raw_cur[j] = sec[2][k]
+                    rw_s = sec[2][k]
+                    nb_s = rw_s[0] > 0
+                    mc_sec = float(rw_s[1][nb_s].min()) if nb_s.any() else 0.0
+                    if _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec):
+                        rd[j] = r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
+                        mc[j] = round(mc_sec, 3)
         if self.rescore is not None and topks is not None and good:
             t_r = time.time()
             tk_good = [topks[k] if (who[j] == "main" and not vert[k]) else None for j, k in enumerate(good)]

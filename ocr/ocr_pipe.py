@@ -69,7 +69,7 @@ class LineDet:
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
         lim = self.limit if limit is None else int(limit)
         base_b = max(self.limit, 1280)
-        h, w = g.shape; band_b = base_b if max(h, w) >= 2.15 * max(1, min(h, w)) else max(lim, base_b)
+        h, w = g.shape; band_b = base_b if max(h, w) >= 1.65 * max(1, min(h, w)) else max(lim, base_b)
         r = up * min(1.0, lim / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
         if (up > 1.0 and nw * nh > 1.15 * lim ** 2) or (nw * nh > 1.45 * band_b ** 2):
             Q, sc = self._bands(a, limit=band_b) if nh >= nw else self._bands_x(a, limit=band_b)
@@ -108,7 +108,7 @@ class LineDet:
             Q, sc = self._one(a[y0:y0 + bh])
             for q, c in zip(Q, sc):
                 q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9
-                (cut if min(mt, mb) <= 8 else whole).append((q, float(c), k, mt <= 8, mb <= 8, min(mt, mb)))
+                (cut if min(mt, mb) <= 20 else whole).append((q, float(c), k, mt <= 20, mb <= 20, min(mt, mb)))
         bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
         for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
             b = bb(q)
@@ -141,7 +141,7 @@ class LineDet:
             Q, sc = self._one(a[:, x0:x0 + bw])
             for q, c in zip(Q, sc):
                 q = q + np.array([x0, 0], np.float32); ml = q[:, 0].min() - x0 if k > 0 else 1e9; mr = x0 + bw - q[:, 0].max() if k < n - 1 else 1e9
-                (cut if min(ml, mr) <= 8 else whole).append((q, float(c), k, ml <= 8, mr <= 8, min(ml, mr)))
+                (cut if min(ml, mr) <= 24 else whole).append((q, float(c), k, ml <= 24, mr <= 24, min(ml, mr)))
         bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
         for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
             b = bb(q)
@@ -294,7 +294,8 @@ def split_stuck(det, g, Q1, limit=None):
         b = (float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max()))
         rects.append([max(0, int(b[0] - m)), max(0, int(b[1] - m)), min(W, int(np.ceil(b[2] + m))), min(H, int(np.ceil(b[3] + m)))])
         bounds.append((i, b, cuts))
-    L = det.local(g, rects, up=2.0, limit=limit); keep1 = np.ones(len(Q1), bool); added = []
+    loc_lim = min(int(limit), 1600) if limit is not None else None
+    L = det.local(g, rects, up=2.0, limit=loc_lim); keep1 = np.ones(len(Q1), bool); added = []
     for (i, b, cuts), Q2 in zip(bounds, L):
         did_cnn = False
         if len(Q2) >= 2:
@@ -379,7 +380,7 @@ def coalesce_inline_boxes(g, Q):
                 continue
             if (max(cx1, jx1) - min(cx0, jx0)) > 48.0 * ch:
                 break
-            # 間隙に表の縦罫線があれば結合しない
+            # 間隙に表の縦罫線(淡色グレー細線を含む)またはセル背景塗りの段差があれば別セルなので結合しない
             gx0 = max(0, int(math.floor(min(cx1, jx0))) - 2)
             gx1 = min(W, int(math.ceil(max(cx1, jx0))) + 2)
             gy0 = max(0, int(math.floor(min(cy0, jy0))))
@@ -387,8 +388,24 @@ def coalesce_inline_boxes(g, Q):
             if gx1 > gx0 and gy1 - gy0 >= 8:
                 strip = g[gy0:gy1, gx0:gx1]
                 bg_s = float(np.percentile(strip, 85))
-                if float(((strip < bg_s - 28.0).mean(0)).max()) >= 0.78:
+                if float(((strip < bg_s - 26.0).mean(0)).max()) >= 0.78:
                     continue
+                ext_y = max(4, int(round(0.35 * ch)))
+                ey0 = max(0, gy0 - ext_y)
+                ey1 = min(H, gy1 + ext_y)
+                if ey1 - ey0 >= gy1 - gy0 + 4:
+                    strip_ext = g[ey0:ey1, gx0:gx1]
+                    bg_ext = float(np.percentile(strip_ext, 85))
+                    if float(((strip_ext < bg_ext - 10.0).mean(0)).max()) >= 0.76:
+                        continue
+            if gap >= -2.0:
+                ax0, ay0, ax1, ay1 = max(0, int(cx0)), max(0, int(cy0)), min(W, int(math.ceil(cx1))), min(H, int(math.ceil(cy1)))
+                bx0, by0, bx1, by1 = max(0, int(jx0)), max(0, int(jy0)), min(W, int(math.ceil(jx1))), min(H, int(math.ceil(jy1)))
+                if ax1 - ax0 >= 4 and ay1 - ay0 >= 4 and bx1 - bx0 >= 4 and by1 - by0 >= 4:
+                    bga = float(np.percentile(g[ay0:ay1, ax0:ax1], 78))
+                    bgb = float(np.percentile(g[by0:by1, bx0:bx1], 78))
+                    if abs(bga - bgb) >= 10.0:
+                        continue
             cx0, cy0 = min(cx0, jx0), min(cy0, jy0)
             cx1, cy1 = max(cx1, jx1), max(cy1, jy1)
             ch = cy1 - cy0
@@ -407,8 +424,25 @@ def merge_vertical_fragments(g, Q):
     H, W = g.shape[:2]
     B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
     bw = B[:, 2] - B[:, 0]; bh = B[:, 3] - B[:, 1]
-    # 幅が狭く(<= 76px)、極端な横長ではない候補を対象にする
+    # 幅が狭く(<= 76px)、極端な横長ではない候補を対象にする(ただし左右両側を同一行の横書きセルに挟まれた表内セルは除外)
     elig = (bw <= 76.0) & (bw <= 1.85 * bh)
+    if int(elig.sum()) < 2:
+        return Q
+    cxs = 0.5 * (B[:, 0] + B[:, 2])
+    cys = 0.5 * (B[:, 1] + B[:, 3])
+    is_hcell = bw >= 1.15 * bh
+    row_flanked = np.zeros(len(Q), bool)
+    for idx_e in np.where(elig)[0]:
+        ie = int(idx_e)
+        he = max(float(bh[ie]), 8.0)
+        same_r = is_hcell & (np.abs(cys - cys[ie]) <= 0.45 * he)
+        same_r[ie] = False
+        if int(same_r.sum()) >= 2:
+            has_l = bool(((B[same_r, 2] <= B[ie, 0] + 0.5 * he) & (B[ie, 0] - B[same_r, 2] <= 8.5 * he)).any())
+            has_r = bool(((B[same_r, 0] >= B[ie, 2] - 0.5 * he) & (B[same_r, 0] - B[ie, 2] <= 8.5 * he)).any())
+            if has_l and has_r:
+                row_flanked[ie] = True
+    elig = elig & (~row_flanked)
     if int(elig.sum()) < 2:
         return Q
     idxs = np.where(elig)[0].tolist()
@@ -433,7 +467,7 @@ def merge_vertical_fragments(g, Q):
             v_gap = jy0 - gy1
             if v_gap < -0.45 * min(gy1 - gy0, jy1 - jy0) or v_gap > 1.35 * max(gw, jw):
                 continue
-            # 境界に表の横罫線があれば別セルなので統合しない
+            # 境界に表の横罫線(淡色グレー細線を含む)があれば別セルなので統合しない
             sy0 = max(0, int(math.floor(min(gy1, jy0))) - 2)
             sy1 = min(H, int(math.ceil(max(gy1, jy0))) + 2)
             sx0 = max(0, int(math.floor(min(gx0, jx0))) - 4)
@@ -441,8 +475,19 @@ def merge_vertical_fragments(g, Q):
             if sy1 > sy0 and sx1 - sx0 >= 10:
                 strip = g[sy0:sy1, sx0:sx1]
                 bg_s = float(np.percentile(strip, 85))
-                if float(((strip < bg_s - 28.0).mean(1)).max()) >= 0.78:
+                if float(((strip < bg_s - 26.0).mean(1)).max()) >= 0.78:
                     continue
+                ext_x = max(8, int(round(0.75 * max(gw, jw))))
+                ex0 = max(0, int(math.floor(min(gx0, jx0))) - ext_x)
+                ex1 = min(W, int(math.ceil(max(gx1, jx1))) + ext_x)
+                ey0 = max(0, sy0 - 4)
+                ey1 = min(H, sy1 + 4)
+                if ex1 - ex0 >= 16 and ey1 - ey0 >= sy1 - sy0 + 4:
+                    block = g[ey0:ey1, ex0:ex1]
+                    bg_col = np.percentile(block, 82, axis=0)
+                    sub_b = g[sy0:sy1, ex0:ex1]
+                    if float(((sub_b < (bg_col[None, :] - 9.0)).mean(1)).max()) >= 0.76:
+                        continue
             grp.append(j)
             gx0, gy0 = min(gx0, jx0), min(gy0, jy0)
             gx1, gy1 = max(gx1, jx1), max(gy1, jy1)
@@ -649,10 +694,15 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
     m_min = max(1, min(H, W))
     asp = m_max / float(m_min)
 
-    # (A) 極端な縦横比 (1:6〜1:10 縦長レシート、7:1〜12:1 横長パノラマ台帳・切り抜き)
+    # (A) 横長・縦長ページ (1.65:1 以上の横長管理台帳〜12:1 パノラマ、1:6〜1:10 縦長レシート):
+    #     短辺側にも30行以上の細字が並ぶため、短辺有効解像度(~1568px)を維持して _bands_x / _bands タイル検出を起動する
     if asp >= 2.15:
         det_lim = max(det_lim, min(4480, int(round(base_det_limit * math.sqrt(asp * 0.78)))))
         tf_lim = max(tf_lim, min(3200, int(round(base_tf_long * math.sqrt(asp * 0.75)))))
+    if asp >= 1.65 and m_min >= 680:
+        short_keep = min(m_min, 1344)
+        det_lim = max(det_lim, min(4160, int(round(short_keep * asp))))
+        tf_lim = max(tf_lim, min(2880, int(round(min(m_min, 1120) * asp))))
 
     # (B) 高解像度スキャン (300〜600dpi: max(H,W) >= 2200): 行検出のみ高解像度化し TableNet は学習解像度(1024)を維持
     if m_max >= 2200:
@@ -780,6 +830,23 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
             if med_h <= 9.5 or med_h <= 0.0068 * rw:
                 ys_scale = float(np.clip(0.42 * asp_roi, 1.35, 1.75))
 
+    # 3b. FHD/WQHD 横長スクリーンショット等の低解像度ワイド入力画像(入力全体 aspect >= 1.65 & 短辺 < 1450 & 小文字多数)の等方拡大
+    asp_full = max(W, H) / max(float(min(W, H)), 1.0)
+    if up_s <= 1.12 and ys_scale <= 1.05 and asp_full >= 1.65 and min(W, H) < 1450:
+        b_chk = cv2.adaptiveThreshold(roi_g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+        l_hv = (cv2.morphologyEx(b_chk, cv2.MORPH_OPEN, np.ones((1, 21), np.uint8))
+                | cv2.morphologyEx(b_chk, cv2.MORPH_OPEN, np.ones((21, 1), np.uint8)))
+        ch_b = b_chk & ~l_hv
+        n_cc_w, _, st_w, _ = cv2.connectedComponentsWithStats(ch_b, connectivity=8)
+        ax_idx = 3 if rw >= rh else 2
+        chs_w = [int(st_w[i, ax_idx]) for i in range(1, n_cc_w)
+                 if st_w[i, 4] >= 6 and 3 <= st_w[i, 2] <= 80 and 3 <= st_w[i, 3] <= 80]
+        if len(chs_w) >= 40:
+            med_hw = float(np.median(chs_w))
+            if med_hw <= 14.5:
+                t_up = float(np.clip(19.0 / max(med_hw, 6.0), 1.30, 2.25))
+                up_s = min(t_up, 4480.0 / max(rw, rh, 1))
+
     if up_s > 1.12:
         nw_u = max(32, int(round(rw * up_s)))
         nh_u = max(32, int(round(rh * up_s)))
@@ -802,7 +869,7 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
     return dict(
         is_active=is_act, work_bgr=work_bgr, work_g=work_g, persp_bgr=src_img,
         rx0=rx0, ry0=ry0, sx=rw / float(ww2), sy=rh / float(wh2),
-        ys_scale=ys_scale * up_s, det_limit=det_limit, tf_long=tf_long,
+        ys_scale=ys_scale * up_s, raw_ys_scale=ys_scale, det_limit=det_limit, tf_long=tf_long,
         orig_w=W0, orig_h=H0, h_inv=h_inv, up_s=up_s,
     )
 
@@ -924,13 +991,38 @@ def _polar(a, pol="median"):
 
 def _finish(a, trim_v=False):
     a = tidy(a)
-    if trim_v and a.shape[0] >= 18:
+    ph, pw = a.shape
+    if trim_v and ph >= 18:
         ink_rows = np.where((a < 200).mean(1) >= 0.02)[0]
         if len(ink_rows) >= 6:
             y_a = max(0, int(ink_rows[0]) - 3)
-            y_b = min(a.shape[0], int(ink_rows[-1]) + 4)
-            if y_b - y_a >= 12 and (y_b - y_a) < a.shape[0] - 3:
+            y_b = min(ph, int(ink_rows[-1]) + 4)
+            if y_b - y_a >= 12 and (y_b - y_a) < ph - 3:
                 a = a[y_a:y_b, :]
+    elif ph >= 36 and pw >= 1.25 * ph:
+        bg = float(np.percentile(a, 85))
+        if bg >= 195.0:
+            b_ink = a < min(200.0, bg - 42.0)
+            rmean = b_ink.mean(1)
+            rcnt = b_ink.sum(1)
+            eb = max(2, int(0.28 * ph))
+            valid_r = (rcnt >= 2) & (rmean >= 0.012)
+            valid_r[:eb] &= (rmean[:eb] < 0.58)
+            valid_r[ph - eb:] &= (rmean[ph - eb:] < 0.58)
+            ys = np.where(valid_r)[0]
+            if len(ys) >= 4:
+                ih = int(ys[-1] - ys[0] + 1)
+                if 11 <= ih <= int(0.65 * ph):
+                    pv = max(3, int(round(0.16 * ih)))
+                    ya = max(0, int(ys[0]) - pv)
+                    yb = min(ph, int(ys[-1]) + 1 + pv)
+                    sub_a = a[ya:yb, :].copy()
+                    sh_s = sub_a.shape[0]
+                    bg_i = int(round(bg))
+                    for ry in (0, 1, 2, sh_s - 3, sh_s - 2, sh_s - 1):
+                        if 0 <= ry < sh_s and float((sub_a[ry] < bg - 10.0).mean()) >= 0.65:
+                            sub_a[ry, :] = bg_i
+                    a = sub_a
     nw = int(np.clip(round(a.shape[1] * 32 / max(a.shape[0], 1)), 16, 4800))
     return cv2.resize(a, (nw, 32), interpolation=cv2.INTER_AREA if a.shape[0] >= 32 else cv2.INTER_CUBIC)
 

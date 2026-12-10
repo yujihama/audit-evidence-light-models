@@ -70,55 +70,145 @@ def _dark_band_lines(sm, p0_map, line_len):
 
 
 def _subtle_and_dashed_lines(sm, hl_base, vl_base, p0_map, line_len):
-    """既存の実線格子がある領域には一切干渉せず、淡色細実線(ゼブラ表)および長い点線・破線罫線のみを抽出する。
-    文字行の上端/下端を罫線と誤認しないよう、線の両側(±3〜5px)が同時に空白であることを厳格に要求する。"""
+    """既存の実線格子がある領域には一切干渉せず、淡色細実線(ゼブラ表・パステル背景境界)および長い点線・破線罫線を抽出する。
+    通常アスペクト比では既存保護ロジックを厳密維持し、2解像度ワイド表かつ低ノイズ背景(rough<=3)でのみ明灰色1次元狭幅谷を補完する。"""
     sh, sw = sm.shape
-    if float(p0_map.max()) < 0.45:
+    if float(p0_map.max()) < 0.45 or min(sh, sw) < 18:
         return hl_base, vl_base
-    bg_h = cv2.medianBlur(sm, 9) if min(sh, sw) >= 18 else sm
-    diff = np.maximum(0, bg_h.astype(np.int16) - sm.astype(np.int16))
+    is_dual_wide = (sw >= 1600 and sw >= int(1.65 * sh))
+    if not is_dual_wide:
+        bg_h = cv2.medianBlur(sm, 9)
+        diff = np.maximum(0, bg_h.astype(np.int16) - sm.astype(np.int16))
+        thin = (diff >= 8).astype(np.uint8) * 255
+        v_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((5, 1), np.uint8))
+        h_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
+        thin_h = thin & (~v_char)
+        thin_v = thin & (~h_char)
+        L_sub = max(3 * line_len, 96)
+        cl_h = cv2.morphologyEx(thin_h, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
+        cl_v = cv2.morphologyEx(thin_v, cv2.MORPH_CLOSE, np.ones((7, 1), np.uint8))
+        cand_h = cv2.morphologyEx(cl_h, cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0
+        cand_v = cv2.morphologyEx(cl_v, cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0
+        if not cand_h.any() and not cand_v.any():
+            return hl_base, vl_base
+        tf = (thin > 0).astype(np.float32)
+        fr_h = cv2.blur(tf, (L_sub, 1))
+        both_h = np.maximum(
+            0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
+            0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
+        )
+        cand_h &= (both_h < 0.055)
+        fr_v = cv2.blur(tf, (1, L_sub))
+        both_v = np.maximum(
+            0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
+            0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
+        )
+        cand_v &= (both_v < 0.055)
+        if not cand_h.any() and not cand_v.any():
+            return hl_base, vl_base
+        p0_up = cv2.resize((p0_map > 0.42).astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST)
+        p0_dil = cv2.dilate(p0_up, np.ones((15, 15), np.uint8)) > 0
+        forbid = np.zeros((sh, sw), bool)
+        lm_base = cv2.dilate((hl_base | vl_base).astype(np.uint8), np.ones((5, 5), np.uint8))
+        nb_c, _, st_b, _ = cv2.connectedComponentsWithStats(lm_base, connectivity=8)
+        for kc in range(1, nb_c):
+            bx, by, bw_c, bh_c, _ = [int(v) for v in st_b[kc]]
+            if bw_c >= 2 * line_len and bh_c >= 28:
+                nh_r = int((hl_base[by:by + bh_c, bx:bx + bw_c].mean(1) >= 0.45).sum())
+                nv_r = int((vl_base[by:by + bh_c, bx:bx + bw_c].mean(0) >= 0.45).sum())
+                if nh_r >= 3 and nv_r >= 2:
+                    forbid[by:by + bh_c, bx:bx + bw_c] = True
+        allow = p0_dil & (~forbid)
+        return (hl_base | (cand_h & allow)), (vl_base | (cand_v & allow))
+
+    # 2解像度ワイド表: 背景粗さ(中央値 <= 3)のときのみ 4階調以上の明灰色細線・パステル境界を抽出(FAX/ハーフトーン紙面ノイズは棄却)
+    sm16 = sm.astype(np.int16)
+    sm_b5 = cv2.blur(sm, (5, 5)).astype(np.int16)
+    bg_rough = float(np.median(np.abs(sm16[::4, ::4] - sm_b5[::4, ::4])))
+    p0_bin = cv2.morphologyEx((p0_map > 0.24).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((17, 17), np.uint8))
+    np_c, lp_c, st_p, _ = cv2.connectedComponentsWithStats(p0_bin, connectivity=8)
+    p0_keep = np.zeros_like(p0_bin)
+    for kp in range(1, np_c):
+        px, py, pw, ph, parea = [int(v) for v in st_p[kp]]
+        if parea < 32:
+            continue
+        m_kp = (lp_c[py:py + ph, px:px + pw] == kp)
+        sub_p0 = p0_map[py:py + ph, px:px + pw]
+        if float(sub_p0[m_kp].max()) >= 0.55 and float(sub_p0[m_kp].mean()) >= 0.34:
+            if float(sub_p0.mean()) >= 0.30:
+                p0_keep[py:py + ph, px:px + pw] = 1
+            else:
+                p0_keep[py:py + ph, px:px + pw][m_kp] = 1
+    if not p0_keep.any():
+        return hl_base, vl_base
+
+    bg_h = cv2.medianBlur(sm, 9)
+    diff = np.maximum(0, bg_h.astype(np.int16) - sm16)
+    L_sub = max(3 * line_len, 96)
     thin = (diff >= 8).astype(np.uint8) * 255
     v_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((5, 1), np.uint8))
     h_char = cv2.morphologyEx(thin, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
     thin_h = thin & (~v_char)
     thin_v = thin & (~h_char)
-    L_sub = max(3 * line_len, 96)
     cl_h = cv2.morphologyEx(thin_h, cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
     cl_v = cv2.morphologyEx(thin_v, cv2.MORPH_CLOSE, np.ones((7, 1), np.uint8))
     cand_h = cv2.morphologyEx(cl_h, cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0
     cand_v = cv2.morphologyEx(cl_v, cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0
-    if not cand_h.any() and not cand_v.any():
-        return hl_base, vl_base
-    tf = (thin > 0).astype(np.float32)
-    fr_h = cv2.blur(tf, (L_sub, 1))
-    both_h = np.maximum(
-        0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
-        0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
-    )
-    cand_h &= (both_h < 0.055)
-    fr_v = cv2.blur(tf, (1, L_sub))
-    both_v = np.maximum(
-        0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
-        0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
-    )
-    cand_v &= (both_v < 0.055)
-    if not cand_h.any() and not cand_v.any():
-        return hl_base, vl_base
-    p0_up = cv2.resize((p0_map > 0.42).astype(np.uint8), (sw, sh), interpolation=cv2.INTER_NEAREST)
-    p0_dil = cv2.dilate(p0_up, np.ones((15, 15), np.uint8)) > 0
-    forbid = np.zeros((sh, sw), bool)
-    lm_base = cv2.dilate((hl_base | vl_base).astype(np.uint8), np.ones((5, 5), np.uint8))
-    nb_c, _, st_b, _ = cv2.connectedComponentsWithStats(lm_base, connectivity=8)
-    for kc in range(1, nb_c):
-        bx, by, bw_c, bh_c, _ = [int(v) for v in st_b[kc]]
-        if bw_c >= 2 * line_len and bh_c >= 28:
-            nh_r = int((hl_base[by:by + bh_c, bx:bx + bw_c].mean(1) >= 0.45).sum())
-            nv_r = int((vl_base[by:by + bh_c, bx:bx + bw_c].mean(0) >= 0.45).sum())
-            if nh_r >= 3 and nv_r >= 2:
-                forbid[by:by + bh_c, bx:bx + bw_c] = True
-    allow = p0_dil & (~forbid)
-    return (hl_base | (cand_h & allow)), (vl_base | (cand_v & allow))
+    if cand_h.any():
+        fr_h = cv2.blur((thin_h > 0).astype(np.float32), (L_sub, 1))
+        both_h = np.maximum(
+            0.5 * (np.roll(fr_h, -3, axis=0) + np.roll(fr_h, -5, axis=0)),
+            0.5 * (np.roll(fr_h, 3, axis=0) + np.roll(fr_h, 5, axis=0)),
+        )
+        cand_h &= (both_h < 0.060)
+    if cand_v.any():
+        fr_v = cv2.blur((thin_v > 0).astype(np.float32), (1, L_sub))
+        both_v = np.maximum(
+            0.5 * (np.roll(fr_v, -3, axis=1) + np.roll(fr_v, -5, axis=1)),
+            0.5 * (np.roll(fr_v, 3, axis=1) + np.roll(fr_v, 5, axis=1)),
+        )
+        cand_v &= (both_v < 0.060)
 
+    if bg_rough <= 3.0:
+        dark_ink = (sm16 < 168).astype(np.float32)
+        bg_up = np.maximum.reduce([np.roll(sm16, 2, axis=0), np.roll(sm16, 3, axis=0), np.roll(sm16, 4, axis=0)])
+        bg_dn = np.maximum.reduce([np.roll(sm16, -2, axis=0), np.roll(sm16, -3, axis=0), np.roll(sm16, -4, axis=0)])
+        val_h = np.minimum(bg_up, bg_dn) - sm16
+        h_hit = ((sm16 >= 175) & (val_h >= 4) & (val_h <= 52)).astype(np.uint8)
+        h_wide = cv2.morphologyEx(h_hit, cv2.MORPH_OPEN, np.ones((4, 1), np.uint8))
+        cont_h = cv2.morphologyEx(cv2.morphologyEx((h_hit & (~h_wide)) * 255, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8)), cv2.MORPH_OPEN, np.ones((1, L_sub), np.uint8)) > 0
+        if cont_h.any():
+            cont_h &= (cv2.blur(dark_ink, (L_sub, 1)) < 0.06)
+            cand_h |= cont_h
+
+        bg_lf = np.maximum.reduce([np.roll(sm16, 2, axis=1), np.roll(sm16, 3, axis=1), np.roll(sm16, 4, axis=1)])
+        bg_rt = np.maximum.reduce([np.roll(sm16, -2, axis=1), np.roll(sm16, -3, axis=1), np.roll(sm16, -4, axis=1)])
+        val_v = np.minimum(bg_lf, bg_rt) - sm16
+        v_hit = ((sm16 >= 175) & (val_v >= 4) & (val_v <= 52)).astype(np.uint8)
+        v_wide = cv2.morphologyEx(v_hit, cv2.MORPH_OPEN, np.ones((1, 5), np.uint8))
+        cont_v = cv2.morphologyEx(cv2.morphologyEx((v_hit & (~v_wide)) * 255, cv2.MORPH_CLOSE, np.ones((9, 1), np.uint8)), cv2.MORPH_OPEN, np.ones((L_sub, 1), np.uint8)) > 0
+        if cont_v.any():
+            cont_v &= (cv2.blur(dark_ink, (1, L_sub)) < 0.06)
+            cand_v |= cont_v
+
+    if not cand_h.any() and not cand_v.any():
+        return hl_base, vl_base
+    p0_up = cv2.resize(p0_keep, (sw, sh), interpolation=cv2.INTER_NEAREST)
+    p0_dil = cv2.dilate(p0_up, np.ones((15, 15), np.uint8)) > 0
+    forbid_box = np.zeros((sh, sw), bool)
+    if bg_rough > 3.0:
+        lm_base = cv2.dilate((hl_base | vl_base).astype(np.uint8), np.ones((5, 5), np.uint8))
+        nb_c, _, st_b, _ = cv2.connectedComponentsWithStats(lm_base, connectivity=8)
+        for kc in range(1, nb_c):
+            bx, by, bw_c, bh_c, _ = [int(v) for v in st_b[kc]]
+            if bw_c >= 2 * line_len and bh_c >= 28:
+                nh_r = int((hl_base[by:by + bh_c, bx:bx + bw_c].mean(1) >= 0.45).sum())
+                nv_r = int((vl_base[by:by + bh_c, bx:bx + bw_c].mean(0) >= 0.45).sum())
+                if nh_r >= 3 and nv_r >= 2:
+                    forbid_box[by:by + bh_c, bx:bx + bw_c] = True
+    forbid_h = forbid_box | (cv2.dilate(hl_base.astype(np.uint8), np.ones((9, 1), np.uint8)) > 0)
+    forbid_v = forbid_box | (cv2.dilate(vl_base.astype(np.uint8), np.ones((1, 9), np.uint8)) > 0)
+    return (hl_base | (cand_h & p0_dil & (~forbid_h))), (vl_base | (cand_v & p0_dil & (~forbid_v)))
 
 class TableFinder:
     def __init__(self, onnx, threads=2, long_side=1024, th_reg=0.5, th_sep=0.3, th_merge=0.25, min_area=400, min_mean=0.0, q=None, mix=None, lines=False, line_len=25, line_cov=0.6, min_lines=2, add_lines=True, grow=True, agree=0.6, grow_r=0.7, keep_cov=0.2, split=True, split_cov=0.25, deskew=True, max_skew=4.0, photo_dark=40, soft=True, noise_th=0.03, partial="c", part_tol=6, th_merge_ruled=None, speck=3, comp=True, comp_span=0.5, comp_sup=0.0, comp_cov=0.2, comp_force=True, th_merge_comp=None, comp_prow=False, model_reg=0.82, model_cols=2, comp_edge=10, part_noisy=0.7, side=0.35, soft_all=False, soft_frac=0.7, join_gap=45, join_al=8, join_reg=0.6, keep_sc=0.8, join_closed=True, photo_ring=True, norm=True, bin_c=12, flat=True, dark_abs=90, norm_model=False, norm_skew=True, noisy_edge=8, noisy_tol=2, join_h=True, bridge=0, unruled_chk=True):
@@ -140,17 +230,44 @@ class TableFinder:
         self.long, self.th_reg, self.th_sep, self.th_merge, self.min_area, self.min_mean = long_side, th_reg, th_sep, th_merge, min_area, min_mean; self.q = q
         self.t = 0.0
 
+    def _dual_longs(self, H, W, long_side):
+        req_long = self.long if long_side is None else int(long_side)
+        m_max, m_min = max(H, W), max(1, min(H, W))
+        if self.lines and m_max >= 1600 and m_max >= 1.65 * m_min:
+            line_long = min(m_max, max(req_long, min(2880, int(round(1120.0 * m_max / m_min)))))
+            net_long = min(req_long, 1440)
+            return line_long, net_long
+        return req_long, req_long
+
     def maps(self, g, long_side=None):
-        long_v = self.long if long_side is None else int(long_side)
-        H, W = g.shape[:2]; f = long_v / max(H, W)
+        H, W = g.shape[:2]
+        line_long, net_long = self._dual_longs(H, W, long_side)
+        self._dual_ratio = float(line_long) / float(max(net_long, 1))
+        f = line_long / max(H, W)
         sc = getattr(self, "_scache", None)
-        if sc is not None and sc[0] is g:
+        if sc is not None and sc[0] is g and sc[1].shape == (max(1, int(H * f)), max(1, int(W * f))):
             small, nsm = sc[1], sc[2]; self._scache = None
         else:
+            self._scache = None
             small = cv2.resize(g, (max(1, int(W * f)), max(1, int(H * f))), interpolation=cv2.INTER_AREA if f <= 1.0 else cv2.INTER_CUBIC); nsm = None
-        h, w = small.shape; hp, wp = (h + 31) // 32 * 32, (w + 31) // 32 * 32
+        h, w = small.shape
         self._small = small; self._nsm = (nsm if nsm is not None else self._normalize(small)) if self.lines else small
-        x = np.full((1, 1, hp, wp), 1.0, np.float32); x[0, 0, :h, :w] = (self._nsm if self.norm_model else small) / 255.0; t = time.time(); ps = [se.run(None, {"image": x})[0][0] for se in self.sess_all]; p = ps[0] if len(ps) == 1 else np.stack([sum(w[c] * q_[c] for w, q_ in zip(self.mix or [[1 / len(ps)] * 3] * len(ps), ps)) for c in range(3)]); self.t += time.time() - t; return p[:, :(h + 1) // 2, :(w + 1) // 2], f
+        if net_long != line_long:
+            fn = net_long / max(H, W)
+            sm_n = cv2.resize(self._nsm if self.norm_model else small, (max(1, int(W * fn)), max(1, int(H * fn))), interpolation=cv2.INTER_AREA)
+        else:
+            sm_n = self._nsm if self.norm_model else small
+        hn, wn = sm_n.shape; hp, wp = (hn + 31) // 32 * 32, (wn + 31) // 32 * 32
+        x = np.full((1, 1, hp, wp), 1.0, np.float32); x[0, 0, :hn, :wn] = sm_n / 255.0
+        t = time.time()
+        ps = [se.run(None, {"image": x})[0][0] for se in self.sess_all]
+        p = ps[0] if len(ps) == 1 else np.stack([sum(w_[c] * q_[c] for w_, q_ in zip(self.mix or [[1 / len(ps)] * 3] * len(ps), ps)) for c in range(3)])
+        self.t += time.time() - t
+        p = p[:, :(hn + 1) // 2, :(wn + 1) // 2]
+        th_p, tw_p = (h + 1) // 2, (w + 1) // 2
+        if p.shape[1:] != (th_p, tw_p):
+            p = np.stack([cv2.resize(p[c], (tw_p, th_p), interpolation=cv2.INTER_LINEAR) for c in range(3)], 0)
+        return p, f
 
     def _normalize(self, sm):
         if self.flat:
@@ -375,13 +492,18 @@ class TableFinder:
             er = self.noisy_edge if cid and self._noisy else 4
             if not ys or ys[0] - y0 > er: ys = [y0] + ys
             if y0 + bh - 1 - ys[-1] > er: ys = ys + [y0 + bh - 1]
-            # 濃色ヘッダ上端など外枠二重線で生じる高さ <=6 map-px (<=12px) の極薄空ストリップを吸収
+            # 濃色ヘッダ上端や外枠二重線で生じる <=6 map-px (<=12px) の極薄空ストリップを上下・左右とも吸収
             if len(ys) >= 3 and (ys[1] - ys[0]) <= 6:
                 ys = [ys[0]] + ys[2:]
             if len(ys) >= 3 and (ys[-1] - ys[-2]) <= 6:
                 ys = ys[:-2] + [ys[-1]]
             if not xs or xs[0] - x0 > eg: xs = [x0] + xs
             if x0 + bw - 1 - xs[-1] > eg: xs = xs + [x0 + bw - 1]
+            if cid and float(getattr(self, "_dual_ratio", 1.0)) > 1.1:
+                if len(xs) >= 3 and (xs[1] - xs[0]) <= 6:
+                    xs = [xs[0]] + xs[2:]
+                if len(xs) >= 3 and (xs[-1] - xs[-2]) <= 6:
+                    xs = xs[:-2] + [xs[-1]]
             if not cid and self.lines and not self._ruled.get(1):
                 xs = self._snap_unruled_cols(xs, x0, y0, bw, bh)
             self._P = P
@@ -413,8 +535,9 @@ class TableFinder:
                     if self.lines and self._vl[2 * s0:2 * s1, max(2 * x - 3, 0):2 * x + 4].max(1).mean() >= 0.5: continue
                     if cid and self.lines and y_all1 > y_all0:
                         col_solid = float(self._vl[y_all0:y_all1, max(2 * x - 3, 0):2 * x + 4].max(1).mean())
+                        col_bin = float(self._bin[y_all0:y_all1, max(2 * x - 2, 0):2 * x + 3].max(1).mean())
                         seg_ink = float(self._bin[2 * s0:2 * s1, max(2 * x - 2, 0):2 * x + 3].max(1).mean()) if 2 * s1 > 2 * s0 else 1.0
-                        if col_solid >= 0.45 and seg_ink <= 0.08:
+                        if col_solid >= 0.45 and col_bin >= 0.42 and seg_ink <= 0.08:
                             par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
                     if P[2, s0:s1, max(x - 1, 0):x + 2].max(1).mean() < tmc: par[fd(r * nc + c)] = fd(r * nc + c + 1)
             for c in range(nc):
@@ -424,8 +547,9 @@ class TableFinder:
                     if self.lines and self._hl[max(2 * y - 3, 0):2 * y + 4, 2 * s0:2 * s1].max(0).mean() >= 0.5: continue
                     if cid and self.lines and x_all1 > x_all0:
                         row_solid = float(self._hl[max(2 * y - 3, 0):2 * y + 4, x_all0:x_all1].max(0).mean())
+                        row_bin = float(self._bin[max(2 * y - 2, 0):2 * y + 3, x_all0:x_all1].max(0).mean())
                         seg_ink = float(self._bin[max(2 * y - 2, 0):2 * y + 3, 2 * s0:2 * s1].max(0).mean()) if 2 * s1 > 2 * s0 else 1.0
-                        if row_solid >= 0.45 and seg_ink <= 0.08:
+                        if row_solid >= 0.45 and row_bin >= 0.42 and seg_ink <= 0.08:
                             par[fd(r * nc + c)] = fd((r + 1) * nc + c); continue
                     if P[1, max(y - 1, 0):y + 2, s0:s1].max(0).mean() < tmr: par[fd(r * nc + c)] = fd((r + 1) * nc + c)
             grp = {}
@@ -561,6 +685,9 @@ class TableFinder:
             sub_l = lab[yb:yb + hb, xb:xb + wb]; sub_l[sub_l == b_] = a_
             x0_, y0_ = min(xa, xb), min(ya, yb); st[a_][:4] = (x0_, y0_, max(xa + wa, xb + wb) - x0_, max(ya + ha, yb + hb) - y0_); dead.add(b_)
         if self.join_gap:
+            sh_l = lab.shape[0]
+            al_eff = max(self.join_al, int(round(self.join_al * sh_l / 720.0)))
+            gap_eff = max(self.join_gap, int(round(self.join_gap * sh_l / 720.0)))
             cs = sorted((i for i in range(1, n) if st[i][2] >= 2 * self.line_len and st[i][3] >= 8), key=lambda i: st[i][1]); done = False
             while not done:
                 done = True
@@ -568,10 +695,27 @@ class TableFinder:
                     for b_ in cs:
                         if a_ == b_ or a_ in dead or b_ in dead: continue
                         xa, ya, wa, ha = st[a_][:4]; xb, yb, wb, hb = st[b_][:4]; gap = yb - (ya + ha)
-                        if not (-6 <= gap <= self.join_gap and abs(xa - xb) <= self.join_al and abs(xa + wa - xb - wb) <= self.join_al): continue
-                        if gap > 3 and self.join_closed and self._hl[max(ya + ha - 5, 0):ya + ha, xa:xa + wa].max(0).mean() >= 0.7 and self._hl[yb:yb + 5, xb:xb + wb].max(0).mean() >= 0.7: continue
-                        if gap > 2 and P[0, (ya + ha) // 2:max(yb // 2, (ya + ha) // 2 + 1), max(xa, xb) // 2:min(xa + wa, xb + wb) // 2].mean() < self.join_reg: continue
+                        if not (-6 <= gap <= gap_eff and abs(xa - xb) <= al_eff and abs(xa + wa - xb - wb) <= al_eff): continue
+                        is_band_hdr = (float(getattr(self, "_dual_ratio", 1.0)) > 1.1) and (min(ha, hb) <= max(44, sh_l // 16)) and (gap <= max(10, sh_l // 90))
+                        if not is_band_hdr and gap > 3 and self.join_closed and self._hl[max(ya + ha - 5, 0):ya + ha, xa:xa + wa].max(0).mean() >= 0.7 and self._hl[yb:yb + 5, xb:xb + wb].max(0).mean() >= 0.7: continue
+                        if gap > 2 and not is_band_hdr and P[0, (ya + ha) // 2:max(yb // 2, (ya + ha) // 2 + 1), max(xa, xb) // 2:min(xa + wa, xb + wb) // 2].mean() < self.join_reg: continue
                         merge(a_, b_); done = False
+        # 2解像度ワイド表で外枠または表本体に85%以上内包される内部罫線コンポーネントを同一 cid に統合し、self._lab マスク欠落を防ぐ
+        big_cs = [i for i in range(1, n) if i not in dead and st[i][2] >= 2 * self.line_len and st[i][3] >= self.line_len] if float(getattr(self, "_dual_ratio", 1.0)) > 1.1 else []
+        for a_ in big_cs:
+            if a_ in dead:
+                continue
+            xa, ya, wa, ha = st[a_][:4]
+            for b_ in range(1, n):
+                if b_ == a_ or b_ in dead:
+                    continue
+                xb, yb, wb, hb = st[b_][:4]
+                if wb * hb > wa * ha:
+                    continue
+                iw = max(0, min(xa + wa + 4, xb + wb) - max(xa - 4, xb))
+                ih = max(0, min(ya + ha + 4, yb + hb) - max(ya - 4, yb))
+                if iw * ih >= 0.85 * max(1, wb * hb):
+                    merge(a_, b_)
         if self.join_gap and self.join_h:
             cs = sorted((i for i in range(1, n) if i not in dead and st[i][3] >= 3 * self.line_len and st[i][2] >= 8), key=lambda i: st[i][0]); done = False
             while not done:
@@ -643,25 +787,50 @@ class TableFinder:
 
     def _by_lines(self, ps, x0, y0, bw, bh, axis):
         X0, Y0, X1, Y1 = 2 * x0, 2 * y0, 2 * (x0 + bw), 2 * (y0 + bh)
-        if axis == 1: cov = self._vl[Y0:Y1, X0:X1].mean(0)
-        else: cov = self._hl[Y0:Y1, X0:X1].mean(1)
+        if axis == 1:
+            sub_m = self._vl[Y0:Y1, X0:X1]
+            raw = sub_m.mean(0)
+            cov = (sub_m | np.pad(sub_m[:, 1:], ((0, 0), (0, 1))) | np.pad(sub_m[:, :-1], ((0, 0), (1, 0)))).mean(0) if sub_m.shape[1] >= 3 else raw
+        else:
+            sub_m = self._hl[Y0:Y1, X0:X1]
+            raw = sub_m.mean(1)
+            cov = (sub_m | np.pad(sub_m[1:, :], ((0, 1), (0, 0))) | np.pad(sub_m[:-1, :], ((1, 0), (0, 0)))).mean(1) if sub_m.shape[0] >= 3 else raw
         n = len(cov)
         if n < 8: return ps
-        raw = cov; cov = np.maximum.reduce([cov, np.r_[cov[1:], 0], np.r_[0, cov[:-1]]]); on = cov >= self.line_cov; ln = []; i = 0
+        on = cov >= self.line_cov; ln = []; i = 0
         while i < n:
             if on[i]:
                 j = i
                 while j + 1 < n and on[j + 1]: j += 1
-                ln.append((i + j) / 2 / 2 + (x0 if axis == 1 else y0)); i = j + 1
+                w_sl = raw[i:j + 1]
+                w_sum = float(w_sl.sum())
+                c_idx = float((np.arange(i, j + 1, dtype=np.float32) * w_sl).sum() / w_sum) if w_sum > 0 else (i + j) / 2.0
+                ln.append(c_idx / 2.0 + (x0 if axis == 1 else y0)); i = j + 1
             else: i += 1
         a0 = x0 if axis == 1 else y0; a1 = a0 + (bw if axis == 1 else bh); inner = [v for v in ln if a0 + 4 < v < a1 - 4]
         pin = [p for p in ps if a0 + 4 < p < a1 - 4]
         if not getattr(self, "_force", False) and (len(inner) < self.min_lines or len(inner) < self.agree * len(pin)): return ps
         self._ruled[axis] = True
-        near = lambda p: float(raw[max(2 * (p - a0) - 6, 0):2 * (p - a0) + 7].max(initial=0))
+        dr = float(getattr(self, "_dual_ratio", 1.0))
+        snap_tol = max(3, int(round(4.0 * dr))) if dr > 1.1 else 3
+        near = lambda p: float(cov[max(2 * (p - a0) - 6, 0):2 * (p - a0) + 7].max(initial=0))
         P_ = self._P; full = lambda p: float((P_[2, y0:y0 + bh, max(p - 1, 0):p + 2].max(1) if axis == 1 else P_[1, max(p - 1, 0):p + 2, x0:x0 + bw].max(0)).mean())
-        keep = [p for p in ps if any(abs(p - v) <= 3 for v in ln) or not (a0 + 4 < p < a1 - 4) or near(p) >= self.keep_cov or (axis == 0 and full(p) >= self.keep_sc)]
-        if self.add_lines: keep += [int(round(v)) for v in inner if all(abs(p - v) > 3 for p in keep)]
+        keep = []
+        for p in ps:
+            close_v = [v for v in ln if abs(p - v) <= snap_tol]
+            if close_v:
+                v_best = min(close_v, key=lambda v: abs(p - v))
+                sv = int(round(v_best)) if (a0 + 4 < v_best < a1 - 4) else p
+                if all(abs(q - sv) > 3 for q in keep):
+                    keep.append(sv)
+            elif not (a0 + 4 < p < a1 - 4) or near(p) >= self.keep_cov or (axis == 0 and full(p) >= self.keep_sc):
+                if all(abs(q - p) > 3 for q in keep):
+                    keep.append(p)
+        if self.add_lines:
+            for v in inner:
+                rv = int(round(v))
+                if all(abs(p - v) > snap_tol for p in keep):
+                    keep.append(rv)
         return sorted(keep)
 
     def oriented(self, bgr, side=False, up=False, long_side=None):
@@ -865,14 +1034,32 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
     return out
 
 
-def _read_cell_crops(crops, reader, code=None):
+def _read_cell_crops(crops, reader, code=None, second=None):
     if not crops:
         return [], np.zeros(0, np.float32)
-    texts, confs = reader(crops)
+    texts, confs, raw_r = reader.run(crops)
     texts = list(texts)
     confs = np.array(confs, dtype=np.float32)
+    if second is not None and len(texts):
+        from checks import _want_fp32_second, _accept_fp32_second
+        need_s = []
+        mcs = []
+        for i, txt in enumerate(texts):
+            nb = raw_r[i][0] > 0
+            mc_i = float(raw_r[i][1][nb].min()) if nb.any() else 0.0
+            mcs.append(mc_i)
+            if _want_fp32_second(txt, mc_i, 0.72):
+                need_s.append(i)
+        if need_s:
+            s_txts, s_cfs, s_raws = second.run([crops[i] for i in need_s])
+            for i, stxt, scf, srw in zip(need_s, s_txts, s_cfs, s_raws):
+                nb_s = srw[0] > 0
+                mc_s = float(srw[1][nb_s].min()) if nb_s.any() else 0.0
+                if _accept_fp32_second(texts[i], float(confs[i]), mcs[i], stxt, float(scf), mc_s):
+                    texts[i] = stxt
+                    confs[i] = float(scf)
+                    raw_r[i] = srw
     if code is not None and len(texts):
-        raw_r = getattr(reader, "raw", None)
         elig = []
         for i, (txt, cf) in enumerate(zip(texts, confs)):
             if raw_r and i < len(raw_r):
@@ -895,7 +1082,7 @@ def _read_cell_crops(crops, reader, code=None):
     return texts, confs
 
 
-def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None):
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None):
     """Cross-cell分割・罫線除去再読み取り・空白セル補完・印影のみ空欄幻覚防止・空方眼/単行印影枠除外を含む共通表セル構築。"""
     if not tables:
         return []
@@ -1056,7 +1243,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
 
         if cands:
-            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code)
+            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code, second=second)
             grouped = {}
             for (ti, r0, c0, mode, orig_cf, q_b, _), txt, cf in zip(cands, texts, confs):
                 txt = (txt or "").strip()

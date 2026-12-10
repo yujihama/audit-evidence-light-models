@@ -257,6 +257,38 @@ where
     }
 }
 
+fn resize_bilinear_f32_plane(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    if dw == 0 || dh == 0 || sw == 0 || sh == 0 {
+        return vec![0.0; dw * dh];
+    }
+    let sx_scale = sw as f64 / dw as f64;
+    let sy_scale = sh as f64 / dh as f64;
+    let mut out = vec![0.0f32; dw * dh];
+    for dy in 0..dh {
+        let fy_c = ((dy as f64 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh - 1) as f64);
+        let y0 = fy_c.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = (fy_c - y0 as f64) as f32;
+        for dx in 0..dw {
+            let fx_c = ((dx as f64 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw - 1) as f64);
+            let x0 = fx_c.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = (fx_c - x0 as f64) as f32;
+            let v00 = src[y0 * sw + x0];
+            let v10 = src[y0 * sw + x1];
+            let v01 = src[y1 * sw + x0];
+            let v11 = src[y1 * sw + x1];
+            let v0 = v00 + wx * (v10 - v00);
+            let v1 = v01 + wx * (v11 - v01);
+            out[dy * dw + dx] = v0 + wy * (v1 - v0);
+        }
+    }
+    out
+}
+
 fn subtle_and_dashed_lines<F>(
     sm: &GrayImage,
     hl_base: &[bool],
@@ -272,9 +304,181 @@ where
 {
     let sw = sm.w;
     let sh = sm.h;
-    if pmax < 0.45 || sw < 18 || sh < 18 {
+    if pmax < 0.45 || sw < 18 || sh < 18 || mh == 0 || mw == 0 {
         return (hl_base.to_vec(), vl_base.to_vec());
     }
+    let is_dual_wide = sw >= 1600 && (sw as f32) >= 1.65 * (sh as f32);
+    if !is_dual_wide {
+        let bg_h = median_blur_u8(sm, 9);
+        let mut thin = vec![0u8; sw * sh];
+        for i in 0..sw * sh {
+            if bg_h.data[i].saturating_sub(sm.data[i]) >= 8 {
+                thin[i] = 255;
+            }
+        }
+        let l_sub = (3 * line_len).max(96);
+        let v_char = morph_open_bin(&thin, sw, sh, 1, 5);
+        let h_char = morph_open_bin(&thin, sw, sh, 5, 1);
+        let thin_h: Vec<u8> = (0..sw * sh).map(|i| if thin[i] > 0 && v_char[i] == 0 { 255 } else { 0 }).collect();
+        let thin_v: Vec<u8> = (0..sw * sh).map(|i| if thin[i] > 0 && h_char[i] == 0 { 255 } else { 0 }).collect();
+        let cl_h = morph_close_bin(&thin_h, sw, sh, 7, 1);
+        let cl_v = morph_close_bin(&thin_v, sw, sh, 1, 7);
+        let open_h = morph_open_bin(&cl_h, sw, sh, l_sub, 1);
+        let open_v = morph_open_bin(&cl_v, sw, sh, 1, l_sub);
+        if !open_h.iter().any(|&v| v > 0) && !open_v.iter().any(|&v| v > 0) {
+            return (hl_base.to_vec(), vl_base.to_vec());
+        }
+        let tf: Vec<f32> = thin.iter().map(|&v| if v > 0 { 1.0 } else { 0.0 }).collect();
+        let fr_h = blur_box_f32(&tf, sw, sh, l_sub, 1);
+        let fr_v = blur_box_f32(&tf, sw, sh, 1, l_sub);
+        let mut cand_h = vec![false; sw * sh];
+        let mut cand_v = vec![false; sw * sh];
+        for y in 0..sh {
+            let yn3 = (y + sh - 3) % sh;
+            let yn5 = (y + sh - 5) % sh;
+            let yp3 = (y + 3) % sh;
+            let yp5 = (y + 5) % sh;
+            for x in 0..sw {
+                let idx = y * sw + x;
+                if open_h[idx] > 0 {
+                    let top_s = 0.5 * (fr_h[yn3 * sw + x] + fr_h[yn5 * sw + x]);
+                    let bot_s = 0.5 * (fr_h[yp3 * sw + x] + fr_h[yp5 * sw + x]);
+                    if top_s.max(bot_s) < 0.055 {
+                        cand_h[idx] = true;
+                    }
+                }
+                if open_v[idx] > 0 {
+                    let lft_s = 0.5 * (fr_v[y * sw + (x + sw - 3) % sw] + fr_v[y * sw + (x + sw - 5) % sw]);
+                    let rgt_s = 0.5 * (fr_v[y * sw + (x + 3) % sw] + fr_v[y * sw + (x + 5) % sw]);
+                    if lft_s.max(rgt_s) < 0.055 {
+                        cand_v[idx] = true;
+                    }
+                }
+            }
+        }
+        if !cand_h.iter().any(|&v| v) && !cand_v.iter().any(|&v| v) {
+            return (hl_base.to_vec(), vl_base.to_vec());
+        }
+        let mut p0_up = vec![0u8; sw * sh];
+        for y in 0..sh {
+            let mr = (y * mh / sh).min(mh.saturating_sub(1));
+            for x in 0..sw {
+                let mc = (x * mw / sw).min(mw.saturating_sub(1));
+                if p_at(0, mr, mc) > 0.42 {
+                    p0_up[y * sw + x] = 255;
+                }
+            }
+        }
+        let p0_dil = dilate_rect_bin(&p0_up, sw, sh, 15, 15);
+        let mut forbid = vec![false; sw * sh];
+        let base_u: Vec<u8> = (0..sw * sh).map(|i| if hl_base[i] || vl_base[i] { 255 } else { 0 }).collect();
+        let lm_base = dilate_rect_bin(&base_u, sw, sh, 5, 5);
+        let (nbc, _, stb) = connected_components_8(&lm_base, sw, sh);
+        for kc in 1..nbc {
+            let [bx_i, by_i, bwc_i, bhc_i, _] = stb[kc];
+            let (bx, by, bwc, bhc) = (bx_i as usize, by_i as usize, bwc_i as usize, bhc_i as usize);
+            if bwc >= 2 * line_len && bhc >= 28 {
+                let nh_r = (by..by + bhc)
+                    .filter(|&yy| (bx..bx + bwc).filter(|&xx| hl_base[yy * sw + xx]).count() as f32 / bwc as f32 >= 0.45)
+                    .count();
+                let nv_r = (bx..bx + bwc)
+                    .filter(|&xx| (by..by + bhc).filter(|&yy| vl_base[yy * sw + xx]).count() as f32 / bhc as f32 >= 0.45)
+                    .count();
+                if nh_r >= 3 && nv_r >= 2 {
+                    for yy in by..(by + bhc).min(sh) {
+                        for xx in bx..(bx + bwc).min(sw) {
+                            forbid[yy * sw + xx] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut hl_out = hl_base.to_vec();
+        let mut vl_out = vl_base.to_vec();
+        for i in 0..sw * sh {
+            if p0_dil[i] > 0 && !forbid[i] {
+                if cand_h[i] {
+                    hl_out[i] = true;
+                }
+                if cand_v[i] {
+                    vl_out[i] = true;
+                }
+            }
+        }
+        return (hl_out, vl_out);
+    }
+
+    // Dual-resolution wide table: estimate background roughness on 4x4 grid to gate 4-level light-gray valley extractor
+    let sm_f: Vec<f32> = sm.data.iter().map(|&v| v as f32).collect();
+    let sm_b5 = blur_box_f32(&sm_f, sw, sh, 5, 5);
+    let mut diffs_sub = Vec::with_capacity((sw / 4 + 1) * (sh / 4 + 1));
+    for y in (0..sh).step_by(4) {
+        for x in (0..sw).step_by(4) {
+            let idx = y * sw + x;
+            diffs_sub.push((sm.data[idx] as f32 - sm_b5[idx].round()).abs());
+        }
+    }
+    diffs_sub.sort_by(|a, b| a.total_cmp(b));
+    let bg_rough = if diffs_sub.is_empty() { 0.0 } else { diffs_sub[diffs_sub.len() / 2] };
+
+    let mut p0_raw = vec![0u8; mw * mh];
+    for r in 0..mh {
+        for c in 0..mw {
+            if p_at(0, r, c) > 0.24 {
+                p0_raw[r * mw + c] = 255;
+            }
+        }
+    }
+    let p0_bin = morph_close_bin(&p0_raw, mw, mh, 17, 17);
+    let (npc, lpc, stp) = connected_components_8(&p0_bin, mw, mh);
+    let mut p0_keep = vec![0u8; mw * mh];
+    let mut any_p0 = false;
+    for kp in 1..npc {
+        let [px_i, py_i, pw_i, ph_i, parea] = stp[kp];
+        if parea < 32 {
+            continue;
+        }
+        let (px, py, pw, ph) = (px_i as usize, py_i as usize, pw_i as usize, ph_i as usize);
+        let mut comp_max = 0.0f32;
+        let mut comp_sum = 0.0f64;
+        let mut comp_n = 0usize;
+        let mut box_sum = 0.0f64;
+        for rr in py..(py + ph).min(mh) {
+            for cc in px..(px + pw).min(mw) {
+                let pv = p_at(0, rr, cc);
+                box_sum += pv as f64;
+                if lpc[rr * mw + cc] == kp as i32 {
+                    comp_max = comp_max.max(pv);
+                    comp_sum += pv as f64;
+                    comp_n += 1;
+                }
+            }
+        }
+        let comp_mean = (comp_sum / comp_n.max(1) as f64) as f32;
+        let box_mean = (box_sum / (pw * ph).max(1) as f64) as f32;
+        if comp_max >= 0.55 && comp_mean >= 0.34 {
+            any_p0 = true;
+            if box_mean >= 0.30 {
+                for rr in py..(py + ph).min(mh) {
+                    for cc in px..(px + pw).min(mw) {
+                        p0_keep[rr * mw + cc] = 255;
+                    }
+                }
+            } else {
+                for rr in py..(py + ph).min(mh) {
+                    for cc in px..(px + pw).min(mw) {
+                        if lpc[rr * mw + cc] == kp as i32 {
+                            p0_keep[rr * mw + cc] = 255;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !any_p0 {
+        return (hl_base.to_vec(), vl_base.to_vec());
+    }
+
     let bg_h = median_blur_u8(sm, 9);
     let mut thin = vec![0u8; sw * sh];
     for i in 0..sw * sh {
@@ -282,50 +486,115 @@ where
             thin[i] = 255;
         }
     }
+    let l_sub = (3 * line_len).max(96);
     let v_char = morph_open_bin(&thin, sw, sh, 1, 5);
     let h_char = morph_open_bin(&thin, sw, sh, 5, 1);
     let thin_h: Vec<u8> = (0..sw * sh).map(|i| if thin[i] > 0 && v_char[i] == 0 { 255 } else { 0 }).collect();
     let thin_v: Vec<u8> = (0..sw * sh).map(|i| if thin[i] > 0 && h_char[i] == 0 { 255 } else { 0 }).collect();
-    let l_sub = (3 * line_len).max(96);
     let cl_h = morph_close_bin(&thin_h, sw, sh, 7, 1);
     let cl_v = morph_close_bin(&thin_v, sw, sh, 1, 7);
     let open_h = morph_open_bin(&cl_h, sw, sh, l_sub, 1);
     let open_v = morph_open_bin(&cl_v, sw, sh, 1, l_sub);
-    if !open_h.iter().any(|&v| v > 0) && !open_v.iter().any(|&v| v > 0) {
-        return (hl_base.to_vec(), vl_base.to_vec());
-    }
-    let tf: Vec<f32> = thin.iter().map(|&v| if v > 0 { 1.0 } else { 0.0 }).collect();
-    let fr_h = blur_box_f32(&tf, sw, sh, l_sub, 1);
-    let fr_v = blur_box_f32(&tf, sw, sh, 1, l_sub);
     let mut cand_h = vec![false; sw * sh];
     let mut cand_v = vec![false; sw * sh];
-    let mut any_cand = false;
-    for y in 0..sh {
-        let yn3 = (y + sh - 3) % sh;
-        let yn5 = (y + sh - 5) % sh;
-        let yp3 = (y + 3) % sh;
-        let yp5 = (y + 5) % sh;
-        for x in 0..sw {
-            let idx = y * sw + x;
-            if open_h[idx] > 0 {
-                let top_s = 0.5 * (fr_h[yn3 * sw + x] + fr_h[yn5 * sw + x]);
-                let bot_s = 0.5 * (fr_h[yp3 * sw + x] + fr_h[yp5 * sw + x]);
-                if top_s.max(bot_s) < 0.055 {
-                    cand_h[idx] = true;
-                    any_cand = true;
-                }
-            }
-            if open_v[idx] > 0 {
-                let lft_s = 0.5 * (fr_v[y * sw + (x + sw - 3) % sw] + fr_v[y * sw + (x + sw - 5) % sw]);
-                let rgt_s = 0.5 * (fr_v[y * sw + (x + 3) % sw] + fr_v[y * sw + (x + 5) % sw]);
-                if lft_s.max(rgt_s) < 0.055 {
-                    cand_v[idx] = true;
-                    any_cand = true;
+    if open_h.iter().any(|&v| v > 0) {
+        let tf_h: Vec<f32> = thin_h.iter().map(|&v| if v > 0 { 1.0 } else { 0.0 }).collect();
+        let fr_h = blur_box_f32(&tf_h, sw, sh, l_sub, 1);
+        for y in 0..sh {
+            let yn3 = (y + sh - 3) % sh;
+            let yn5 = (y + sh - 5) % sh;
+            let yp3 = (y + 3) % sh;
+            let yp5 = (y + 5) % sh;
+            for x in 0..sw {
+                let idx = y * sw + x;
+                if open_h[idx] > 0 {
+                    let top_s = 0.5 * (fr_h[yn3 * sw + x] + fr_h[yn5 * sw + x]);
+                    let bot_s = 0.5 * (fr_h[yp3 * sw + x] + fr_h[yp5 * sw + x]);
+                    if top_s.max(bot_s) < 0.060 {
+                        cand_h[idx] = true;
+                    }
                 }
             }
         }
     }
-    if !any_cand {
+    if open_v.iter().any(|&v| v > 0) {
+        let tf_v: Vec<f32> = thin_v.iter().map(|&v| if v > 0 { 1.0 } else { 0.0 }).collect();
+        let fr_v = blur_box_f32(&tf_v, sw, sh, 1, l_sub);
+        for y in 0..sh {
+            for x in 0..sw {
+                let idx = y * sw + x;
+                if open_v[idx] > 0 {
+                    let lft_s = 0.5 * (fr_v[y * sw + (x + sw - 3) % sw] + fr_v[y * sw + (x + sw - 5) % sw]);
+                    let rgt_s = 0.5 * (fr_v[y * sw + (x + 3) % sw] + fr_v[y * sw + (x + 5) % sw]);
+                    if lft_s.max(rgt_s) < 0.060 {
+                        cand_v[idx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if bg_rough <= 3.0 {
+        let dark_ink: Vec<f32> = sm.data.iter().map(|&v| if v < 168 { 1.0 } else { 0.0 }).collect();
+        let mut h_hit = vec![0u8; sw * sh];
+        let mut v_hit = vec![0u8; sw * sh];
+        for y in 0..sh {
+            let ym2 = (y + sh - 2) % sh;
+            let ym3 = (y + sh - 3) % sh;
+            let ym4 = (y + sh - 4) % sh;
+            let yp2 = (y + 2) % sh;
+            let yp3 = (y + 3) % sh;
+            let yp4 = (y + 4) % sh;
+            for x in 0..sw {
+                let idx = y * sw + x;
+                let sv = sm.data[idx] as i16;
+                if sv >= 175 {
+                    let bg_up = (sm.data[ym2 * sw + x].max(sm.data[ym3 * sw + x]).max(sm.data[ym4 * sw + x])) as i16;
+                    let bg_dn = (sm.data[yp2 * sw + x].max(sm.data[yp3 * sw + x]).max(sm.data[yp4 * sw + x])) as i16;
+                    let vh = bg_up.min(bg_dn) - sv;
+                    if (4..=52).contains(&vh) {
+                        h_hit[idx] = 255;
+                    }
+                    let xm2 = (x + sw - 2) % sw;
+                    let xm3 = (x + sw - 3) % sw;
+                    let xm4 = (x + sw - 4) % sw;
+                    let xp2 = (x + 2) % sw;
+                    let xp3 = (x + 3) % sw;
+                    let xp4 = (x + 4) % sw;
+                    let bg_lf = (sm.data[y * sw + xm2].max(sm.data[y * sw + xm3]).max(sm.data[y * sw + xm4])) as i16;
+                    let bg_rt = (sm.data[y * sw + xp2].max(sm.data[y * sw + xp3]).max(sm.data[y * sw + xp4])) as i16;
+                    let vv = bg_lf.min(bg_rt) - sv;
+                    if (4..=52).contains(&vv) {
+                        v_hit[idx] = 255;
+                    }
+                }
+            }
+        }
+        let h_wide = morph_open_bin(&h_hit, sw, sh, 1, 4);
+        let h_nar: Vec<u8> = (0..sw * sh).map(|i| if h_hit[i] > 0 && h_wide[i] == 0 { 255 } else { 0 }).collect();
+        let cont_h_o = morph_open_bin(&morph_close_bin(&h_nar, sw, sh, 9, 1), sw, sh, l_sub, 1);
+        if cont_h_o.iter().any(|&v| v > 0) {
+            let dk_h = blur_box_f32(&dark_ink, sw, sh, l_sub, 1);
+            for i in 0..sw * sh {
+                if cont_h_o[i] > 0 && dk_h[i] < 0.06 {
+                    cand_h[i] = true;
+                }
+            }
+        }
+        let v_wide = morph_open_bin(&v_hit, sw, sh, 5, 1);
+        let v_nar: Vec<u8> = (0..sw * sh).map(|i| if v_hit[i] > 0 && v_wide[i] == 0 { 255 } else { 0 }).collect();
+        let cont_v_o = morph_open_bin(&morph_close_bin(&v_nar, sw, sh, 1, 9), sw, sh, 1, l_sub);
+        if cont_v_o.iter().any(|&v| v > 0) {
+            let dk_v = blur_box_f32(&dark_ink, sw, sh, 1, l_sub);
+            for i in 0..sw * sh {
+                if cont_v_o[i] > 0 && dk_v[i] < 0.06 {
+                    cand_v[i] = true;
+                }
+            }
+        }
+    }
+
+    if !cand_h.iter().any(|&v| v) && !cand_v.iter().any(|&v| v) {
         return (hl_base.to_vec(), vl_base.to_vec());
     }
     let mut p0_up = vec![0u8; sw * sh];
@@ -333,50 +602,53 @@ where
         let mr = (y / 2).min(mh.saturating_sub(1));
         for x in 0..sw {
             let mc = (x / 2).min(mw.saturating_sub(1));
-            if p_at(0, mr, mc) > 0.42 {
-                p0_up[y * sw + x] = 255;
-            }
+            p0_up[y * sw + x] = p0_keep[mr * mw + mc];
         }
     }
     let p0_dil = dilate_rect_bin(&p0_up, sw, sh, 15, 15);
-    let mut forbid = vec![false; sw * sh];
-    let base_u: Vec<u8> = (0..sw * sh).map(|i| if hl_base[i] || vl_base[i] { 255 } else { 0 }).collect();
-    let lm_base = dilate_rect_bin(&base_u, sw, sh, 5, 5);
-    let (nbc, _, stb) = connected_components_8(&lm_base, sw, sh);
-    for kc in 1..nbc {
-        let [bx_i, by_i, bwc_i, bhc_i, _] = stb[kc];
-        let (bx, by, bwc, bhc) = (bx_i as usize, by_i as usize, bwc_i as usize, bhc_i as usize);
-        if bwc >= 2 * line_len && bhc >= 28 {
-            let nh_r = (by..by + bhc)
-                .filter(|&yy| (bx..bx + bwc).filter(|&xx| hl_base[yy * sw + xx]).count() as f32 / bwc as f32 >= 0.45)
-                .count();
-            let nv_r = (bx..bx + bwc)
-                .filter(|&xx| (by..by + bhc).filter(|&yy| vl_base[yy * sw + xx]).count() as f32 / bhc as f32 >= 0.45)
-                .count();
-            if nh_r >= 3 && nv_r >= 2 {
-                for yy in by..(by + bhc).min(sh) {
-                    for xx in bx..(bx + bwc).min(sw) {
-                        forbid[yy * sw + xx] = true;
+    let mut forbid_box = vec![false; sw * sh];
+    if bg_rough > 3.0 {
+        let base_u: Vec<u8> = (0..sw * sh).map(|i| if hl_base[i] || vl_base[i] { 255 } else { 0 }).collect();
+        let lm_base = dilate_rect_bin(&base_u, sw, sh, 5, 5);
+        let (nbc, _, stb) = connected_components_8(&lm_base, sw, sh);
+        for kc in 1..nbc {
+            let [bx_i, by_i, bwc_i, bhc_i, _] = stb[kc];
+            let (bx, by, bwc, bhc) = (bx_i as usize, by_i as usize, bwc_i as usize, bhc_i as usize);
+            if bwc >= 2 * line_len && bhc >= 28 {
+                let nh_r = (by..by + bhc)
+                    .filter(|&yy| (bx..bx + bwc).filter(|&xx| hl_base[yy * sw + xx]).count() as f32 / bwc as f32 >= 0.45)
+                    .count();
+                let nv_r = (bx..bx + bwc)
+                    .filter(|&xx| (by..by + bhc).filter(|&yy| vl_base[yy * sw + xx]).count() as f32 / bhc as f32 >= 0.45)
+                    .count();
+                if nh_r >= 3 && nv_r >= 2 {
+                    for yy in by..(by + bhc).min(sh) {
+                        for xx in bx..(bx + bwc).min(sw) {
+                            forbid_box[yy * sw + xx] = true;
+                        }
                     }
                 }
             }
         }
     }
+    let hl_u: Vec<u8> = hl_base.iter().map(|&v| if v { 255 } else { 0 }).collect();
+    let vl_u: Vec<u8> = vl_base.iter().map(|&v| if v { 255 } else { 0 }).collect();
+    let forbid_h = dilate_rect_bin(&hl_u, sw, sh, 1, 9);
+    let forbid_v = dilate_rect_bin(&vl_u, sw, sh, 9, 1);
     let mut hl_out = hl_base.to_vec();
     let mut vl_out = vl_base.to_vec();
     for i in 0..sw * sh {
-        if p0_dil[i] > 0 && !forbid[i] {
-            if cand_h[i] {
+        if p0_dil[i] > 0 && !forbid_box[i] {
+            if cand_h[i] && forbid_h[i] == 0 {
                 hl_out[i] = true;
             }
-            if cand_v[i] {
+            if cand_v[i] && forbid_v[i] == 0 {
                 vl_out[i] = true;
             }
         }
     }
     (hl_out, vl_out)
 }
-
 pub struct TableFinder {
     pub sess: Arc<Session>,
     #[allow(dead_code)]
@@ -701,14 +973,27 @@ impl TableFinder {
         self.find_tables_with_long(g, self.long_side as usize)
     }
 
+    fn dual_longs(&self, h: usize, w: usize, long_side: usize) -> (usize, usize) {
+        let m_max = h.max(w);
+        let m_min = h.min(w).max(1);
+        if self.lines && m_max >= 1600 && (m_max as f32) >= 1.65 * (m_min as f32) {
+            let target_l = ((1120.0f32 * m_max as f32 / m_min as f32).round() as usize).min(2880);
+            let line_long = long_side.max(target_l).min(m_max);
+            let net_long = long_side.min(1440);
+            return (line_long, net_long);
+        }
+        (long_side, long_side)
+    }
+
     pub fn find_tables_with_long(&self, g: &GrayImage, long_side: usize) -> Result<(Vec<RawTable>, TableInfoJson), String> {
-        let (angle, cache) = self.estimate_skew(g, long_side);
+        let (line_long, net_long) = self.dual_longs(g.h, g.w, long_side);
+        let (angle, cache) = self.estimate_skew(g, line_long);
         if angle.abs() < 0.15 {
-            let (tables, noisy) = self.find_tables_inner(g, cache, long_side)?;
+            let (tables, noisy) = self.find_tables_inner(g, cache, line_long, net_long)?;
             Ok((tables, TableInfoJson { skew: 0.0, noisy }))
         } else {
             let (warped, mi) = warp_affine_rot_u8(g, angle, 255);
-            let (mut tables, noisy) = self.find_tables_inner(&warped, None, long_side)?;
+            let (mut tables, noisy) = self.find_tables_inner(&warped, None, line_long, net_long)?;
             for t in &mut tables {
                 let (bb, q) = back_rect_affine(t.box_rect[0], t.box_rect[1], t.box_rect[2], t.box_rect[3], &mi);
                 t.box_rect = bb;
@@ -1161,6 +1446,7 @@ impl TableFinder {
         bh: usize,
         axis: usize,
         force: bool,
+        dual_ratio: f32,
         hl_mask: &[bool],
         vl_mask: &[bool],
         sw: usize,
@@ -1190,28 +1476,38 @@ impl TableFinder {
             return (ps.to_vec(), false);
         }
         let mut raw = vec![0.0f32; n];
+        let mut cov = vec![0.0f32; n];
         if axis == 1 {
             for dx in 0..n {
                 let c = (y0_s..y1_s).filter(|&y| vl_mask[y * sw + x0_s + dx]).count();
                 raw[dx] = c as f32 / ortho as f32;
+                let c_or = (y0_s..y1_s)
+                    .filter(|&y| {
+                        vl_mask[y * sw + x0_s + dx]
+                            || (dx > 0 && vl_mask[y * sw + x0_s + dx - 1])
+                            || (dx + 1 < n && vl_mask[y * sw + x0_s + dx + 1])
+                    })
+                    .count();
+                cov[dx] = c_or as f32 / ortho as f32;
             }
         } else {
             for dy in 0..n {
                 let y = y0_s + dy;
                 let c = (x0_s..x1_s).filter(|&x| hl_mask[y * sw + x]).count();
                 raw[dy] = c as f32 / ortho as f32;
+                let c_or = (x0_s..x1_s)
+                    .filter(|&x| {
+                        hl_mask[y * sw + x]
+                            || (dy > 0 && hl_mask[(y - 1) * sw + x])
+                            || (dy + 1 < n && hl_mask[(y + 1) * sw + x])
+                    })
+                    .count();
+                cov[dy] = c_or as f32 / ortho as f32;
             }
         }
         let mut on = vec![false; n];
         for i in 0..n {
-            let mut mx = raw[i];
-            if i > 0 {
-                mx = mx.max(raw[i - 1]);
-            }
-            if i + 1 < n {
-                mx = mx.max(raw[i + 1]);
-            }
-            on[i] = mx >= self.line_cov;
+            on[i] = cov[i] >= self.line_cov;
         }
         let a0 = if axis == 1 { x0 } else { y0 };
         let a1 = a0 + if axis == 1 { bw } else { bh };
@@ -1223,7 +1519,14 @@ impl TableFinder {
                 while j + 1 < n && on[j + 1] {
                     j += 1;
                 }
-                ln.push((i + j) as f32 / 4.0 + a0 as f32);
+                let mut w_sum = 0.0f32;
+                let mut wx_sum = 0.0f32;
+                for kk in i..=j {
+                    w_sum += raw[kk];
+                    wx_sum += kk as f32 * raw[kk];
+                }
+                let c_idx = if w_sum > 0.0 { wx_sum / w_sum } else { (i + j) as f32 / 2.0 };
+                ln.push(c_idx / 2.0 + a0 as f32);
                 i = j + 1;
             } else {
                 i += 1;
@@ -1241,6 +1544,11 @@ impl TableFinder {
         if !force && (inner.len() < self.min_lines || (inner.len() as f32) < self.agree * pin_cnt as f32) {
             return (ps.to_vec(), false);
         }
+        let snap_tol = if dual_ratio > 1.1 {
+            (4.0 * dual_ratio).round().max(3.0)
+        } else {
+            3.0f32
+        };
         let near = |p: usize| -> f32 {
             let rel = 2 * (p as isize - a0 as isize);
             let lo = (rel - 6).max(0) as usize;
@@ -1248,7 +1556,7 @@ impl TableFinder {
             if lo >= hi {
                 0.0
             } else {
-                raw[lo..hi].iter().copied().fold(0.0f32, f32::max)
+                cov[lo..hi].iter().copied().fold(0.0f32, f32::max)
             }
         };
         let full = |p: usize| -> f32 {
@@ -1276,19 +1584,38 @@ impl TableFinder {
                 s / (c_end - x0) as f32
             }
         };
-        let mut keep: Vec<usize> = ps
-            .iter()
-            .copied()
-            .filter(|&p| {
-                ln.iter().any(|&v| (p as f32 - v).abs() <= 3.0)
-                    || !(p > a0 + 4 && p + 4 < a1)
-                    || near(p) >= self.keep_cov
-                    || (axis == 0 && full(p) >= self.keep_sc)
-            })
-            .collect();
+        let mut keep: Vec<usize> = Vec::new();
+        for &p in ps {
+            let mut best_v: Option<f32> = None;
+            for &v in &ln {
+                if (p as f32 - v).abs() <= snap_tol {
+                    if best_v.map_or(true, |bv| (p as f32 - v).abs() < (p as f32 - bv).abs()) {
+                        best_v = Some(v);
+                    }
+                }
+            }
+            if let Some(vb) = best_v {
+                let sv = if vb > (a0 + 4) as f32 && vb < (a1.saturating_sub(4)) as f32 {
+                    vb.round() as usize
+                } else {
+                    p
+                };
+                if keep.iter().all(|&q| q.abs_diff(sv) > 3) {
+                    keep.push(sv);
+                }
+            } else if !(p > a0 + 4 && p + 4 < a1)
+                || near(p) >= self.keep_cov
+                || (axis == 0 && full(p) >= self.keep_sc)
+            {
+                if keep.iter().all(|&q| q.abs_diff(p) > 3) {
+                    keep.push(p);
+                }
+            }
+        }
         for &v in &inner {
-            if keep.iter().all(|&p| (p as f32 - v).abs() > 3.0) {
-                keep.push(v.round() as usize);
+            let rv = v.round() as usize;
+            if keep.iter().all(|&p| (p as f32 - v).abs() > snap_tol) {
+                keep.push(rv);
             }
         }
         keep.sort_unstable();
@@ -1444,14 +1771,16 @@ impl TableFinder {
         &self,
         g: &GrayImage,
         cache: Option<(GrayImage, Option<GrayImage>, bool)>,
-        long_side: usize,
+        line_long: usize,
+        net_long: usize,
     ) -> Result<(Vec<RawTable>, bool), String> {
         if let Some((_, _, true)) = cache {
             return Ok((Vec::new(), false));
         }
         let h = g.h;
         let w = g.w;
-        let f = long_side as f32 / h.max(w).max(1) as f32;
+        let dual_ratio = line_long as f32 / net_long.max(1) as f32;
+        let f = line_long as f32 / h.max(w).max(1) as f32;
         let (small, cached_nsm) = match cache {
             Some((sm, nsm, _)) => (sm, nsm),
             None => {
@@ -1467,24 +1796,52 @@ impl TableFinder {
         };
         let sw = small.w;
         let sh = small.h;
-        let hp = (sh + 31) / 32 * 32;
-        let wp = (sw + 31) / 32 * 32;
+        let sm_net = if net_long != line_long {
+            let fn_s = net_long as f32 / h.max(w).max(1) as f32;
+            resize_area_u8(&small, ((w as f32 * fn_s) as usize).max(1), ((h as f32 * fn_s) as usize).max(1))
+        } else {
+            small.clone()
+        };
+        let swn = sm_net.w;
+        let shn = sm_net.h;
+        let hp = (shn + 31) / 32 * 32;
+        let wp = (swn + 31) / 32 * 32;
         let mut x = vec![1.0f32; hp * wp];
         let inv255 = 1.0f32 / 255.0f32;
-        for y in 0..sh {
-            for col in 0..sw {
-                x[y * wp + col] = small.data[y * sw + col] as f32 * inv255;
+        for y in 0..shn {
+            for col in 0..swn {
+                x[y * wp + col] = sm_net.data[y * swn + col] as f32 * inv255;
             }
         }
         let pout = &self.sess.run_f32(&x, &[1, 1, hp as i64, wp as i64])?[0];
         let full_mh = pout.shape[2] as usize;
         let full_mw = pout.shape[3] as usize;
+        let mhn = (shn + 1) / 2;
+        let mwn = (swn + 1) / 2;
         let mh = (sh + 1) / 2;
         let mw = (sw + 1) / 2;
         let plane = full_mh * full_mw;
 
+        let p_planes: Option<[Vec<f32>; 3]> = if (mhn, mwn) != (mh, mw) {
+            let mut chs = [Vec::new(), Vec::new(), Vec::new()];
+            for c in 0..3 {
+                let mut src_c = vec![0.0f32; mhn * mwn];
+                for rr in 0..mhn {
+                    src_c[rr * mwn..(rr + 1) * mwn]
+                        .copy_from_slice(&pout.data[c * plane + rr * full_mw..c * plane + rr * full_mw + mwn]);
+                }
+                chs[c] = resize_bilinear_f32_plane(&src_c, mwn, mhn, mw, mh);
+            }
+            Some(chs)
+        } else {
+            None
+        };
         let p_at = |c: usize, r: usize, col: usize| -> f32 {
-            pout.data[c * plane + r * full_mw + col]
+            if let Some(ref chs) = p_planes {
+                chs[c][r * mw + col]
+            } else {
+                pout.data[c * plane + r * full_mw + col]
+            }
         };
         let mut pmax = 0.0f32;
         let mut p0_gt05 = 0usize;
@@ -1773,6 +2130,10 @@ impl TableFinder {
             };
 
             if self.join_gap > 0 {
+                let al_eff = self.join_al.max(((self.join_al as f32 * sh as f32) / 720.0).round() as i32);
+                let gap_eff = self.join_gap.max(((self.join_gap as f32 * sh as f32) / 720.0).round() as i32);
+                let band_h_cap = (sh as i32 / 16).max(44);
+                let band_gap_cap = (sh as i32 / 90).max(10);
                 let mut cs: Vec<usize> = (1..nc)
                     .filter(|&i| st[i][2] >= 2 * self.line_len as i32 && st[i][3] >= 8)
                     .collect();
@@ -1788,15 +2149,16 @@ impl TableFinder {
                                 continue;
                             }
                             let [xa, ya, wa, ha, _] = st[a];
-                            let [xb, yb, wb, _hb, _] = st[b_id];
+                            let [xb, yb, wb, hb, _] = st[b_id];
                             let gap = yb - (ya + ha);
-                            if !(-6..=self.join_gap).contains(&gap)
-                                || (xa - xb).abs() > self.join_al
-                                || ((xa + wa) - (xb + wb)).abs() > self.join_al
+                            if !(-6..=gap_eff).contains(&gap)
+                                || (xa - xb).abs() > al_eff
+                                || ((xa + wa) - (xb + wb)).abs() > al_eff
                             {
                                 continue;
                             }
-                            if gap > 3 {
+                            let is_band_hdr = dual_ratio > 1.1 && ha.min(hb) <= band_h_cap && gap <= band_gap_cap;
+                            if !is_band_hdr && gap > 3 {
                                 let ya_end = (ya + ha).clamp(0, sh as i32) as usize;
                                 let ya_st = ya_end.saturating_sub(5);
                                 let xa_u = xa.max(0) as usize;
@@ -1921,6 +2283,34 @@ impl TableFinder {
                             merge_comp(a, b_id, &mut st, &mut lab, &mut dead);
                             done_h = false;
                         }
+                    }
+                }
+            }
+
+            let big_cs: Vec<usize> = if dual_ratio > 1.1 {
+                (1..nc)
+                    .filter(|&i| !dead.contains(&i) && st[i][2] >= 2 * self.line_len as i32 && st[i][3] >= self.line_len as i32)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for &a in &big_cs {
+                if dead.contains(&a) {
+                    continue;
+                }
+                let [xa, ya, wa, ha, _] = st[a];
+                for b_id in 1..nc {
+                    if b_id == a || dead.contains(&b_id) {
+                        continue;
+                    }
+                    let [xb, yb, wb, hb, _] = st[b_id];
+                    if (wb as i64) * (hb as i64) > (wa as i64) * (ha as i64) {
+                        continue;
+                    }
+                    let iw = ((xa + wa + 4).min(xb + wb) - (xa - 4).max(xb)).max(0) as i64;
+                    let ih = ((ya + ha + 4).min(yb + hb) - (ya - 4).max(yb)).max(0) as i64;
+                    if (iw * ih) as f64 >= 0.85 * ((wb as i64 * hb as i64).max(1) as f64) {
+                        merge_comp(a, b_id, &mut st, &mut lab, &mut dead);
                     }
                 }
             }
@@ -2099,10 +2489,10 @@ impl TableFinder {
             let mut ruled_cols = false;
             if self.lines {
                 let force = cid > 0;
-                let (xs_l, rc_flag) = self.by_lines(&xs, x0, y0, bw, bh, 1, force, hl_ref, vl_ref, sw, sh, mw, mh, &p_at);
+                let (xs_l, rc_flag) = self.by_lines(&xs, x0, y0, bw, bh, 1, force, dual_ratio, hl_ref, vl_ref, sw, sh, mw, mh, &p_at);
                 xs = xs_l;
                 ruled_cols = rc_flag;
-                ys = self.by_lines(&ys, x0, y0, bw, bh, 0, force, hl_ref, vl_ref, sw, sh, mw, mh, &p_at).0;
+                ys = self.by_lines(&ys, x0, y0, bw, bh, 0, force, dual_ratio, hl_ref, vl_ref, sw, sh, mw, mh, &p_at).0;
             }
 
             let eg = if cid > 0 { 10 } else { 4 };
@@ -2125,6 +2515,15 @@ impl TableFinder {
             }
             if (x0 + bw).saturating_sub(1) > *xs.last().unwrap() + eg {
                 xs.push(x0 + bw - 1);
+            }
+            if cid > 0 && dual_ratio > 1.1 {
+                if xs.len() >= 3 && xs[1] - xs[0] <= 6 {
+                    xs.remove(1);
+                }
+                if xs.len() >= 3 && xs[xs.len() - 1] - xs[xs.len() - 2] <= 6 {
+                    let rm_i = xs.len() - 2;
+                    xs.remove(rm_i);
+                }
             }
             if cid == 0 && self.lines && !ruled_cols {
                 xs = self.snap_unruled_cols(&xs, x0, y0, bw, bh, &bin, hl_ref, vl_ref, sw, sh);
@@ -2218,11 +2617,15 @@ impl TableFinder {
                             .filter(|&yy| ((2 * xv).saturating_sub(3)..(2 * xv + 4).min(sw)).any(|xx| vl_ref[yy * sw + xx]))
                             .count() as f32
                             / (y_all1 - y_all0) as f32;
+                        let col_bin = (y_all0..y_all1)
+                            .filter(|&yy| ((2 * xv).saturating_sub(2)..(2 * xv + 3).min(sw)).any(|xx| bin[yy * sw + xx]))
+                            .count() as f32
+                            / (y_all1 - y_all0) as f32;
                         let seg_ink = (sy0..sy1)
                             .filter(|&yy| ((2 * xv).saturating_sub(2)..(2 * xv + 3).min(sw)).any(|xx| bin[yy * sw + xx]))
                             .count() as f32
                             / (sy1 - sy0) as f32;
-                        if col_solid >= 0.45 && seg_ink <= 0.08 {
+                        if col_solid >= 0.45 && col_bin >= 0.42 && seg_ink <= 0.08 {
                             let ra = fd(&mut par, r * nc_g + c);
                             let rb = fd(&mut par, r * nc_g + c + 1);
                             par[ra] = rb;
@@ -2264,11 +2667,15 @@ impl TableFinder {
                             .filter(|&xx| ((2 * yv).saturating_sub(3)..(2 * yv + 4).min(sh)).any(|yy| hl_ref[yy * sw + xx]))
                             .count() as f32
                             / (x_all1 - x_all0) as f32;
+                        let row_bin = (x_all0..x_all1)
+                            .filter(|&xx| ((2 * yv).saturating_sub(2)..(2 * yv + 3).min(sh)).any(|yy| bin[yy * sw + xx]))
+                            .count() as f32
+                            / (x_all1 - x_all0) as f32;
                         let seg_ink = (sx0..sx1)
                             .filter(|&xx| ((2 * yv).saturating_sub(2)..(2 * yv + 3).min(sh)).any(|yy| bin[yy * sw + xx]))
                             .count() as f32
                             / (sx1 - sx0) as f32;
-                        if row_solid >= 0.45 && seg_ink <= 0.08 {
+                        if row_solid >= 0.45 && row_bin >= 0.42 && seg_ink <= 0.08 {
                             let ra = fd(&mut par, r * nc_g + c);
                             let rb = fd(&mut par, (r + 1) * nc_g + c);
                             par[ra] = rb;
@@ -2874,6 +3281,7 @@ pub fn finish_tables(
     code: Option<&CodeSpecialist>,
     ys_scale: f32,
     color_or: Option<&RgbImage>,
+    second: Option<&LineReader>,
 ) -> Result<(Vec<TableJson>, Vec<([[f32; 2]; 4], String, f32)>), String> {
     if tables.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -3107,9 +3515,53 @@ pub fn finish_tables(
         }
         if !cands.is_empty() {
             let crops: Vec<GrayImage> = cands.iter().map(|x| x.crop.clone()).collect();
-            let res = rd.run(&crops, false, 0)?;
+            let mut res = rd.run(&crops, false, 0)?;
             let mut texts: Vec<String> = res.iter().map(|r| r.text.clone()).collect();
             let mut confs: Vec<f32> = res.iter().map(|r| r.conf).collect();
+            if let Some(sec_rd) = second {
+                let mut need_i = Vec::new();
+                let mut need_c = Vec::new();
+                let mut mcs_i = Vec::with_capacity(res.len());
+                for (i, r) in res.iter().enumerate() {
+                    let mut min_c = 1.0f32;
+                    let mut any_nb = false;
+                    for (&cid, &pr) in r.raw_ids.iter().zip(r.raw_probs.iter()) {
+                        if cid > 0 {
+                            any_nb = true;
+                            if pr < min_c {
+                                min_c = pr;
+                            }
+                        }
+                    }
+                    let mc_v = if any_nb { min_c } else { 0.0 };
+                    mcs_i.push(mc_v);
+                    if crate::reader::want_fp32_second(&texts[i], mc_v, 0.72) {
+                        need_i.push(i);
+                        need_c.push(crops[i].clone());
+                    }
+                }
+                if !need_c.is_empty() {
+                    let s_outs = sec_rd.run(&need_c, false, 0)?;
+                    for (i, so) in need_i.into_iter().zip(s_outs) {
+                        let mut min_s = 1.0f32;
+                        let mut any_s = false;
+                        for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
+                            if cid > 0 {
+                                any_s = true;
+                                if pr < min_s {
+                                    min_s = pr;
+                                }
+                            }
+                        }
+                        let mc_s = if any_s { min_s } else { 0.0 };
+                        if crate::reader::accept_fp32_second(&texts[i], confs[i], mcs_i[i], &so.text, so.conf, mc_s) {
+                            texts[i] = so.text.clone();
+                            confs[i] = so.conf;
+                            res[i] = so;
+                        }
+                    }
+                }
+            }
             if let Some(cspec) = code {
                 let mut elig_idx = Vec::new();
                 let mut elig_crops = Vec::new();

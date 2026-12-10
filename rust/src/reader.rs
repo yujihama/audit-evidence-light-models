@@ -1,7 +1,7 @@
 use crate::det::Quad;
 use crate::imgproc::{
     copy_make_border_const, copy_make_border_replicate, get_perspective_transform, median_f32,
-    median_u8, otsu_threshold, polar, resize_area_u8, resize_bicubic_u8, rot90_u8,
+    median_u8, otsu_threshold, polar, quantile_f32, resize_area_u8, resize_bicubic_u8, rot90_u8,
     warp_perspective_bilinear_replicate, GrayImage,
 };
 use crate::npz::load_npz;
@@ -118,6 +118,55 @@ fn finish_crop(img: &GrayImage, trim_v: bool) -> GrayImage {
                 let yb = (last_y + 4).min(a.h);
                 if yb >= ya + 12 && (yb - ya) + 3 < a.h {
                     a = a.crop_rect(0, ya, a.w, yb);
+                }
+            }
+        }
+    } else if a.h >= 36 && a.w as f32 >= 1.25 * a.h as f32 {
+        let af: Vec<f32> = a.data.iter().map(|&v| v as f32).collect();
+        let bg = quantile_f32(&af, 0.85);
+        if bg >= 195.0 {
+            let thr_ink = (bg - 42.0).min(200.0);
+            let eb = ((0.28 * a.h as f32) as usize).max(2);
+            let mut ys = Vec::new();
+            for y in 0..a.h {
+                let rcnt = a.data[y * a.w..(y + 1) * a.w]
+                    .iter()
+                    .filter(|&&v| (v as f32) < thr_ink)
+                    .count();
+                let rmean = rcnt as f32 / a.w.max(1) as f32;
+                let mut ok = rcnt >= 2 && rmean >= 0.012;
+                if y < eb || y >= a.h.saturating_sub(eb) {
+                    ok = ok && rmean < 0.58;
+                }
+                if ok {
+                    ys.push(y);
+                }
+            }
+            if ys.len() >= 4 {
+                let y_first = ys[0];
+                let y_last = *ys.last().unwrap();
+                let ih = y_last - y_first + 1;
+                if ih >= 11 && ih <= (0.65 * a.h as f32) as usize {
+                    let pv = ((0.16 * ih as f32).round() as usize).max(3);
+                    let ya = y_first.saturating_sub(pv);
+                    let yb = (y_last + 1 + pv).min(a.h);
+                    let mut sub_a = a.crop_rect(0, ya, a.w, yb);
+                    let sh_s = sub_a.h;
+                    let bg_i = bg.round().clamp(0.0, 255.0) as u8;
+                    for ry in [0usize, 1, 2, sh_s.saturating_sub(3), sh_s.saturating_sub(2), sh_s.saturating_sub(1)] {
+                        if ry < sh_s {
+                            let cnt_r = sub_a.data[ry * sub_a.w..(ry + 1) * sub_a.w]
+                                .iter()
+                                .filter(|&&v| (v as f32) < bg - 10.0)
+                                .count();
+                            if cnt_r as f32 / sub_a.w.max(1) as f32 >= 0.65 {
+                                for x in 0..sub_a.w {
+                                    sub_a.data[ry * sub_a.w + x] = bg_i;
+                                }
+                            }
+                        }
+                    }
+                    a = sub_a;
                 }
             }
         }
@@ -1373,4 +1422,117 @@ impl CTCRescorer {
         }
         Ok(out)
     }
+}
+
+
+#[inline]
+fn is_labial_diacritic(c: char) -> bool {
+    matches!(
+        c,
+        'バ' | 'ビ' | 'ブ' | 'ベ' | 'ボ'
+            | 'パ' | 'ピ' | 'プ' | 'ペ' | 'ポ'
+            | 'ば' | 'び' | 'ぶ' | 'べ' | 'ぼ'
+            | 'ぱ' | 'ぴ' | 'ぷ' | 'ぺ' | 'ぽ'
+    )
+}
+
+#[inline]
+fn is_labial_pair(a: char, b: char) -> bool {
+    matches!(
+        (a, b),
+        ('バ', 'パ') | ('パ', 'バ')
+            | ('ビ', 'ピ') | ('ピ', 'ビ')
+            | ('ブ', 'プ') | ('プ', 'ブ')
+            | ('ベ', 'ペ') | ('ペ', 'ベ')
+            | ('ボ', 'ポ') | ('ポ', 'ボ')
+            | ('ば', 'ぱ') | ('ぱ', 'ば')
+            | ('び', 'ぴ') | ('ぴ', 'び')
+            | ('ぶ', 'ぷ') | ('ぷ', 'ぶ')
+            | ('べ', 'ぺ') | ('ぺ', 'べ')
+            | ('ぼ', 'ぽ') | ('ぽ', 'ぼ')
+    )
+}
+
+pub fn want_fp32_second(txt: &str, mc: f32, skip_th: f32) -> bool {
+    if mc < skip_th {
+        return true;
+    }
+    if txt.is_empty() || mc >= 0.995 {
+        return false;
+    }
+    if txt.chars().any(is_labial_diacritic) {
+        return true;
+    }
+    let n_ch = txt.chars().count();
+    if n_ch <= 36 && txt.chars().any(|c| !c.is_ascii()) && txt.chars().any(|c| c.is_ascii_uppercase()) {
+        return true;
+    }
+    false
+}
+
+fn is_single_i_insertion(shorter: &[char], longer: &[char]) -> bool {
+    if longer.len() != shorter.len() + 1 {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < shorter.len() && (shorter[i] == longer[i] || is_labial_pair(shorter[i], longer[i])) {
+        i += 1;
+    }
+    if i >= longer.len() || longer[i] != 'I' {
+        return false;
+    }
+    for k in i..shorter.len() {
+        if !(shorter[k] == longer[k + 1] || is_labial_pair(shorter[k], longer[k + 1])) {
+            return false;
+        }
+    }
+    let left_up = i > 0 && longer[i - 1].is_ascii_uppercase();
+    let right_up = (i + 1 < longer.len()) && longer[i + 1].is_ascii_uppercase();
+    left_up || right_up
+}
+
+pub fn accept_fp32_second(
+    rd_txt: &str,
+    cf_main: f32,
+    mc_main: f32,
+    sec_txt: &str,
+    cf_sec: f32,
+    mc_sec: f32,
+) -> bool {
+    if sec_txt.is_empty() || sec_txt == rd_txt {
+        return false;
+    }
+    let c_main: Vec<char> = rd_txt.chars().collect();
+    let c_sec: Vec<char> = sec_txt.chars().collect();
+    if cf_main < 0.84 && cf_sec >= 0.90 && cf_sec >= cf_main + 0.08 && c_sec.len().abs_diff(c_main.len()) <= 1 {
+        return true;
+    }
+    if c_sec.len() == c_main.len() {
+        let diffs: Vec<(char, char)> = c_main
+            .iter()
+            .copied()
+            .zip(c_sec.iter().copied())
+            .filter(|&(a, b)| a != b)
+            .collect();
+        if !diffs.is_empty() && diffs.iter().all(|&(a, b)| is_labial_pair(a, b)) {
+            if cf_sec >= 0.92 && (cf_sec >= cf_main - 0.028 || mc_sec >= mc_main + 0.015) {
+                return true;
+            }
+        }
+        if diffs.len() == 1
+            && mc_main < 0.84
+            && cf_sec >= 0.92
+            && cf_sec >= cf_main + 0.025
+            && mc_sec >= mc_main + 0.15
+        {
+            let (a_ch, b_ch) = diffs[0];
+            if !(a_ch.is_ascii_digit() || b_ch.is_ascii_digit()) || mc_main < 0.55 {
+                return true;
+            }
+        }
+    }
+    if is_single_i_insertion(&c_main, &c_sec) && cf_sec >= 0.90 && cf_sec >= cf_main - 0.028 {
+        return true;
+    }
+    false
 }

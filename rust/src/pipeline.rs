@@ -727,11 +727,49 @@ impl OcrEngine {
         let mut raw_ids_cur: Vec<Vec<usize>> = Vec::new();
         let mut raw_probs_cur: Vec<Vec<f32>> = Vec::new();
 
+        let mut bad_m = vec![false; main_outs.len()];
         for (k, mo) in main_outs.iter().enumerate() {
-            if p_chk[k][2] >= prof.check.drop && mo.conf < prof.check.drop_conf {
-                continue;
+            if (p_chk[k][2] >= prof.check.drop && mo.conf < prof.check.drop_conf)
+                || (p_chk[k][2] >= 0.62 && mo.text.trim().chars().count() <= 2 && mo.conf < 0.85)
+            {
+                bad_m[k] = true;
             }
-            if p_chk[k][2] >= 0.62 && mo.text.trim().chars().count() <= 2 && mo.conf < 0.85 {
+        }
+        if main_outs.len() >= 4 {
+            let b_k: Vec<[f32; 4]> = (0..main_outs.len()).map(|k| crate::det::quad_bbox(&q[keep[k]])).collect();
+            let hs_k: Vec<f32> = b_k.iter().map(|bb| bb[3] - bb[1]).collect();
+            let areas_k: Vec<f32> = b_k.iter().map(|bb| ((bb[2] - bb[0]) * (bb[3] - bb[1])).max(1.0)).collect();
+            let med_hk = median_f32(&hs_k);
+            let hi_idx: Vec<usize> = (0..main_outs.len())
+                .filter(|&m| !bad_m[m] && main_outs[m].conf >= 0.85)
+                .collect();
+            if hi_idx.len() >= 2 {
+                for k in 0..main_outs.len() {
+                    if bad_m[k] || vert[k] || main_outs[k].conf >= 0.62 || hs_k[k] < 1.75 * med_hk {
+                        continue;
+                    }
+                    let [bx0, by0, bx1, by1] = b_k[k];
+                    let mut n_in = 0usize;
+                    for &m in &hi_idx {
+                        if m == k || areas_k[m] >= 0.55 * areas_k[k] {
+                            continue;
+                        }
+                        let iw = (bx1.min(b_k[m][2]) - bx0.max(b_k[m][0])).max(0.0);
+                        let ih = (by1.min(b_k[m][3]) - by0.max(b_k[m][1])).max(0.0);
+                        if iw * ih >= 0.75 * areas_k[m] {
+                            n_in += 1;
+                            if n_in >= 2 {
+                                bad_m[k] = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (k, mo) in main_outs.iter().enumerate() {
+            if bad_m[k] {
                 continue;
             }
             let text = if vert[k] && !mo.text.is_empty() {
@@ -759,12 +797,12 @@ impl OcrEngine {
             raw_probs_cur.push(mo.raw_probs.clone());
         }
 
-        // Selective second-reader neural confidence arbitration
+        // Selective FP32 second-reader pure neural confidence arbitration
         if let Some(sec_reader) = &b.second {
             let mut need_j = Vec::new();
             let mut need_crops = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                if !vert[k] && mc[j] < b.second_skip && cf[j] < 0.84 {
+                if !vert[k] && crate::reader::want_fp32_second(&rd[j], mc[j], b.second_skip) {
                     need_j.push(j);
                     need_crops.push(cs[k].clone());
                 }
@@ -772,13 +810,21 @@ impl OcrEngine {
             if !need_crops.is_empty() {
                 let sec_outs = sec_reader.run(&need_crops, false, 0)?;
                 for (j, so) in need_j.into_iter().zip(sec_outs) {
-                    if !so.text.is_empty()
-                        && so.conf >= 0.90
-                        && so.conf >= cf[j] + 0.10
-                        && so.text.chars().count().abs_diff(rd[j].chars().count()) <= 1
-                    {
+                    let mut min_s = 1.0f32;
+                    let mut any_s = false;
+                    for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
+                        if cid > 0 {
+                            any_s = true;
+                            if pr < min_s {
+                                min_s = pr;
+                            }
+                        }
+                    }
+                    let mc_sec = if any_s { min_s } else { 0.0 };
+                    if crate::reader::accept_fp32_second(&rd[j], cf[j], mc[j], &so.text, so.conf, mc_sec) {
                         rd[j] = so.text;
                         cf[j] = so.conf;
+                        mc[j] = (mc_sec * 1000.0).round() / 1000.0;
                         who[j] = "second";
                         topks[j] = None;
                         raw_ids_cur[j] = so.raw_ids;
@@ -966,6 +1012,7 @@ impl OcrEngine {
                 b.code.as_deref(),
                 cur_ys,
                 Some(&c_or),
+                b.second.as_deref(),
             )?;
             for (q_back, txt, cval) in rec_tab {
                 all_lines.push(LineJson {
@@ -1016,13 +1063,15 @@ impl OcrEngine {
                             let g_sub_tab = resize_bicubic_u8(&g_tab.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
                             let g_sub_read = resize_bicubic_u8(&g_read.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
                             let max_px_det = (prof.detect.limit as f64) * (prof.detect.limit as f64 * 0.72);
+                            let short_w_lim = ((sh_up.min(1568) as f64 * sw as f64) / (sh_up as f64).max(1.0)).round() as usize;
                             let loc_det_lim = ((max_px_det * sw as f64 / (sh_up as f64).max(1.0)).sqrt().round() as usize)
                                 .max(prof.detect.limit.max(1) as usize)
-                                .min(2240);
+                                .max(short_w_lim)
+                                .min(4480);
                             let max_px_tf = 1024.0f64 * (1024.0 * 0.72);
                             let loc_tf_long = ((max_px_tf * sw as f64 / (sh_up as f64).max(1.0)).sqrt().round() as usize)
                                 .max(1024)
-                                .min(1920);
+                                .min(2880);
 
                             if let Ok((loc_raw, _)) = tf.find_tables_with_long(&g_sub_tab, loc_tf_long) {
                                 let (mut lq, _) = b.det.detect_with_limit(&g_sub_read, prof.detect.up, loc_det_lim)?;
@@ -1158,10 +1207,11 @@ impl OcrEngine {
                                     b.code.as_deref(),
                                     ys_loc,
                                     None,
+                                    b.second.as_deref(),
                                 )?;
                                 if let Some(best_loc) = loc_tabs
                                     .into_iter()
-                                    .filter(|lt| lt.n_cols >= rt.n_cols)
+                                    .filter(|lt| lt.n_cols >= rt.n_cols && lt.n_rows * lt.n_cols > rt.n_rows * rt.n_cols)
                                     .max_by_key(|lt| lt.n_rows * lt.n_cols)
                                 {
                                     let mut rep = best_loc;

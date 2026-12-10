@@ -178,7 +178,7 @@ impl LineDet {
         let h = g.h;
         let w = g.w;
         let base_b = (self.limit.max(1280)) as usize;
-        let band_b = if (h.max(w) as f32) >= 2.15 * (h.min(w).max(1) as f32) {
+        let band_b = if (h.max(w) as f32) >= 1.65 * (h.min(w).max(1) as f32) {
             base_b
         } else {
             limit.max(base_b)
@@ -318,10 +318,10 @@ impl LineDet {
                 let mt = if k > 0 { qy0 - y0 as f32 } else { 1e9 };
                 let mb = if k + 1 < n { (y0 + bh) as f32 - qy1 } else { 1e9 };
                 let dist = mt.min(mb);
-                if dist <= 8.0 {
-                    cut.push((q, c, k, mb <= 8.0, mt <= 8.0, dist));
+                if dist <= 20.0 {
+                    cut.push((q, c, k, mb <= 20.0, mt <= 20.0, dist));
                 } else {
-                    whole.push((q, c, k, mb <= 8.0, mt <= 8.0, dist));
+                    whole.push((q, c, k, mb <= 20.0, mt <= 20.0, dist));
                 }
             }
         }
@@ -418,10 +418,10 @@ impl LineDet {
                 let ml = if k > 0 { qx0 - x0 as f32 } else { 1e9 };
                 let mr = if k + 1 < n { (x0 + bw) as f32 - qx1 } else { 1e9 };
                 let dist = ml.min(mr);
-                if dist <= 8.0 {
-                    cut.push((q, c, k, mr <= 8.0, ml <= 8.0, dist));
+                if dist <= 24.0 {
+                    cut.push((q, c, k, mr <= 24.0, ml <= 24.0, dist));
                 } else {
-                    whole.push((q, c, k, mr <= 8.0, ml <= 8.0, dist));
+                    whole.push((q, c, k, mr <= 24.0, ml <= 24.0, dist));
                 }
             }
         }
@@ -643,7 +643,7 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         rects.push([x0, y0, x1, y1]);
         bounds.push((i, b, cuts));
     }
-    let local_res = det.local_with_limit(g, &rects, 2.0, limit)?;
+    let local_res = det.local_with_limit(g, &rects, 2.0, limit.min(1600))?;
     let mut keep1 = vec![true; q1.len()];
     let mut added: Vec<Quad> = Vec::new();
     for ((i, b, cuts), q2) in bounds.into_iter().zip(local_res) {
@@ -754,15 +754,29 @@ fn strip_has_vline(g: &GrayImage, gx0: usize, gx1: usize, gy0: usize, gy1: usize
     let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
     let bg_s = quantile_f32(&sf, 0.85);
     for x in 0..sub.w {
-        let cnt = (0..sub.h).filter(|&y| (sub.data[y * sub.w + x] as f32) < bg_s - 28.0).count();
+        let cnt = (0..sub.h).filter(|&y| (sub.data[y * sub.w + x] as f32) < bg_s - 26.0).count();
         if (cnt as f32 / sub.h as f32) >= thr_cov {
             return true;
+        }
+    }
+    let ext_y = ((0.35 * (gy1 - gy0) as f32).round() as usize).max(4);
+    let ey0 = gy0.saturating_sub(ext_y);
+    let ey1 = (gy1 + ext_y).min(g.h);
+    if ey1 >= ey0 + (gy1 - gy0) + 4 {
+        let sub_e = g.crop_rect(gx0, ey0, gx1, ey1);
+        let sfe: Vec<f32> = sub_e.data.iter().map(|&v| v as f32).collect();
+        let bg_e = quantile_f32(&sfe, 0.85);
+        for x in 0..sub_e.w {
+            let cnt = (0..sub_e.h).filter(|&y| (sub_e.data[y * sub_e.w + x] as f32) < bg_e - 10.0).count();
+            if (cnt as f32 / sub_e.h as f32) >= 0.76 {
+                return true;
+            }
         }
     }
     false
 }
 
-fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize, thr_cov: f32) -> bool {
+fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize, thr_cov: f32, ext_x: usize) -> bool {
     if sy1 <= sy0 || sx1 < sx0 + 10 {
         return false;
     }
@@ -770,9 +784,32 @@ fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize
     let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
     let bg_s = quantile_f32(&sf, 0.85);
     for y in 0..sub.h {
-        let cnt = (0..sub.w).filter(|&x| (sub.data[y * sub.w + x] as f32) < bg_s - 28.0).count();
+        let cnt = (0..sub.w).filter(|&x| (sub.data[y * sub.w + x] as f32) < bg_s - 26.0).count();
         if (cnt as f32 / sub.w as f32) >= thr_cov {
             return true;
+        }
+    }
+    if ext_x > 0 {
+        let ex0 = sx0.saturating_sub(ext_x);
+        let ex1 = (sx1 + ext_x).min(g.w);
+        let ey0 = sy0.saturating_sub(4);
+        let ey1 = (sy1 + 4).min(g.h);
+        if ex1 >= ex0 + 16 && ey1 >= ey0 + (sy1 - sy0) + 4 {
+            let blk = g.crop_rect(ex0, ey0, ex1, ey1);
+            let mut bg_col = vec![0.0f32; blk.w];
+            for x in 0..blk.w {
+                let col_v: Vec<f32> = (0..blk.h).map(|y| blk.data[y * blk.w + x] as f32).collect();
+                bg_col[x] = quantile_f32(&col_v, 0.82);
+            }
+            let sub_b = g.crop_rect(ex0, sy0, ex1, sy1);
+            for y in 0..sub_b.h {
+                let cnt = (0..sub_b.w)
+                    .filter(|&x| (sub_b.data[y * sub_b.w + x] as f32) < bg_col[x] - 9.0)
+                    .count();
+                if (cnt as f32 / sub_b.w as f32) >= 0.76 {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -845,6 +882,23 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             if strip_has_vline(g, gx0, gx1, gy0, gy1, 0.78) {
                 continue;
             }
+            if gap >= -2.0 {
+                let ax0 = (cx0.max(0.0) as usize).min(g.w);
+                let ay0 = (cy0.max(0.0) as usize).min(g.h);
+                let ax1 = (cx1.ceil().max(0.0) as usize).min(g.w);
+                let ay1 = (cy1.ceil().max(0.0) as usize).min(g.h);
+                let bx0 = (jx0.max(0.0) as usize).min(g.w);
+                let by0 = (jy0.max(0.0) as usize).min(g.h);
+                let bx1 = (jx1.ceil().max(0.0) as usize).min(g.w);
+                let by1 = (jy1.ceil().max(0.0) as usize).min(g.h);
+                if ax1 >= ax0 + 4 && ay1 >= ay0 + 4 && bx1 >= bx0 + 4 && by1 >= by0 + 4 {
+                    let sa: Vec<f32> = g.crop_rect(ax0, ay0, ax1, ay1).data.iter().map(|&v| v as f32).collect();
+                    let sb: Vec<f32> = g.crop_rect(bx0, by0, bx1, by1).data.iter().map(|&v| v as f32).collect();
+                    if (quantile_f32(&sa, 0.78) - quantile_f32(&sb, 0.78)).abs() >= 10.0 {
+                        continue;
+                    }
+                }
+            }
             cx0 = cx0.min(jx0);
             cy0 = cy0.min(jy0);
             cx1 = cx1.max(jx1);
@@ -867,11 +921,31 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
         return q.to_vec();
     }
     let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+    let cys: Vec<f32> = b.iter().map(|bb| 0.5 * (bb[1] + bb[3])).collect();
+    let is_hcell: Vec<bool> = b.iter().map(|bb| (bb[2] - bb[0]) >= 1.15 * (bb[3] - bb[1])).collect();
     let mut idxs: Vec<usize> = (0..q.len())
         .filter(|&i| {
             let bw = b[i][2] - b[i][0];
             let bh = b[i][3] - b[i][1];
-            bw <= 76.0 && bw <= 1.85 * bh
+            if !(bw <= 76.0 && bw <= 1.85 * bh) {
+                return false;
+            }
+            let he = bh.max(8.0);
+            let mut has_l = false;
+            let mut has_r = false;
+            let mut n_same = 0usize;
+            for k in 0..q.len() {
+                if k != i && is_hcell[k] && (cys[k] - cys[i]).abs() <= 0.45 * he {
+                    n_same += 1;
+                    if b[k][2] <= b[i][0] + 0.5 * he && b[i][0] - b[k][2] <= 8.5 * he {
+                        has_l = true;
+                    }
+                    if b[k][0] >= b[i][2] - 0.5 * he && b[k][0] - b[i][2] <= 8.5 * he {
+                        has_r = true;
+                    }
+                }
+            }
+            !(n_same >= 2 && has_l && has_r)
         })
         .collect();
     if idxs.len() < 2 {
@@ -907,7 +981,8 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             let sy1 = (gy1.max(jy0).ceil() as i32 + 2).clamp(0, g.h as i32) as usize;
             let sx0 = (gx0.min(jx0).floor() as i32 - 4).max(0) as usize;
             let sx1 = (gx1.max(jx1).ceil() as i32 + 4).clamp(0, g.w as i32) as usize;
-            if strip_has_hline(g, sx0, sx1, sy0, sy1, 0.78) {
+            let ext_x = ((0.75 * gw.max(jw)).round() as usize).max(8);
+            if strip_has_hline(g, sx0, sx1, sy0, sy1, 0.78, ext_x) {
                 continue;
             }
             grp.push(j);
