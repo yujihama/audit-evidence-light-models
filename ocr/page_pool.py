@@ -157,6 +157,20 @@ def build(profile=None, lite="", seal=False, threads=1, reroute=True):
 _PDF = [None, None, None]
 
 
+def effective_pdf_dpi(width_pt, height_pt, target_dpi=180, max_pixels=15_000_000, max_long=6000):
+    """横長・大判 PDF でも短辺の文字解像度を潰さず、総画素数(既定1500万画素)と長辺上限の範囲で最適 DPI を算出する。"""
+    import math
+    w_pt = max(float(width_pt), 1.0)
+    h_pt = max(float(height_pt), 1.0)
+    mx = max(w_pt, h_pt)
+    area_in2 = max((w_pt / 72.0) * (h_pt / 72.0), 1e-3)
+    dpi_area = math.sqrt(float(max_pixels) / area_in2)
+    dpi_long = float(max_long) * 72.0 / mx
+    dpi_hard = 8192.0 * 72.0 / mx
+    eff = min(dpi_hard, max(72.0, min(float(target_dpi), dpi_area, dpi_long)))
+    return max(36, int(round(eff)))
+
+
 def load(item):
     import cv2, numpy as np
     if isinstance(item, np.ndarray): return item
@@ -168,7 +182,8 @@ def load(item):
         if _PDF[0] != f or _PDF[1] != mt:
             if _PDF[2] is not None: _PDF[2].close()
             _PDF[0], _PDF[1], _PDF[2] = f, mt, pymupdf.open(f)
-        pm = _PDF[2][k].get_pixmap(dpi=dpi, alpha=False); img = np.ascontiguousarray(np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1])
+        pg = _PDF[2][k]; eff_dpi = effective_pdf_dpi(pg.rect.width, pg.rect.height, dpi)
+        pm = pg.get_pixmap(dpi=eff_dpi, alpha=False); img = np.ascontiguousarray(np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1])
     if img is None: raise ValueError("画像として読めませんでした")
     return img
 
@@ -287,9 +302,9 @@ def rot_pts(pts, k, W, H):
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None):
     import table_pipe as TP
-    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read, color_or=color_or)
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read, color_or=color_or, second=second)
 
 
 def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=True):
@@ -316,6 +331,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
     side, up = bool(info.get("side", False)), bool(info.get("up", False))
     pol = getattr(ocrp, "pol", "median")
     code = getattr(ocrp, "code", None)
+    sec_rd = getattr(ocrp, "second", None)
 
     tables, tinfo, t_tab = [], {}, 0.0
     tab_use_full = bool(view["is_active"] and abs(view["ys_scale"] - 1.0) < 1e-3 and view.get("up_s", 1.0) <= 1.12)
@@ -331,7 +347,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
             k_c = (1 if side else 0) + (2 if up else 0)
             c_or_w = (np.ascontiguousarray(np.rot90(full_src, k_c)) if k_c else full_src) if full_src.ndim == 3 else None
             tables = finish_tables(tables_raw, g_tab, full_src.shape[:2], lines_for_tab, side, up,
-                                   reader=ocrp.read, pol=pol, code=code, ys_scale=1.0, g_read=None, color_or=c_or_w)
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=1.0, g_read=None, color_or=c_or_w, second=sec_rd)
             lines = lines_for_tab
         else:
             tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
@@ -339,7 +355,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
             k_c = (1 if side else 0) + (2 if up else 0)
             c_or_w = (np.ascontiguousarray(np.rot90(work, k_c)) if k_c else work) if work.ndim == 3 else None
             tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
-                                   reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached, color_or=c_or_w)
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached, color_or=c_or_w, second=sec_rd)
 
         if not tab_use_full and abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
             k_rot = (1 if side else 0) + (2 if up else 0)
@@ -367,9 +383,9 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         sub_bgr = cv2.resize(work_or[sy0:sy1, sx0:sx1], (sw, sh_up), interpolation=cv2.INTER_CUBIC)
                         sub_tab = cv2.resize(g_or_tab[sy0:sy1, sx0:sx1], (sw, sh_up), interpolation=cv2.INTER_CUBIC)
                         max_px_det = float(ocrp.det.limit) * (float(ocrp.det.limit) * 0.72)
-                        loc_det_lim = int(min(2240, max(ocrp.det.limit, round(math.sqrt(max_px_det * sw / max(sh_up, 1))))))
+                        loc_det_lim = int(min(4480, max(ocrp.det.limit, round(math.sqrt(max_px_det * sw / max(sh_up, 1))), round(min(sh_up, 1568) * sw / max(sh_up, 1)))))
                         max_px_tf = 1024.0 * (1024.0 * 0.72)
-                        loc_tf_long = int(min(1920, max(1024, round(math.sqrt(max_px_tf * sw / max(sh_up, 1))))))
+                        loc_tf_long = int(min(2880, max(1024, round(math.sqrt(max_px_tf * sw / max(sh_up, 1))))))
                         loc_raw = tf(sub_tab, long_side=loc_tf_long)
                         loc_info = {}
                         old_t = list(ocrp.t)
@@ -379,9 +395,9 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         if not loc_info.get("side") and not loc_info.get("up"):
                             loc_tabs = TP.finish_tables_oriented(
                                 loc_raw, sub_tab, sub_tab.shape[:2], loc_lines, False, False,
-                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc,
+                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc, second=sec_rd,
                             )
-                            cands_loc = [lt for lt in loc_tabs if lt["n_cols"] >= rt["n_cols"]]
+                            cands_loc = [lt for lt in loc_tabs if lt["n_cols"] >= rt["n_cols"] and lt["n_rows"] * lt["n_cols"] > rt["n_rows"] * rt["n_cols"]]
                             if cands_loc:
                                 best_loc = max(cands_loc, key=lambda lt: lt["n_rows"] * lt["n_cols"])
                                 def _unmap_loc(q_loc):

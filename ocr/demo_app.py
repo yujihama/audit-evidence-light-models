@@ -135,11 +135,12 @@ def _is_pdf(b):
 
 
 def _render_pdf_bgr(pdf_bytes, page_idx, dpi=PDF_DPI):
+    from page_pool import effective_pdf_dpi
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
         if page_idx < 0 or page_idx >= len(doc):
             raise ValueError(f"ページ範囲外: {page_idx + 1}/{len(doc)}")
-        pg = doc[page_idx]; r = pg.rect; mx = max(r.width, r.height, 1.0)
-        eff_dpi = int(round(max(72.0, min(float(dpi), 2600.0 * 72.0 / mx))))
+        pg = doc[page_idx]; r = pg.rect
+        eff_dpi = effective_pdf_dpi(r.width, r.height, dpi)
         pm = pg.get_pixmap(dpi=eff_dpi, alpha=False)
         arr = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3][:, :, ::-1]
         return np.ascontiguousarray(arr)
