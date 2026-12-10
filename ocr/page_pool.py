@@ -72,6 +72,16 @@ def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None,
                 ]
 
             k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            pmask = ctypes.c_size_t(0)
+            smask = ctypes.c_size_t(0)
+            aff = 0
+            # 擬似ハンドル(-1)は 64bit 値のため c_void_p で明示的に渡す(素の int だと OverflowError で検出全体が無効化される)
+            if k32.GetProcessAffinityMask(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(pmask), ctypes.byref(smask)):
+                aff = int(pmask.value)
+                if aff > 0:
+                    cnt_aff = bin(aff).count("1")
+                    logical = max(1, min(logical, cnt_aff))
             ln = ctypes.c_uint32(0)
             k32.GetLogicalProcessorInformation(None, ctypes.byref(ln))
             sz = ctypes.sizeof(_SLPI)
@@ -79,7 +89,10 @@ def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None,
                 cnt = ln.value // sz
                 buf = (_SLPI * cnt)()
                 if k32.GetLogicalProcessorInformation(ctypes.byref(buf), ctypes.byref(ln)):
-                    cores = sum(1 for item in buf if item.Relationship == 0 and item.ProcessorMask != 0)
+                    cores = sum(
+                        1 for item in buf
+                        if item.Relationship == 0 and item.ProcessorMask != 0 and (aff == 0 or (int(item.ProcessorMask) & aff) != 0)
+                    )
                     if cores > 0:
                         phys = cores
         except Exception:

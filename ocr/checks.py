@@ -81,16 +81,25 @@ def find_residual(g, boxes, max_cand=250, max_side=1400):
 
 
 def _crop_has_real_contrast(g, q, min_contrast=26.0):
-    """方眼紙や薄い地紋ノイズから生じる極低コントラスト幻覚枠を除外する。"""
+    """方眼紙や薄い地紋ノイズから生じる極低コントラスト幻覚枠を除外する(256階調ヒストグラムでO(N)算出)。"""
     H, W = g.shape[:2]
-    x0 = max(0, int(math.floor(float(np.min([p[0] for p in q])))))
-    y0 = max(0, int(math.floor(float(np.min([p[1] for p in q])))))
-    x1 = min(W, int(math.ceil(float(np.max([p[0] for p in q])))))
-    y1 = min(H, int(math.ceil(float(np.max([p[1] for p in q])))))
+    xs = (q[0][0], q[1][0], q[2][0], q[3][0])
+    ys = (q[0][1], q[1][1], q[2][1], q[3][1])
+    x0 = max(0, int(math.floor(float(min(xs)))))
+    y0 = max(0, int(math.floor(float(min(ys)))))
+    x1 = min(W, int(math.ceil(float(max(xs)))))
+    y1 = min(H, int(math.ceil(float(max(ys)))))
     if x1 - x0 < 4 or y1 - y0 < 4:
         return False
     sub = g[y0:y1, x0:x1]
-    return float(np.percentile(sub, 96)) - float(np.percentile(sub, 4)) >= min_contrast
+    if int(sub.max()) - int(sub.min()) < min_contrast:
+        return False
+    hist = cv2.calcHist([sub], [0], None, [256], [0, 256]).ravel()
+    csum = np.cumsum(hist)
+    n = float(csum[-1])
+    p04 = int(np.searchsorted(csum, 0.04 * n))
+    p96 = int(np.searchsorted(csum, 0.96 * n))
+    return float(p96 - p04) >= min_contrast
 
 
 def _detect_giant_and_spaced_headings(det, g, Q):
@@ -617,7 +626,8 @@ class OcrPlus:
             self.smart_skip = smart_skip
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
-        self.second = LineReader(second, rt, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
+        st2_th = max(rt, min(4, threads))
+        self.second = LineReader(second, st2_th, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
         self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, pick(tau, "tau"), pool=bp, fix=fix, words=kw) if route and self.second else None
         self.code = CodeSpecialist(code, max(1, min(threads, 4)), pool=bp) if code else None
         if rescore:

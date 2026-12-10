@@ -178,6 +178,11 @@ impl LineDet {
         let h = g.h;
         let w = g.w;
         let base_b = (self.limit.max(1280)) as usize;
+        let band_b = if (h.max(w) as f32) >= 2.15 * (h.min(w).max(1) as f32) {
+            base_b
+        } else {
+            limit.max(base_b)
+        };
         let r = up * (1.0f32).min(limit as f32 / (h.max(w).max(1) as f32));
         let nw = (((w as f32 * r) / 32.0).round() as usize * 32).max(32);
         let nh = (((h as f32 * r) / 32.0).round() as usize * 32).max(32);
@@ -189,12 +194,12 @@ impl LineDet {
             resize_bilinear_u8(g, nw, nh)
         };
         let use_bands = (up > 1.0 && (nw * nh) as f64 > 1.15 * (limit as f64).powi(2))
-            || ((nw * nh) as f64 > 1.45 * (base_b as f64).powi(2));
+            || ((nw * nh) as f64 > 1.45 * (band_b as f64).powi(2));
         let (mut q, sc) = if use_bands {
             if nh >= nw {
-                self.bands_with_limit(&a, 256, base_b)?
+                self.bands_with_limit(&a, 256, band_b)?
             } else {
-                self.bands_x_with_limit(&a, 256, base_b)?
+                self.bands_x_with_limit(&a, 256, band_b)?
             }
         } else {
             self.one(&a)?
@@ -492,7 +497,8 @@ pub fn find_stuck_cuts(g: &GrayImage, q: &Quad, min_band_h: usize) -> (bool, Vec
     if ch < (2 * min_band_h).max(14) || cw < 12 {
         return (false, Vec::new());
     }
-    if (cw as f32) < 2.15 * (min_band_h.max(12) as f32) && (ch as f32) > 1.6 * cw as f32 {
+    let min_narrow_w = (2.6 * (min_band_h.max(12) as f32)).max(44.0);
+    if (ch as f32) > 2.4 * (cw as f32) || ((cw as f32) < min_narrow_w && (ch as f32) > 1.6 * (cw as f32)) {
         return (false, Vec::new());
     }
     let mut sub = Vec::with_capacity(ch * cw);
@@ -1042,13 +1048,43 @@ pub fn crop_has_real_contrast(g: &GrayImage, q: &Quad, min_contrast: f32) -> boo
     if x1 < x0 + 4 || y1 < y0 + 4 {
         return false;
     }
-    let mut vals = Vec::with_capacity((y1 - y0) * (x1 - x0));
+    let mut hist = [0u32; 256];
+    let mut vmin = 255u8;
+    let mut vmax = 0u8;
     for y in y0..y1 {
-        for x in x0..x1 {
-            vals.push(g.data[y * g.w + x] as f32);
+        let row = &g.data[y * g.w + x0..y * g.w + x1];
+        for &v in row {
+            hist[v as usize] += 1;
+            if v < vmin {
+                vmin = v;
+            }
+            if v > vmax {
+                vmax = v;
+            }
         }
     }
-    quantile_f32(&vals, 0.96) - quantile_f32(&vals, 0.04) >= min_contrast
+    if ((vmax - vmin) as f32) < min_contrast {
+        return false;
+    }
+    let total = ((y1 - y0) * (x1 - x0)) as f32;
+    let t04 = (0.04 * total).ceil() as u32;
+    let t96 = (0.96 * total).ceil() as u32;
+    let mut acc = 0u32;
+    let mut p04 = 0usize;
+    let mut p96 = 255usize;
+    let mut got04 = false;
+    for (i, &c) in hist.iter().enumerate() {
+        acc += c;
+        if !got04 && acc >= t04 {
+            p04 = i;
+            got04 = true;
+        }
+        if acc >= t96 {
+            p96 = i;
+            break;
+        }
+    }
+    (p96.saturating_sub(p04) as f32) >= min_contrast
 }
 
 pub fn merge_scales(q1: &[Quad], q2: &[Quad]) -> Vec<Quad> {
