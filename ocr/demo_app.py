@@ -72,7 +72,7 @@ _DOC_BYTES = [0]
 _NCPU = os.cpu_count() or 2
 _ORT_TH = min(4, max(1, _NCPU))
 _SUB_PAR = _NCPU >= 8
-_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_ORT_TH, recover=True, second=None, route=None, read_threads=_ORT_TH, par=_SUB_PAR, batch_par=_SUB_PAR, profile=_prof(p))
+_mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_ORT_TH, recover=True, second=("models/g1_clean/line_body.onnx" if p.get("name") == "commercial" else None), second_skip=0.72, route=None, read_threads=_ORT_TH, par=_SUB_PAR, batch_par=_SUB_PAR, profile=_prof(p))
 SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=_ORT_TH, profile=PROF)
 _TF = [None]; TF_LOCK = threading.Lock()
 

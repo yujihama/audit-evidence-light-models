@@ -1,8 +1,9 @@
 use crate::imgproc::{
-    connected_components_8, median_f32, min_area_rect, quantile_f32, resize_area_u8,
+    connected_components_8, median_f32, median_u8, min_area_rect, quantile_f32, resize_area_u8,
     resize_bicubic_u8, resize_bilinear_u8, GrayImage,
 };
 use crate::ort_api::Session;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub type Quad = [[f32; 2]; 4];
@@ -143,7 +144,6 @@ pub fn boxes_from_map(
 
 pub struct LineDet {
     pub sess: Arc<Session>,
-    #[allow(dead_code)]
     pub limit: i32,
     pub th: f32,
     pub pad_x: f32,
@@ -177,7 +177,8 @@ impl LineDet {
     pub fn detect_with_limit(&self, g: &GrayImage, up: f32, limit: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
         let h = g.h;
         let w = g.w;
-        let r = up * (1.0f32).min(limit as f32 / (h.max(w) as f32));
+        let base_b = (self.limit.max(1280)) as usize;
+        let r = up * (1.0f32).min(limit as f32 / (h.max(w).max(1) as f32));
         let nw = (((w as f32 * r) / 32.0).round() as usize * 32).max(32);
         let nh = (((h as f32 * r) / 32.0).round() as usize * 32).max(32);
         let a = if r < 1.0 {
@@ -187,8 +188,14 @@ impl LineDet {
         } else {
             resize_bilinear_u8(g, nw, nh)
         };
-        let (mut q, sc) = if up > 1.0 && (nw * nh) as f64 > 1.15 * (limit as f64).powi(2) {
-            self.bands_with_limit(&a, 256, limit)?
+        let use_bands = (up > 1.0 && (nw * nh) as f64 > 1.15 * (limit as f64).powi(2))
+            || ((nw * nh) as f64 > 1.45 * (base_b as f64).powi(2));
+        let (mut q, sc) = if use_bands {
+            if nh >= nw {
+                self.bands_with_limit(&a, 256, base_b)?
+            } else {
+                self.bands_x_with_limit(&a, 256, base_b)?
+            }
         } else {
             self.one(&a)?
         };
@@ -209,21 +216,31 @@ impl LineDet {
     }
 
     pub fn local_with_limit(&self, g: &GrayImage, rects: &[[usize; 4]], up: f32, limit: usize) -> Result<Vec<Vec<Quad>>, String> {
-        let r = up * (1.0f32).min(limit as f32 / (g.h.max(g.w) as f32));
+        let r_base = up * (1.0f32).min(limit as f32 / (g.h.max(g.w).max(1) as f32));
+        let r = if up > 1.0 { up.min(1.35).max(r_base) } else { r_base };
         let mut out = Vec::with_capacity(rects.len());
         for &[x0, y0, x1, y1] in rects {
             let c = g.crop_rect(x0, y0, x1, y1);
-            let nw = (((c.w as f32 * r) / 32.0).round() as usize * 32).max(96);
-            let nh = (((c.h as f32 * r) / 32.0).round() as usize * 32).max(96);
-            let a = if r < 1.0 {
+            if c.h < 4 || c.w < 4 {
+                out.push(Vec::new());
+                continue;
+            }
+            let rc = r.min(2560.0 / (c.h.max(c.w) as f32));
+            let nw = (((c.w as f32 * rc) / 32.0).round() as usize * 32).max(96);
+            let nh = (((c.h as f32 * rc) / 32.0).round() as usize * 32).max(96);
+            let a = if rc < 1.0 {
                 resize_area_u8(&c, nw, nh)
-            } else if r > 1.0 {
+            } else if rc > 1.0 {
                 resize_bicubic_u8(&c, nw, nh)
             } else {
                 resize_bilinear_u8(&c, nw, nh)
             };
             let (mut q, _) = if (nw * nh) as f64 > 1.15 * (limit as f64).powi(2) {
-                self.bands_with_limit(&a, 256, limit)?
+                if nh >= nw {
+                    self.bands_with_limit(&a, 256, limit)?
+                } else {
+                    self.bands_x_with_limit(&a, 256, limit)?
+                }
             } else {
                 self.one(&a)?
             };
@@ -274,6 +291,9 @@ impl LineDet {
                 break;
             }
             n += 1;
+        }
+        if bh >= nh {
+            return self.one(a);
         }
         let mut whole = Vec::new();
         let mut cut = Vec::new();
@@ -359,58 +379,210 @@ impl LineDet {
         }
         Ok((out, s_out))
     }
+
+    fn bands_x_with_limit(&self, a: &GrayImage, ov: usize, limit: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
+        let nh = a.h;
+        let nw = a.w;
+        let mut n = 2usize;
+        let mut bw;
+        loop {
+            bw = ((nw + (n - 1) * ov) as f64 / n as f64 / 32.0).ceil() as usize * 32;
+            if (bw * nh) as f64 <= 1.15 * (limit as f64).powi(2) || bw <= 2 * ov {
+                break;
+            }
+            n += 1;
+        }
+        if bw >= nw {
+            return self.one(a);
+        }
+        let mut whole = Vec::new();
+        let mut cut = Vec::new();
+        for k in 0..n {
+            let x0 = if n > 1 {
+                ((k as f64 * (nw - bw) as f64 / (n - 1) as f64 / 32.0).round() as usize) * 32
+            } else {
+                0
+            };
+            let sub = a.crop_rect(x0, 0, x0 + bw, nh);
+            let (qs, scs) = self.one(&sub)?;
+            for (mut q, c) in qs.into_iter().zip(scs) {
+                for pt in &mut q {
+                    pt[0] += x0 as f32;
+                }
+                let [qx0, _, qx1, _] = quad_bbox(&q);
+                let ml = if k > 0 { qx0 - x0 as f32 } else { 1e9 };
+                let mr = if k + 1 < n { (x0 + bw) as f32 - qx1 } else { 1e9 };
+                let dist = ml.min(mr);
+                if dist <= 8.0 {
+                    cut.push((q, c, k, mr <= 8.0, ml <= 8.0, dist));
+                } else {
+                    whole.push((q, c, k, mr <= 8.0, ml <= 8.0, dist));
+                }
+            }
+        }
+        whole.sort_by(|a, b| b.5.total_cmp(&a.5));
+        let hit = |q: &Quad, b: &[f32; 4]| {
+            let [cx, cy] = quad_center(q);
+            b[0] <= cx && cx <= b[2] && b[1] <= cy && cy <= b[3]
+        };
+        let mut kept: Vec<(Quad, [f32; 4], usize)> = Vec::new();
+        let mut out = Vec::new();
+        let mut s_out = Vec::new();
+        for (q, c, k, _, _, _) in whole {
+            let b = quad_bbox(&q);
+            if kept.iter().any(|(q2, b2, k2)| *k2 != k && (hit(&q, b2) || hit(q2, &b))) {
+                continue;
+            }
+            kept.push((q, b, k));
+            out.push(q);
+            s_out.push(c);
+        }
+        let cut_f: Vec<_> = cut
+            .into_iter()
+            .filter(|(q, _, _, _, _, _)| {
+                let b = quad_bbox(q);
+                !kept.iter().any(|(q2, b2, _)| hit(q, b2) || hit(q2, &b))
+            })
+            .collect();
+        let mut used = vec![false; cut_f.len()];
+        for i in 0..cut_f.len() {
+            if used[i] {
+                continue;
+            }
+            let (q, c, k, mut rgt, _, _) = cut_f[i];
+            let mut b = quad_bbox(&q);
+            let mut k1 = k;
+            for j in 0..cut_f.len() {
+                if used[j] || j == i {
+                    continue;
+                }
+                let (q2, _, k2, rgt2, lft2, _) = cut_f[j];
+                if k2 != k1 + 1 || !(rgt && lft2) {
+                    continue;
+                }
+                let b2 = quad_bbox(&q2);
+                let ov_y = b[3].min(b2[3]) - b[1].max(b2[1]);
+                let min_h = (b[3] - b[1]).min(b2[3] - b2[1]);
+                if ov_y >= 0.5 * min_h {
+                    b = [b[0].min(b2[0]), b[1].min(b2[1]), b[2].max(b2[2]), b[3].max(b2[3])];
+                    used[j] = true;
+                    k1 = k2;
+                    rgt = rgt2;
+                }
+            }
+            used[i] = true;
+            if k1 == k && b[2] - b[0] < (ov as f32) - 16.0 {
+                continue;
+            }
+            out.push([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
+            s_out.push(c);
+        }
+        Ok((out, s_out))
+    }
 }
 
-pub fn two_rows(g: &GrayImage, q: &Quad) -> bool {
-    let lo = 0.02f32;
-    let hi = 0.08f32;
-    let part = 0.14f32;
+pub fn find_stuck_cuts(g: &GrayImage, q: &Quad, min_band_h: usize) -> (bool, Vec<usize>) {
     let bb = quad_bbox(q);
     let x0 = (bb[0].floor() as i32).max(0) as usize;
     let y0 = (bb[1].floor() as i32).max(0) as usize;
-    let x1 = (bb[2].ceil() as i32).min(g.w as i32).max(0) as usize;
-    let y1 = (bb[3].ceil() as i32).min(g.h as i32).max(0) as usize;
-    if y1 <= y0 + 11 || x1 <= x0 + 11 {
-        return false;
+    let x1 = (bb[2].ceil() as i32).clamp(0, g.w as i32) as usize;
+    let y1 = (bb[3].ceil() as i32).clamp(0, g.h as i32) as usize;
+    let ch = y1.saturating_sub(y0);
+    let cw = x1.saturating_sub(x0);
+    if ch < (2 * min_band_h).max(14) || cw < 12 {
+        return (false, Vec::new());
     }
-    let ch = y1 - y0;
-    let cw = x1 - x0;
+    if (cw as f32) < 2.15 * (min_band_h.max(12) as f32) && (ch as f32) > 1.6 * cw as f32 {
+        return (false, Vec::new());
+    }
     let mut sub = Vec::with_capacity(ch * cw);
     for y in y0..y1 {
         sub.extend_from_slice(&g.data[y * g.w + x0..y * g.w + x1]);
     }
-    let med = crate::imgproc::median_u8(&sub);
+    let med = median_u8(&sub).round();
     let d: Vec<f32> = sub.iter().map(|&v| (v as f32 - med).abs()).collect();
-    let p98 = quantile_f32(&d, 0.98);
-    let thr = 25.0f32.max(0.5 * p98);
+    let thr = 24.0f32.max(0.45 * quantile_f32(&d, 0.98));
     let mut row = vec![0.0f32; ch];
+    let mut eff = vec![0.0f32; ch];
     for r in 0..ch {
-        let cnt = d[r * cw..(r + 1) * cw].iter().filter(|&&v| v > thr).count();
-        row[r] = cnt as f32 / cw as f32;
+        let sl = &d[r * cw..(r + 1) * cw];
+        let cnt = sl.iter().filter(|&&v| v > thr).count();
+        let rv = cnt as f32 / cw as f32;
+        row[r] = rv;
+        if cw >= 32 {
+            let mut qmax = 0.0f32;
+            for qi in 0..4 {
+                let qa = qi * cw / 4;
+                let qb = (qi + 1) * cw / 4;
+                if qb > qa {
+                    let qc = sl[qa..qb].iter().filter(|&&v| v > thr).count() as f32 / (qb - qa) as f32;
+                    qmax = qmax.max(qc);
+                }
+            }
+            eff[r] = rv.max(0.70 * qmax);
+        } else {
+            eff[r] = rv;
+        }
     }
-    let mut y = (0.2 * ch as f32) as usize;
-    let ylim = (0.8 * ch as f32) as usize;
-    while y < ylim {
-        if row[y] > lo {
+    let mut cuts = Vec::new();
+    let mut y = min_band_h;
+    while y + min_band_h <= ch {
+        let is_valley = row[y] <= 0.025
+            || (row[y] <= 0.058 && y > 0 && y + 1 < ch && {
+                let t_pk = eff[y.saturating_sub(min_band_h)..y]
+                    .iter()
+                    .copied()
+                    .fold(1e-6f32, f32::max);
+                let b_pk = eff[y + 1..(y + 1 + min_band_h).min(ch)]
+                    .iter()
+                    .copied()
+                    .fold(1e-6f32, f32::max);
+                row[y] <= 0.32 * t_pk && row[y] <= 0.32 * b_pk
+            });
+        if !is_valley {
             y += 1;
             continue;
         }
-        let mut e = y;
-        while e < ch && row[e] <= lo {
+        let mut e = y + 1;
+        while e + min_band_h <= ch + 1 && (row[e] <= 0.025 || (row[e] <= 0.058 && row[e] <= 1.25 * row[y] + 0.01)) {
             e += 1;
         }
-        if e < ch && e - y >= 2 {
-            let max_top = row[..y].iter().copied().fold(0.0f32, f32::max);
-            let max_bot = row[e..].iter().copied().fold(0.0f32, f32::max);
-            let n_top = row[..y].iter().filter(|&&v| v > lo).count();
-            let n_bot = row[e..].iter().filter(|&&v| v > lo).count();
-            if max_top >= hi && max_bot >= hi && n_top.min(n_bot) >= ((part * ch as f32) as usize).max(5) {
-                return true;
+        let prev_c = cuts.last().copied().unwrap_or(0);
+        let top_sl = &eff[prev_c..y];
+        let bot_sl = &eff[e..(e + 2 * min_band_h + 4).min(ch)];
+        if top_sl.len() >= min_band_h && bot_sl.len() >= min_band_h {
+            let top_max = top_sl.iter().copied().fold(0.0f32, f32::max);
+            let bot_max = bot_sl.iter().copied().fold(0.0f32, f32::max);
+            let min_on = ((0.45 * min_band_h as f32) as usize).max(4);
+            let top_on = top_sl.iter().filter(|&&v| v > 0.03).count();
+            let bot_on = bot_sl.iter().filter(|&&v| v > 0.03).count();
+            if top_max >= 0.09 && bot_max >= 0.09 && top_on >= min_on && bot_on >= min_on {
+                let mut v_min = f32::INFINITY;
+                let mut best_y = y;
+                for yy in y..e {
+                    if row[yy] < v_min {
+                        v_min = row[yy];
+                        best_y = yy;
+                    }
+                }
+                let pk_min = top_max.min(bot_max);
+                if (e - y >= 2)
+                    || (v_min <= 0.022 && pk_min >= 0.14)
+                    || (v_min <= 0.18 * pk_min && pk_min >= 0.18)
+                {
+                    cuts.push(best_y);
+                    y = e + min_band_h - 1;
+                    continue;
+                }
             }
         }
         y = e;
     }
-    false
+    (!cuts.is_empty(), cuts)
+}
+
+pub fn two_rows(g: &GrayImage, q: &Quad) -> bool {
+    find_stuck_cuts(g, q, 6).0
 }
 
 #[allow(dead_code)]
@@ -422,11 +594,31 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
     if q1.is_empty() {
         return Ok(None);
     }
+    let mut all_h = Vec::with_capacity(q1.len());
+    let mut horiz_h = Vec::new();
+    for q in q1 {
+        let (w, h) = quad_w_h(q);
+        all_h.push(h);
+        if w >= 0.8 * h {
+            horiz_h.push(h);
+        }
+    }
+    let base_h = quantile_f32(if horiz_h.len() >= 4 { &horiz_h } else { &all_h }, 0.25);
+    let min_stuck_h = if q1.len() >= 5 { (1.42 * base_h).max(26.0) } else { 26.0 };
+    let min_band_h = if q1.len() >= 5 {
+        ((0.38 * base_h).round() as usize).max(7)
+    } else {
+        7
+    };
+
     let mut cand = Vec::new();
     for (i, q) in q1.iter().enumerate() {
         let (w, h) = quad_w_h(q);
-        if h >= 24.0 && w > 1.5 * h && two_rows(g, q) {
-            cand.push((i, h));
+        if h >= min_stuck_h && (w > 1.2 * h || w >= 32.0) {
+            let (ok, cuts) = find_stuck_cuts(g, q, min_band_h);
+            if ok {
+                cand.push((i, h, cuts));
+            }
         }
     }
     if cand.is_empty() {
@@ -434,7 +626,7 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
     }
     let mut rects = Vec::with_capacity(cand.len());
     let mut bounds = Vec::with_capacity(cand.len());
-    for (i, hh) in cand {
+    for (i, hh, cuts) in cand {
         let q = &q1[i];
         let b = quad_bbox(q);
         let m = 16.0f32.max(0.5 * hh);
@@ -443,54 +635,420 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         let x1 = ((b[2] + m).ceil() as usize).min(g.w);
         let y1 = ((b[3] + m).ceil() as usize).min(g.h);
         rects.push([x0, y0, x1, y1]);
-        bounds.push((i, b));
+        bounds.push((i, b, cuts));
     }
     let local_res = det.local_with_limit(g, &rects, 2.0, limit)?;
     let mut keep1 = vec![true; q1.len()];
-    let mut added = Vec::new();
-    for ((i, b), q2) in bounds.into_iter().zip(local_res) {
-        if q2.len() < 2 {
-            continue;
-        }
-        let mut sub = Vec::new();
-        let mut cy_sub = Vec::new();
-        let mut hs_sub = Vec::new();
-        let mut ws_sum = 0.0f32;
-        for qq in q2 {
-            let [cx, cy] = quad_center(&qq);
-            if cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3] {
-                let bb = quad_bbox(&qq);
-                hs_sub.push(bb[3] - bb[1]);
-                ws_sum += bb[2] - bb[0];
-                cy_sub.push(cy);
-                sub.push(qq);
+    let mut added: Vec<Quad> = Vec::new();
+    for ((i, b, cuts), q2) in bounds.into_iter().zip(local_res) {
+        let mut did_cnn = false;
+        if q2.len() >= 2 {
+            let mut sub = Vec::new();
+            let mut cy_sub = Vec::new();
+            let mut hs_sub = Vec::new();
+            let mut ws_sum = 0.0f32;
+            let mut ws_max = 0.0f32;
+            for qq in q2 {
+                let [cx, cy] = quad_center(&qq);
+                if cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3] {
+                    let bb = quad_bbox(&qq);
+                    let w_s = bb[2] - bb[0];
+                    hs_sub.push(bb[3] - bb[1]);
+                    ws_sum += w_s;
+                    ws_max = ws_max.max(w_s);
+                    cy_sub.push(cy);
+                    sub.push(qq);
+                }
+            }
+            if sub.len() >= 2 {
+                let hm = median_f32(&hs_sub);
+                cy_sub.sort_by(|a, b| a.total_cmp(b));
+                let rows = 1 + cy_sub.windows(2).filter(|w| w[1] - w[0] > 0.55 * hm).count();
+                let bw_orig = (b[2] - b[0]).max(1.0);
+                if rows >= 2
+                    && (b[3] - b[1]) >= 1.28 * hm
+                    && (ws_max / bw_orig >= 0.36 || (ws_sum / bw_orig / rows as f32) >= 0.45)
+                {
+                    keep1[i] = false;
+                    added.extend(sub);
+                    did_cnn = true;
+                }
             }
         }
-        if sub.len() < 2 {
-            continue;
-        }
-        let hm = median_f32(&hs_sub);
-        cy_sub.sort_by(|a, b| a.total_cmp(b));
-        let rows = 1 + cy_sub.windows(2).filter(|w| w[1] - w[0] > 0.6 * hm).count();
-        if rows >= 2
-            && (b[3] - b[1]) >= 1.55 * hm
-            && (ws_sum / (b[2] - b[0]).max(1.0) / rows as f32) >= 0.45
-        {
-            keep1[i] = false;
-            added.extend(sub);
+        if !did_cnn && !cuts.is_empty() {
+            let mut ys_s = Vec::with_capacity(cuts.len() + 2);
+            ys_s.push(b[1]);
+            for c_y in cuts {
+                ys_s.push(b[1] + c_y as f32);
+            }
+            ys_s.push(b[3]);
+            let mut pieces = Vec::new();
+            for w_y in ys_s.windows(2) {
+                if w_y[1] - w_y[0] >= min_band_h as f32 {
+                    pieces.push([
+                        [b[0], w_y[0]],
+                        [b[2], w_y[0]],
+                        [b[2], w_y[1]],
+                        [b[0], w_y[1]],
+                    ]);
+                }
+            }
+            if pieces.len() >= 2 {
+                keep1[i] = false;
+                added.extend(pieces);
+            }
         }
     }
     if added.is_empty() {
         return Ok(None);
     }
-    let mut out = Vec::new();
+    let mut base_q = Vec::new();
+    let mut b_base = Vec::new();
     for (k, &keep) in keep1.iter().enumerate() {
         if keep {
-            out.push(q1[k]);
+            base_q.push(q1[k]);
+            b_base.push(quad_bbox(&q1[k]));
         }
     }
+    if !b_base.is_empty() {
+        let mut dedup_new = Vec::new();
+        for nq in added {
+            let nb = quad_bbox(&nq);
+            let na = ((nb[2] - nb[0]) * (nb[3] - nb[1])).max(1.0);
+            let mut dup = false;
+            for bb in &b_base {
+                let iw = (nb[2].min(bb[2]) - nb[0].max(bb[0])).max(0.0);
+                let ih = (nb[3].min(bb[3]) - nb[1].max(bb[1])).max(0.0);
+                let inter = iw * ih;
+                let ba = ((bb[2] - bb[0]) * (bb[3] - bb[1])).max(1.0);
+                if inter / na.min(ba) >= 0.72 {
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup {
+                dedup_new.push(nq);
+            }
+        }
+        if dedup_new.is_empty() {
+            return Ok(if base_q.len() < q1.len() { Some(base_q) } else { None });
+        }
+        base_q.extend(dedup_new);
+    } else {
+        base_q.extend(added);
+    }
+    Ok(Some(base_q))
+}
+
+fn strip_has_vline(g: &GrayImage, gx0: usize, gx1: usize, gy0: usize, gy1: usize, thr_cov: f32) -> bool {
+    if gx1 <= gx0 || gy1 < gy0 + 8 {
+        return false;
+    }
+    let sub = g.crop_rect(gx0, gy0, gx1, gy1);
+    let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
+    let bg_s = quantile_f32(&sf, 0.85);
+    for x in 0..sub.w {
+        let cnt = (0..sub.h).filter(|&y| (sub.data[y * sub.w + x] as f32) < bg_s - 28.0).count();
+        if (cnt as f32 / sub.h as f32) >= thr_cov {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize, thr_cov: f32) -> bool {
+    if sy1 <= sy0 || sx1 < sx0 + 10 {
+        return false;
+    }
+    let sub = g.crop_rect(sx0, sy0, sx1, sy1);
+    let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
+    let bg_s = quantile_f32(&sf, 0.85);
+    for y in 0..sub.h {
+        let cnt = (0..sub.w).filter(|&x| (sub.data[y * sub.w + x] as f32) < bg_s - 28.0).count();
+        if (cnt as f32 / sub.w as f32) >= thr_cov {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn coalesce_inline_boxes(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
+    if q.len() < 8 {
+        return q.to_vec();
+    }
+    let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+    let mut is_horiz = vec![false; q.len()];
+    let mut short_cnt = 0usize;
+    for i in 0..q.len() {
+        let bw = b[i][2] - b[i][0];
+        let bh = b[i][3] - b[i][1];
+        if bw >= 0.75 * bh && bh >= 8.0 {
+            is_horiz[i] = true;
+            if bw < 3.2 * bh {
+                short_cnt += 1;
+            }
+        }
+    }
+    if q.len() < 90 && short_cnt < 18 {
+        return q.to_vec();
+    }
+    let mut order_i: Vec<usize> = (0..q.len()).collect();
+    order_i.sort_by(|&a, &c| b[a][1].total_cmp(&b[c][1]));
+    let mut used = vec![false; q.len()];
+    let mut out = Vec::with_capacity(q.len());
+    for i in order_i {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        if !is_horiz[i] {
+            out.push(q[i]);
+            continue;
+        }
+        let (mut cx0, mut cy0, mut cx1, mut cy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
+        let mut ch = cy1 - cy0;
+        let mut cands: Vec<usize> = (0..q.len())
+            .filter(|&j| {
+                if used[j] || !is_horiz[j] {
+                    return false;
+                }
+                let jh = b[j][3] - b[j][1];
+                let dy = (0.5 * (cy0 + cy1) - 0.5 * (b[j][1] + b[j][3])).abs();
+                let hr = jh / ch.max(1.0);
+                dy <= 0.32 * ch.min(jh) && (0.68..=1.45).contains(&hr)
+            })
+            .collect();
+        cands.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]));
+        let mut merged = false;
+        for j in cands {
+            let [jx0, jy0, jx1, jy1] = b[j];
+            let gap = jx0 - cx1;
+            if gap < -0.65 * ch || gap > 0.85 * ch {
+                if gap > 0.85 * ch {
+                    break;
+                }
+                continue;
+            }
+            if cx1.max(jx1) - cx0.min(jx0) > 48.0 * ch {
+                break;
+            }
+            let gx0 = (cx1.min(jx0).floor() as i32 - 2).max(0) as usize;
+            let gx1 = (cx1.max(jx0).ceil() as i32 + 2).clamp(0, g.w as i32) as usize;
+            let gy0 = (cy0.min(jy0).floor() as i32).max(0) as usize;
+            let gy1 = (cy1.max(jy1).ceil() as i32).clamp(0, g.h as i32) as usize;
+            if strip_has_vline(g, gx0, gx1, gy0, gy1, 0.78) {
+                continue;
+            }
+            cx0 = cx0.min(jx0);
+            cy0 = cy0.min(jy0);
+            cx1 = cx1.max(jx1);
+            cy1 = cy1.max(jy1);
+            ch = cy1 - cy0;
+            used[j] = true;
+            merged = true;
+        }
+        if merged {
+            out.push([[cx0, cy0], [cx1, cy0], [cx1, cy1], [cx0, cy1]]);
+        } else {
+            out.push(q[i]);
+        }
+    }
+    out
+}
+
+pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
+    if q.len() < 2 {
+        return q.to_vec();
+    }
+    let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+    let mut idxs: Vec<usize> = (0..q.len())
+        .filter(|&i| {
+            let bw = b[i][2] - b[i][0];
+            let bh = b[i][3] - b[i][1];
+            bw <= 76.0 && bw <= 1.85 * bh
+        })
+        .collect();
+    if idxs.len() < 2 {
+        return q.to_vec();
+    }
+    idxs.sort_by(|&a, &c| b[a][1].total_cmp(&b[c][1]));
+    let mut used = HashSet::new();
+    let mut keep_m = vec![true; q.len()];
+    let mut added = Vec::new();
+    for pos_a in 0..idxs.len() {
+        let i = idxs[pos_a];
+        if used.contains(&i) {
+            continue;
+        }
+        let mut grp = vec![i];
+        let (mut gx0, mut gy0, mut gx1, mut gy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
+        let mut gw = gx1 - gx0;
+        for &j in &idxs[(pos_a + 1)..] {
+            if used.contains(&j) {
+                continue;
+            }
+            let [jx0, jy0, jx1, jy1] = b[j];
+            let jw = jx1 - jx0;
+            let ov_x = gx1.min(jx1) - gx0.max(jx0);
+            if ov_x < 0.65 * gw.min(jw) || gw.max(jw) > 1.65 * gw.min(jw) {
+                continue;
+            }
+            let v_gap = jy0 - gy1;
+            if v_gap < -0.45 * (gy1 - gy0).min(jy1 - jy0) || v_gap > 1.35 * gw.max(jw) {
+                continue;
+            }
+            let sy0 = (gy1.min(jy0).floor() as i32 - 2).max(0) as usize;
+            let sy1 = (gy1.max(jy0).ceil() as i32 + 2).clamp(0, g.h as i32) as usize;
+            let sx0 = (gx0.min(jx0).floor() as i32 - 4).max(0) as usize;
+            let sx1 = (gx1.max(jx1).ceil() as i32 + 4).clamp(0, g.w as i32) as usize;
+            if strip_has_hline(g, sx0, sx1, sy0, sy1, 0.78) {
+                continue;
+            }
+            grp.push(j);
+            gx0 = gx0.min(jx0);
+            gy0 = gy0.min(jy0);
+            gx1 = gx1.max(jx1);
+            gy1 = gy1.max(jy1);
+            gw = gx1 - gx0;
+        }
+        if grp.len() >= 2 && (gy1 - gy0) > 1.85 * (gx1 - gx0) && (gy1 - gy0) > 52.0 {
+            for gi in grp {
+                used.insert(gi);
+                keep_m[gi] = false;
+            }
+            added.push([[gx0, gy0], [gx1, gy0], [gx1, gy1], [gx0, gy1]]);
+        }
+    }
+    if added.is_empty() {
+        return q.to_vec();
+    }
+    let mut out: Vec<Quad> = q
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &qq)| if keep_m[i] { Some(qq) } else { None })
+        .collect();
     out.extend(added);
-    Ok(Some(out))
+    out
+}
+
+pub fn detect_giant_and_spaced_headings(det: &LineDet, g: &GrayImage, q_in: &[Quad]) -> Result<Vec<Quad>, String> {
+    let mut q = q_in.to_vec();
+    if g.h.max(g.w) >= 1100 {
+        let (qc, _) = det.detect_with_limit(g, 1.0, 416)?;
+        if !qc.is_empty() {
+            let b0: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+            for gq in qc {
+                let [gx0, gy0, gx1, gy1] = quad_bbox(&gq);
+                let gw = gx1 - gx0;
+                let gh = gy1 - gy0;
+                if gh >= 58.0 && gw >= 1.5 * gh {
+                    let ga = (gw * gh).max(1.0);
+                    let cov: f32 = b0
+                        .iter()
+                        .map(|b| {
+                            let iw = (gx1.min(b[2]) - gx0.max(b[0])).max(0.0);
+                            let ih = (gy1.min(b[3]) - gy0.max(b[1])).max(0.0);
+                            iw * ih
+                        })
+                        .sum::<f32>()
+                        / ga;
+                    if cov < 0.40 {
+                        q.push(gq);
+                    }
+                }
+            }
+        }
+    }
+
+    if q.len() >= 3 {
+        let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+        let mut c_idxs: Vec<usize> = (0..q.len())
+            .filter(|&i| {
+                let bw = b[i][2] - b[i][0];
+                let bh = b[i][3] - b[i][1];
+                bh >= 22.0 && bw <= 1.65 * bh && bh <= 1.65 * bw
+            })
+            .collect();
+        if c_idxs.len() >= 3 {
+            c_idxs.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]));
+            let mut used = HashSet::new();
+            let mut keep_m = vec![true; q.len()];
+            let mut merged_q = Vec::new();
+            for pos_a in 0..c_idxs.len() {
+                let i = c_idxs[pos_a];
+                if used.contains(&i) {
+                    continue;
+                }
+                let mut grp = vec![i];
+                let (mut gx0, mut gy0, mut gx1, mut gy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
+                let gh = gy1 - gy0;
+                for &j in &c_idxs[(pos_a + 1)..] {
+                    if used.contains(&j) {
+                        continue;
+                    }
+                    let [jx0, jy0, jx1, jy1] = b[j];
+                    let jh = jy1 - jy0;
+                    if (0.5 * (gy0 + gy1) - 0.5 * (jy0 + jy1)).abs() > 0.28 * gh.min(jh) {
+                        continue;
+                    }
+                    if gh.max(jh) > 1.35 * gh.min(jh) {
+                        continue;
+                    }
+                    let gap = jx0 - gx1;
+                    if gap < -0.3 * gh || gap > 2.6 * gh {
+                        continue;
+                    }
+                    let sx0 = (gx1.min(jx0).floor() as i32).max(0) as usize;
+                    let sx1 = (gx1.max(jx0).ceil() as i32).clamp(0, g.w as i32) as usize;
+                    let sy0 = (gy0.min(jy0).floor() as i32).max(0) as usize;
+                    let sy1 = (gy1.max(jy1).ceil() as i32).clamp(0, g.h as i32) as usize;
+                    if strip_has_vline(g, sx0, sx1, sy0, sy1, 0.72) {
+                        continue;
+                    }
+                    grp.push(j);
+                    gx0 = gx0.min(jx0);
+                    gy0 = gy0.min(jy0);
+                    gx1 = gx1.max(jx1);
+                    gy1 = gy1.max(jy1);
+                }
+                if grp.len() >= 3 {
+                    for gi in grp {
+                        used.insert(gi);
+                        keep_m[gi] = false;
+                    }
+                    merged_q.push([[gx0, gy0], [gx1, gy0], [gx1, gy1], [gx0, gy1]]);
+                }
+            }
+            if !merged_q.is_empty() {
+                let mut next_q: Vec<Quad> = q
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, qq)| if keep_m[i] { Some(qq) } else { None })
+                    .collect();
+                next_q.extend(merged_q);
+                q = next_q;
+            }
+        }
+    }
+    Ok(q)
+}
+
+pub fn crop_has_real_contrast(g: &GrayImage, q: &Quad, min_contrast: f32) -> bool {
+    let [bx0, by0, bx1, by1] = quad_bbox(q);
+    let x0 = (bx0.floor() as i32).max(0) as usize;
+    let y0 = (by0.floor() as i32).max(0) as usize;
+    let x1 = (bx1.ceil() as i32).clamp(0, g.w as i32) as usize;
+    let y1 = (by1.ceil() as i32).clamp(0, g.h as i32) as usize;
+    if x1 < x0 + 4 || y1 < y0 + 4 {
+        return false;
+    }
+    let mut vals = Vec::with_capacity((y1 - y0) * (x1 - x0));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            vals.push(g.data[y * g.w + x] as f32);
+        }
+    }
+    quantile_f32(&vals, 0.96) - quantile_f32(&vals, 0.04) >= min_contrast
 }
 
 pub fn merge_scales(q1: &[Quad], q2: &[Quad]) -> Vec<Quad> {
@@ -588,7 +1146,7 @@ pub fn need_second(g: &GrayImage, q: &[Quad]) -> Option<&'static str> {
     }
     for qq in q {
         let (w, h) = quad_w_h(qq);
-        if h >= 24.0 && w > 1.5 * h && two_rows(g, qq) {
+        if h >= 24.0 && w > 1.2 * h && two_rows(g, qq) {
             return Some("stuck");
         }
     }

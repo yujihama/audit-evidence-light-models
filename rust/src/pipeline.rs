@@ -1,7 +1,11 @@
-use crate::det::{merge_scales, need_second, order, quad_center, quad_w_h, split_stuck_with_limit, LineDet, Quad};
+use crate::det::{
+    coalesce_inline_boxes, crop_has_real_contrast, detect_giant_and_spaced_headings, merge_scales,
+    merge_vertical_fragments, need_second, order, quad_w_h, split_stuck_with_limit,
+    LineDet, Quad,
+};
 use crate::imgproc::{
     adaptive_threshold_mean_inv, connected_components_8, dilate_rect_bin, fill_convex_or_poly,
-    median_f32, morph_open_bin, ocr_to_gray, prepare_active_view, resize_area_u8, resize_bicubic_u8,
+    median_f32, morph_open_bin, prepare_active_view, resize_area_u8,
     rot180_u8, rot90_u8, GrayImage, RgbImage,
 };
 use crate::ort_api::{OrtRuntime, Session};
@@ -18,6 +22,10 @@ use std::time::Instant;
 #[cfg(feature = "seal")]
 use crate::seal::{SealJson, SealPlus};
 
+#[cfg(feature = "table")]
+use crate::det::quad_center;
+#[cfg(feature = "table")]
+use crate::imgproc::{resize_bicubic_u8, rot90_rgb};
 #[cfg(feature = "table")]
 use crate::table::{finish_tables, rot_pts_flat, TableFinder};
 
@@ -70,6 +78,8 @@ pub struct ProfileBundle {
     pub profile: Profile,
     pub det: Arc<LineDet>,
     pub read: Arc<LineReader>,
+    pub second: Option<Arc<LineReader>>,
+    pub second_skip: f32,
     pub chk: Arc<LineChecker>,
     pub code: Option<Arc<CodeSpecialist>>,
     pub rescore: Option<Arc<CTCRescorer>>,
@@ -95,6 +105,38 @@ fn rel_str(ocr_dir: &Path, p: &Path) -> String {
         .unwrap_or(p)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+#[cfg(feature = "seal")]
+fn filter_seal_noise_lines(lines: Vec<LineJson>, seals: &[SealJson]) -> Vec<LineJson> {
+    let sure_boxes: Vec<[f32; 4]> = seals
+        .iter()
+        .filter(|s| s.sure)
+        .map(|s| [s.box_px[0] as f32, s.box_px[1] as f32, s.box_px[2] as f32, s.box_px[3] as f32])
+        .collect();
+    if sure_boxes.is_empty() || lines.is_empty() {
+        return lines;
+    }
+    let mut kept = Vec::with_capacity(lines.len());
+    for o in lines {
+        if o.text.trim().chars().count() <= 2 && o.conf < 0.86 {
+            let lx0 = o.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let ly0 = o.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+            let lx1 = o.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            let ly1 = o.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            let la = ((lx1 - lx0) * (ly1 - ly0)).max(1.0);
+            let in_seal = sure_boxes.iter().any(|&[sx0, sy0, sx1, sy1]| {
+                let iw = (lx1.min(sx1) - lx0.max(sx0)).max(0.0);
+                let ih = (ly1.min(sy1) - ly0.max(sy0)).max(0.0);
+                (iw * ih) / la >= 0.85
+            });
+            if in_seal {
+                continue;
+            }
+        }
+        kept.push(o);
+    }
+    kept
 }
 
 impl OcrEngine {
@@ -129,6 +171,18 @@ impl OcrEngine {
             let read = Arc::new(LineReader::load(get_sess(&main_p, true)?, &main_p)?);
             let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)? });
 
+            let second = if pn == "commercial" {
+                let s_rel = prof.read.model_str("second").unwrap_or("models/g1_clean/line_body.onnx");
+                let sp = resolve_model_path(ocr_dir, s_rel);
+                if sp.exists() {
+                    Some(Arc::new(LineReader::load(get_sess(&sp, true)?, &sp)?))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             let code = if let Some(c_rel) = prof.read.model_str("code") {
                 let cp = resolve_model_path(ocr_dir, c_rel);
                 Some(Arc::new(CodeSpecialist::load(get_sess(&cp, true)?, &cp, 0.985)?))
@@ -152,6 +206,11 @@ impl OcrEngine {
             models_map.insert("det".into(), rel_str(ocr_dir, &det_p));
             models_map.insert("main".into(), rel_str(ocr_dir, &main_p));
             models_map.insert("check".into(), rel_str(ocr_dir, &chk_p));
+            if second.is_some() {
+                if let Some(s_rel) = prof.read.model_str("second") {
+                    models_map.insert("second".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, s_rel)));
+                }
+            }
             if let Some(c_rel) = prof.read.model_str("code") {
                 models_map.insert("code".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, c_rel)));
             }
@@ -166,6 +225,8 @@ impl OcrEngine {
                     profile: prof,
                     det,
                     read,
+                    second,
+                    second_skip: 0.72,
                     chk,
                     code,
                     rescore,
@@ -272,12 +333,8 @@ impl OcrEngine {
         };
 
         let t_all = Instant::now();
-        let g_full = ocr_to_gray(rgb, pol);
-        #[cfg(feature = "table")]
         let base_tf_long = 1024usize;
-        #[cfg(not(feature = "table"))]
-        let base_tf_long = 1024usize;
-        let view = prepare_active_view(&g_full, prof.detect.limit.max(1) as usize, base_tf_long);
+        let view = prepare_active_view(rgb, pol, prof.detect.limit.max(1) as usize, base_tf_long);
         let g = &view.work_g;
 
         let t0 = Instant::now();
@@ -300,6 +357,14 @@ impl OcrEngine {
             }
             _ => {}
         }
+        if !q.is_empty() {
+            q = coalesce_inline_boxes(g, &q);
+            q = merge_vertical_fragments(g, &q);
+        }
+        q = detect_giant_and_spaced_headings(&b.det, g, &q)?;
+        if !q.is_empty() {
+            q.retain(|qq| crop_has_real_contrast(g, qq, 25.0));
+        }
         let ms_det = t0.elapsed().as_secs_f64();
 
         let empty_page = |ms_det: f64| -> Result<PageResultJson, String> {
@@ -307,7 +372,12 @@ impl OcrEngine {
             let (seals_json, ms_seal) = if do_seal {
                 if let Some(sp) = &self.seal {
                     let ts = Instant::now();
-                    let sr: Vec<SealJson> = sp.detect(rgb)?.into_iter().map(Into::into).collect();
+                    let mut sr: Vec<SealJson> = sp.detect(&view.persp_rgb)?.into_iter().map(Into::into).collect();
+                    if view.h_inv.is_some() {
+                        for s_it in &mut sr {
+                            s_it.box_px = view.map_box_persp_to_orig(s_it.box_px);
+                        }
+                    }
                     (serde_json::to_value(sr).unwrap(), ts.elapsed().as_secs_f64())
                 } else {
                     (serde_json::json!([]), 0.0)
@@ -370,8 +440,37 @@ impl OcrEngine {
                 sum_tall += m;
             }
         }
-        let side = sum_tall > 0.6 * sum_all;
+        let mut side = sum_tall > 0.6 * sum_all;
         let w0 = g.w as f32;
+        if side && (q.len() <= 4 || (g.h as f32) >= 1.8 * (g.w as f32)) {
+            let gr_probe = rot90_u8(g, 1);
+            let mut c_rot = Vec::new();
+            let mut c_upr = Vec::new();
+            for qq in q.iter().take(8) {
+                let rq = order([
+                    [qq[0][1], w0 - 1.0 - qq[0][0]],
+                    [qq[1][1], w0 - 1.0 - qq[1][0]],
+                    [qq[2][1], w0 - 1.0 - qq[2][0]],
+                    [qq[3][1], w0 - 1.0 - qq[3][0]],
+                ]);
+                if let Some(cr) = crop(&gr_probe, &rq, pol, true) {
+                    c_rot.push(cr);
+                }
+                if let Some(cu) = crop_restack(g, qq, pol).or_else(|| crop(g, qq, pol, true)) {
+                    c_upr.push(cu);
+                }
+            }
+            if !c_rot.is_empty() && !c_upr.is_empty() {
+                let rr = b.read.run(&c_rot, false, 0)?;
+                let ru = b.read.run(&c_upr, false, 0)?;
+                let mr = rr.iter().map(|o| o.conf).sum::<f32>() / rr.len() as f32;
+                let mu = ru.iter().map(|o| o.conf).sum::<f32>() / ru.len() as f32;
+                if mu >= mr + 0.04 {
+                    side = false;
+                }
+            }
+        }
+
         let (g_or, r_quads): (GrayImage, Vec<Quad>) = if side {
             let gr = rot90_u8(g, 1);
             let rq = q
@@ -405,72 +504,134 @@ impl OcrEngine {
         }
 
         let t2 = Instant::now();
-        let (mut p_chk, ex_chk) = b.chk.check(&cs)?;
+        let (mut p_chk, mut ex_chk) = b.chk.check(&cs)?;
         let wt: Vec<f32> = cs.iter().map(|c| c.w as f32).collect();
-        let sum_dn: f32 = p_chk.iter().zip(wt.iter()).map(|(p, &w)| p[1] * w).sum();
-        let sum_up: f32 = p_chk.iter().zip(wt.iter()).map(|(p, &w)| p[0] * w).sum();
-        let up = sum_dn > sum_up;
+        let tall_flags: Vec<bool> = (0..cs.len()).map(|k| is_tall(&r_quads[keep[k]])).collect();
+        let any_horiz = tall_flags.iter().any(|&t| !t);
+        let vote_m: Vec<bool> = if any_horiz {
+            tall_flags.iter().map(|&t| !t).collect()
+        } else {
+            vec![true; cs.len()]
+        };
+        let mut sum_dn = 0.0f32;
+        let mut sum_up = 0.0f32;
+        let mut n_vote = 0usize;
+        for k in 0..cs.len() {
+            if vote_m[k] {
+                sum_dn += p_chk[k][1] * wt[k];
+                sum_up += p_chk[k][0] * wt[k];
+                n_vote += 1;
+            }
+        }
+        let mut up = sum_dn > sum_up;
+        if up && n_vote <= 4 && n_vote > 0 {
+            let c0: Vec<GrayImage> = (0..cs.len()).filter(|&k| vote_m[k]).map(|k| cs[k].clone()).collect();
+            let c1: Vec<GrayImage> = c0.iter().map(rot180_u8).collect();
+            let r0 = b.read.run(&c0, false, 0)?;
+            let r1 = b.read.run(&c1, false, 0)?;
+            let m0 = r0.iter().map(|o| o.conf).sum::<f32>() / r0.len() as f32;
+            let m1 = r1.iter().map(|o| o.conf).sum::<f32>() / r1.len() as f32;
+            if m0 >= m1 {
+                up = false;
+            }
+        }
         if up {
             cs = cs.into_iter().map(|c| rot180_u8(&c)).collect();
             for p in &mut p_chk {
                 p.swap(0, 1);
             }
         }
+
         let mut fl = vec![false; cs.len()];
-        if prof.check.flip <= 1.0 && cs.len() >= 2 {
-            let cy: Vec<f32> = (0..cs.len())
-                .map(|k| {
+        let horiz_idx: Vec<usize> = (0..cs.len()).filter(|&k| !tall_flags[k]).collect();
+        if prof.check.flip <= 1.0 && horiz_idx.len() >= 2 {
+            let cy: Vec<f32> = horiz_idx
+                .iter()
+                .map(|&k| {
                     let qq = &r_quads[keep[k]];
                     0.25 * (qq[0][1] + qq[1][1] + qq[2][1] + qq[3][1])
                 })
                 .collect();
-            let hs: Vec<f32> = (0..cs.len()).map(|k| quad_w_h(&r_quads[keep[k]]).1).collect();
+            let hs: Vec<f32> = horiz_idx.iter().map(|&k| quad_w_h(&r_quads[keep[k]]).1).collect();
             let hh = median_f32(&hs).max(8.0);
             let denom = 2.0 * (4.0 * hh) * (4.0 * hh);
-            let d: Vec<f32> = p_chk
+            let d: Vec<f32> = horiz_idx
                 .iter()
-                .zip(wt.iter())
-                .map(|(p, &w)| (p[1] - p[0]) * w.sqrt())
+                .map(|&k| (p_chk[k][1] - p_chk[k][0]) * wt[k].sqrt())
                 .collect();
-            for k in 0..cs.len() {
+            for (li, &k) in horiz_idx.iter().enumerate() {
                 let mut vote = 0.0f32;
-                for j in 0..cs.len() {
-                    let dy = cy[k] - cy[j];
-                    vote += (-dy * dy / denom).exp() * d[j];
+                for lj in 0..horiz_idx.len() {
+                    let dy = cy[li] - cy[lj];
+                    vote += (-dy * dy / denom).exp() * d[lj];
                 }
-                if vote > 0.0 && p_chk[k][0] < prof.check.flip {
+                if vote > 0.0 && p_chk[k][0] < prof.check.flip && p_chk[k][1] > p_chk[k][0] {
                     cs[k] = rot180_u8(&cs[k]);
                     p_chk[k].swap(0, 1);
                     fl[k] = true;
                 }
             }
         }
+
+        // 3-way independent orientation selection for tall boxes (vertical columns vs +-90 deg margin serials)
         let mut vert = vec![false; cs.len()];
-        if sp {
-            let mut tall_idx = Vec::new();
-            let mut tall_cur = Vec::new();
-            let mut tall_alt = Vec::new();
-            for k in 0..cs.len() {
-                let qq = &r_quads[keep[k]];
-                if is_tall(qq) {
-                    if let Some(a) = crop_restack(&g_or, qq, pol) {
-                        let a_or = if up != fl[k] { rot180_u8(&a) } else { a };
-                        tall_idx.push(k);
-                        tall_cur.push(cs[k].clone());
-                        tall_alt.push(a_or);
+        let tall_idx: Vec<usize> = (0..cs.len()).filter(|&k| tall_flags[k]).collect();
+        if !tall_idx.is_empty() {
+            let rot_orig: Vec<GrayImage> = tall_idx.iter().map(|&k| cs[k].clone()).collect();
+            let rot_flip: Vec<GrayImage> = rot_orig.iter().map(rot180_u8).collect();
+            let o_orig = b.read.run(&rot_orig, false, 0)?;
+            let o_flip = b.read.run(&rot_flip, false, 0)?;
+
+            let mut rst_map: HashMap<usize, (GrayImage, [f32; 3], [f32; 4], String, f32)> = HashMap::new();
+            if sp {
+                let mut rst_k = Vec::new();
+                let mut rst_im = Vec::new();
+                for &k in &tall_idx {
+                    if let Some(mut ar) = crop_restack(&g_or, &r_quads[keep[k]], pol) {
+                        if up {
+                            ar = rot180_u8(&ar);
+                        }
+                        rst_k.push(k);
+                        rst_im.push(ar);
+                    }
+                }
+                if !rst_im.is_empty() {
+                    let (p_rst, ex_rst) = b.chk.check(&rst_im)?;
+                    let r_rst = b.read.run(&rst_im, false, 0)?;
+                    for (((k, ar), pr), (er, ro)) in rst_k
+                        .into_iter()
+                        .zip(rst_im.into_iter())
+                        .zip(p_rst.into_iter())
+                        .zip(ex_rst.into_iter().zip(r_rst.into_iter()))
+                    {
+                        rst_map.insert(k, (ar, pr, er, ro.text, ro.conf));
                     }
                 }
             }
-            if !tall_idx.is_empty() {
-                let r0 = b.read.run(&tall_cur, false, 0)?;
-                let r1 = b.read.run(&tall_alt, false, 0)?;
-                for ((k, alt), (o0, o1)) in tall_idx
-                    .into_iter()
-                    .zip(tall_alt.into_iter())
-                    .zip(r0.into_iter().zip(r1.into_iter()))
-                {
-                    if o1.conf > o0.conf {
-                        cs[k] = alt;
+
+            for (i_t, &k) in tall_idx.iter().enumerate() {
+                let sc_orig = if !o_orig[i_t].text.is_empty() {
+                    o_orig[i_t].conf + 0.28 * (p_chk[k][0] - p_chk[k][1])
+                } else {
+                    -1.0
+                };
+                let sc_flip = if !o_flip[i_t].text.is_empty() {
+                    o_flip[i_t].conf + 0.28 * (p_chk[k][1] - p_chk[k][0])
+                } else {
+                    -1.0
+                };
+                let mut best_rot_cf = o_orig[i_t].conf;
+                if sc_flip > sc_orig && (p_chk[k][1] > p_chk[k][0] || o_flip[i_t].conf > o_orig[i_t].conf + 0.08) {
+                    cs[k] = rot_flip[i_t].clone();
+                    p_chk[k].swap(0, 1);
+                    fl[k] = !fl[k];
+                    best_rot_cf = o_flip[i_t].conf;
+                }
+                if let Some((r_img, r_p, r_ex, r_txt, r_cf)) = rst_map.remove(&k) {
+                    if !r_txt.is_empty() && r_cf > best_rot_cf {
+                        cs[k] = r_img;
+                        p_chk[k] = r_p;
+                        ex_chk[k] = r_ex;
                         vert[k] = true;
                     }
                 }
@@ -488,8 +649,6 @@ impl OcrEngine {
         };
         let want_topk = if b.rescore.is_some() { 4 } else { 0 };
 
-        // Run main line reading, residual recovery, and seal detection in parallel via rayon::join
-        let t_par = Instant::now();
         let (mres, (rec_res, seal_res)) = rayon::join(
             || {
                 let tm = Instant::now();
@@ -500,16 +659,36 @@ impl OcrEngine {
                 rayon::join(
                     || {
                         let tr = Instant::now();
-                        let res = recover_residual(&g_or, &kept_quads, up, pol, sp, &back_pt, &b.chk, &b.read, prof.check.accept, prof.check.p_hand);
+                        let res = recover_residual(
+                            &g_or,
+                            &kept_quads,
+                            up,
+                            pol,
+                            sp,
+                            &back_pt,
+                            &b.chk,
+                            &b.read,
+                            prof.check.accept,
+                            prof.check.p_hand,
+                        );
                         (res, tr.elapsed().as_secs_f64())
                     },
                     || {
                         #[cfg(feature = "seal")]
                         {
                             if do_seal {
-                                if let Some(sp) = &self.seal {
+                                if let Some(sp_m) = &self.seal {
                                     let ts = Instant::now();
-                                    let sr = sp.oriented(rgb, side, up).map(|v| v.into_iter().map(SealJson::from).collect::<Vec<_>>());
+                                    let sr = sp_m.oriented(&view.persp_rgb, side, up).map(|v| {
+                                        v.into_iter()
+                                            .map(|mut s| {
+                                                if view.h_inv.is_some() {
+                                                    s.box_px = view.map_box_persp_to_orig(s.box_px);
+                                                }
+                                                SealJson::from(s)
+                                            })
+                                            .collect::<Vec<_>>()
+                                    });
                                     return (Some(sr), ts.elapsed().as_secs_f64());
                                 }
                             }
@@ -524,14 +703,15 @@ impl OcrEngine {
                 )
             },
         );
-        let _ = t_par;
         let (main_outs, ms_read) = (mres.0?, mres.1);
         let (rec_raw, ms_rec) = (rec_res.0?, rec_res.1);
         #[cfg(feature = "seal")]
-        let (seals_json, ms_seal) = match seal_res.0 {
-            Some(sr) => (serde_json::to_value(sr?).unwrap(), seal_res.1),
-            None => (serde_json::json!([]), 0.0),
+        let (seals_vec, ms_seal) = match seal_res.0 {
+            Some(sr) => (sr?, seal_res.1),
+            None => (Vec::new(), 0.0),
         };
+        #[cfg(feature = "seal")]
+        let seals_json = serde_json::to_value(&seals_vec).unwrap();
         #[cfg(not(feature = "seal"))]
         let (seals_json, ms_seal) = {
             let _ = seal_res;
@@ -544,9 +724,14 @@ impl OcrEngine {
         let mut mc: Vec<f32> = Vec::new();
         let mut who: Vec<&'static str> = Vec::new();
         let mut topks = Vec::new();
+        let mut raw_ids_cur: Vec<Vec<usize>> = Vec::new();
+        let mut raw_probs_cur: Vec<Vec<f32>> = Vec::new();
 
         for (k, mo) in main_outs.iter().enumerate() {
             if p_chk[k][2] >= prof.check.drop && mo.conf < prof.check.drop_conf {
+                continue;
+            }
+            if p_chk[k][2] >= 0.62 && mo.text.trim().chars().count() <= 2 && mo.conf < 0.85 {
                 continue;
             }
             let text = if vert[k] && !mo.text.is_empty() {
@@ -570,55 +755,74 @@ impl OcrEngine {
             mc.push(if any_nb { (min_c * 1000.0).round() / 1000.0 } else { 0.0 });
             who.push("main");
             topks.push(if !vert[k] { mo.topk.clone() } else { None });
+            raw_ids_cur.push(mo.raw_ids.clone());
+            raw_probs_cur.push(mo.raw_probs.clone());
+        }
+
+        // Selective second-reader neural confidence arbitration
+        if let Some(sec_reader) = &b.second {
+            let mut need_j = Vec::new();
+            let mut need_crops = Vec::new();
+            for (j, &k) in good.iter().enumerate() {
+                if !vert[k] && mc[j] < b.second_skip && cf[j] < 0.84 {
+                    need_j.push(j);
+                    need_crops.push(cs[k].clone());
+                }
+            }
+            if !need_crops.is_empty() {
+                let sec_outs = sec_reader.run(&need_crops, false, 0)?;
+                for (j, so) in need_j.into_iter().zip(sec_outs) {
+                    if !so.text.is_empty()
+                        && so.conf >= 0.90
+                        && so.conf >= cf[j] + 0.10
+                        && so.text.chars().count().abs_diff(rd[j].chars().count()) <= 1
+                    {
+                        rd[j] = so.text;
+                        cf[j] = so.conf;
+                        who[j] = "second";
+                        topks[j] = None;
+                        raw_ids_cur[j] = so.raw_ids;
+                        raw_probs_cur[j] = so.raw_probs;
+                    }
+                }
+            }
         }
 
         if let Some(rs) = &b.rescore {
             if !good.is_empty() {
-                rd = rs.rescore_lines(&rd, &topks)?;
+                let tk_use: Vec<Option<Vec<crate::reader::TopKItem>>> = (0..good.len())
+                    .map(|j| if who[j] == "main" { topks[j].clone() } else { None })
+                    .collect();
+                rd = rs.rescore_lines(&rd, &tk_use)?;
             }
         }
+
         if let Some(cspec) = &b.code {
             let mut code_idx = Vec::new();
-            let mut all_crops = Vec::new();
-            let mut span_jobs: Vec<(usize, usize, usize, Vec<char>, Vec<f32>)> = Vec::new();
+            let mut span_jobs: Vec<(usize, usize, usize, Vec<char>, Vec<f32>, GrayImage)> = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                if who[j] != "main" || vert[k] {
+                if !matches!(who[j], "main" | "hard" | "second") || vert[k] {
                     continue;
                 }
-                if cspec.eligible(&rd[j], mc[j]) {
+                if cspec.eligible(&rd[j], mc[j]) && !rd[j].contains('/') && !rd[j].contains(':') {
                     code_idx.push(j);
-                    all_crops.push(cs[k].clone());
-                } else if mc[j] < cspec.conf_th && !rd[j].chars().all(|c| cspec.char_set.contains(&c)) {
-                    let mo = &main_outs[k];
+                } else if !rd[j].chars().all(|c| cspec.span_set.contains(&c)) {
                     for (a_i, b_i, sub_c, probs_c, pad_im) in
-                        cspec.extract_subspans(&rd[j], &mo.raw_ids, &mo.raw_probs, &cs[k])
+                        cspec.extract_subspans(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k])
                     {
-                        span_jobs.push((j, a_i, b_i, sub_c, probs_c));
-                        all_crops.push(pad_im);
+                        span_jobs.push((j, a_i, b_i, sub_c, probs_c, pad_im));
                     }
                 }
             }
             let n_full = code_idx.len();
-            if !all_crops.is_empty() {
-                let mut span_crops_reordered = Vec::new();
-                // Reorder all_crops so full-line crops come first, then span_jobs crops
-                all_crops.clear();
+            if n_full > 0 || !span_jobs.is_empty() {
+                let mut all_crops = Vec::with_capacity(n_full + span_jobs.len());
                 for &j in &code_idx {
                     all_crops.push(cs[good[j]].clone());
                 }
-                for &(j, a_i, b_i, _, _) in &span_jobs {
-                    let k = good[j];
-                    let mo = &main_outs[k];
-                    for (sa, sb, _, _, pad_im) in
-                        cspec.extract_subspans(&rd[j], &mo.raw_ids, &mo.raw_probs, &cs[k])
-                    {
-                        if sa == a_i && sb == b_i {
-                            span_crops_reordered.push(pad_im);
-                            break;
-                        }
-                    }
+                for job in &span_jobs {
+                    all_crops.push(job.5.clone());
                 }
-                all_crops.extend(span_crops_reordered);
                 let c_outs = cspec.read.run(&all_crops, false, 0)?;
                 for (&j, co) in code_idx.iter().zip(c_outs.iter().take(n_full)) {
                     let has_a = rd[j].chars().any(|c| c.is_ascii_alphabetic());
@@ -627,19 +831,24 @@ impl OcrEngine {
                         if rd[j].contains(',') && co.text.contains('.') && rd[j].replace(',', ".") == co.text {
                             continue;
                         }
+                        if rd[j].contains('¥')
+                            && !co.text.contains('¥')
+                            && co.text.chars().count() == rd[j].chars().count()
+                        {
+                            continue;
+                        }
                         rd[j] = co.text.clone();
                         cf[j] = co.conf;
                         who[j] = "code";
                     }
                 }
                 if !span_jobs.is_empty() {
-                    let mut by_line: std::collections::HashMap<usize, Vec<(usize, usize, Vec<char>)>> =
-                        std::collections::HashMap::new();
-                    for ((j, a_i, b_i, sub_c, probs_c), co) in
+                    let mut by_line: HashMap<usize, Vec<(usize, usize, Vec<char>)>> = HashMap::new();
+                    for ((j, a_i, b_i, sub_c, probs_c, _), co) in
                         span_jobs.into_iter().zip(c_outs.into_iter().skip(n_full))
                     {
                         let l_txt = rd[j].chars().count();
-                        let rep = crate::reader::CodeSpecialist::apply_subspan(
+                        let rep = CodeSpecialist::apply_subspan(
                             &sub_c,
                             &probs_c,
                             &co.text,
@@ -710,44 +919,53 @@ impl OcrEngine {
         all_lines.extend(filtered_rec);
 
         let use_table = do_table && self.table_enabled_at_boot;
+        let tab_use_full = view.is_active && (view.ys_scale - 1.0).abs() < 1e-3 && view.up_s <= 1.12;
+        if tab_use_full {
+            for o in &mut all_lines {
+                o.box_quad = view.map_quad_to_persp(&o.box_quad);
+            }
+        }
+
         #[cfg(feature = "table")]
         let (mut tabs_vec, table_info_json, ms_tab) = if use_table {
             let tt = Instant::now();
             let tf = self.get_table_finder()?;
-            let g_page = if view.is_active {
-                let gw = rgb.crop_rect(view.rx0, view.ry0, view.rx1, view.ry1).to_gray();
-                if g.w != view.rw || g.h != view.rh {
-                    resize_bicubic_u8(&gw, g.w, g.h)
-                } else {
-                    gw
-                }
-            } else {
-                rgb.to_gray()
-            };
-            let (raw_tables, g_tab, tinfo) = tf.oriented_with_long(&g_page, side, up, view.tf_long)?;
             let k_rot = usize::from(side) + if up { 2 } else { 0 };
-            let g_read_owned = if k_rot > 0 { Some(rot90_u8(g, k_rot)) } else { None };
-            let g_read: &GrayImage = g_read_owned.as_ref().unwrap_or(g);
-            let ol_input: Vec<(Quad, String, f32)> = reading_order(&all_lines)
+            let (raw_tables, g_tab, tinfo, g_read, c_or, cur_w, cur_h, cur_ys) = if tab_use_full {
+                let g_page = view.persp_rgb.to_gray();
+                let (rt, gt, ti) = tf.oriented_with_long(&g_page, side, up, base_tf_long.max(1024))?;
+                let gr = if k_rot > 0 { rot90_u8(&view.persp_g, k_rot) } else { view.persp_g.clone() };
+                let cr = if k_rot > 0 { rot90_rgb(&view.persp_rgb, k_rot) } else { view.persp_rgb.clone() };
+                (rt, gt, ti, gr, cr, view.persp_g.w, view.persp_g.h, 1.0f32)
+            } else {
+                let g_page = view.work_rgb.to_gray();
+                let (rt, gt, ti) = tf.oriented_with_long(&g_page, side, up, view.tf_long)?;
+                let gr = if k_rot > 0 { rot90_u8(g, k_rot) } else { g.clone() };
+                let cr = if k_rot > 0 { rot90_rgb(&view.work_rgb, k_rot) } else { view.work_rgb.clone() };
+                (rt, gt, ti, gr, cr, g.w, g.h, view.ys_scale)
+            };
+
+            let ol_input: Vec<(Quad, String, f32)> = reading_order_oriented(&all_lines, side, up, cur_w, cur_h)
                 .iter()
                 .map(|o| {
-                    let rpts = rot_pts_flat(&o.box_quad, k_rot, g.w, g.h);
+                    let rpts = rot_pts_flat(&o.box_quad, k_rot, cur_w, cur_h);
                     ([rpts[0], rpts[1], rpts[2], rpts[3]], o.text.clone(), o.conf)
                 })
                 .collect();
             let (mut tabs, rec_tab) = finish_tables(
                 &raw_tables,
                 &g_tab,
-                g_read,
-                g.w,
-                g.h,
+                &g_read,
+                cur_w,
+                cur_h,
                 &ol_input,
                 side,
                 up,
                 Some(&b.read),
                 pol,
                 b.code.as_deref(),
-                view.ys_scale,
+                cur_ys,
+                Some(&c_or),
             )?;
             for (q_back, txt, cval) in rec_tab {
                 all_lines.push(LineJson {
@@ -770,8 +988,11 @@ impl OcrEngine {
             }
 
             // Mixed-page local squashed-table de-squash (M2-local)
-            if (view.ys_scale - 1.0).abs() < 1e-3 && !raw_tables.is_empty() {
+            if !tab_use_full && (view.ys_scale - 1.0).abs() < 1e-3 && !raw_tables.is_empty() {
                 for (ti, rt) in raw_tables.iter().enumerate() {
+                    if ti >= tabs.len() {
+                        break;
+                    }
                     let tw = rt.box_rect[2] - rt.box_rect[0];
                     let th = rt.box_rect[3] - rt.box_rect[1];
                     let row_hs: Vec<f32> = rt.rows.windows(2).map(|w| w[1] - w[0]).collect();
@@ -936,6 +1157,7 @@ impl OcrEngine {
                                     pol,
                                     b.code.as_deref(),
                                     ys_loc,
+                                    None,
                                 )?;
                                 if let Some(best_loc) = loc_tabs
                                     .into_iter()
@@ -954,7 +1176,7 @@ impl OcrEngine {
                                     let bx1 = rt.box_rect[2] + 4.0;
                                     let by1 = rt.box_rect[3] + 4.0;
                                     all_lines.retain(|o| {
-                                        let rpts = rot_pts_flat(&o.box_quad, k_rot, g.w, g.h);
+                                        let rpts = rot_pts_flat(&o.box_quad, k_rot, cur_w, cur_h);
                                         let q4 = [rpts[0], rpts[1], rpts[2], rpts[3]];
                                         let [cx, cy] = quad_center(&q4);
                                         !(cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
@@ -996,16 +1218,39 @@ impl OcrEngine {
         };
 
         if view.is_active {
-            for o in &mut all_lines {
-                o.box_quad = view.map_quad(&o.box_quad);
-            }
-            for t in &mut tabs_vec {
-                t.box_poly = view.map_quad(&t.box_poly);
-                for c in &mut t.cells {
-                    c.poly = view.map_quad(&c.poly);
+            if tab_use_full {
+                if view.h_inv.is_some() {
+                    for o in &mut all_lines {
+                        o.box_quad = view.map_quad_persp_to_orig(&o.box_quad);
+                    }
+                    #[cfg(feature = "table")]
+                    for t in &mut tabs_vec {
+                        t.box_poly = view.map_quad_persp_to_orig(&t.box_poly);
+                        for c in &mut t.cells {
+                            c.poly = view.map_quad_persp_to_orig(&c.poly);
+                        }
+                    }
+                }
+            } else {
+                for o in &mut all_lines {
+                    o.box_quad = view.map_quad(&o.box_quad);
+                }
+                #[cfg(feature = "table")]
+                for t in &mut tabs_vec {
+                    t.box_poly = view.map_quad(&t.box_poly);
+                    for c in &mut t.cells {
+                        c.poly = view.map_quad(&c.poly);
+                    }
                 }
             }
         }
+
+        #[cfg(feature = "seal")]
+        if !seals_vec.is_empty() {
+            all_lines = filter_seal_noise_lines(all_lines, &seals_vec);
+        }
+
+        #[cfg(feature = "table")]
         let tables_json = if use_table {
             serde_json::to_value(tabs_vec).unwrap()
         } else {
@@ -1013,21 +1258,16 @@ impl OcrEngine {
         };
         #[cfg(not(feature = "table"))]
         let (tables_json, table_info_json, ms_tab) = {
-            if view.is_active {
-                for o in &mut all_lines {
-                    o.box_quad = view.map_quad(&o.box_quad);
-                }
-            }
             let _ = use_table;
             (serde_json::json!([]), serde_json::json!({}), 0.0f64)
         };
 
-        let ordered_lines = reading_order(&all_lines);
+        let ordered_lines = reading_order_oriented(&all_lines, side, up, rgb.w, rgb.h);
         let mut models_used = b.models_map.clone();
         #[cfg(feature = "seal")]
         if do_seal {
-            if let Some(sp) = &self.seal {
-                models_used.insert("seal".into(), sp.models_desc.clone());
+            if let Some(sp_m) = &self.seal {
+                models_used.insert("seal".into(), sp_m.models_desc.clone());
             }
         }
         #[cfg(feature = "table")]
@@ -1088,6 +1328,15 @@ fn find_residual(g_in: &GrayImage, boxes: &[Quad], max_cand: usize, max_side: us
     } else {
         (g_in.clone(), boxes.to_vec())
     };
+    let mut g_min = 255u8;
+    let mut g_max = 0u8;
+    for &v in &g.data {
+        g_min = g_min.min(v);
+        g_max = g_max.max(v);
+    }
+    if g_max.saturating_sub(g_min) < 26 {
+        return Vec::new();
+    }
     let w = g.w;
     let h = g.h;
     let mut ink = adaptive_threshold_mean_inv(&g, 31, 18);
@@ -1202,7 +1451,8 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     accept: f32,
     p_hand: f32,
 ) -> Result<Vec<LineJson>, String> {
-    let cands = find_residual(g_or, kept_quads, 250, 1400);
+    let mut cands = find_residual(g_or, kept_quads, 250, 1400);
+    cands.retain(|q| crop_has_real_contrast(g_or, q, 28.0));
     if cands.is_empty() {
         return Ok(Vec::new());
     }
@@ -1329,39 +1579,336 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
     kept
 }
 
-pub fn reading_order(lines: &[LineJson]) -> Vec<LineJson> {
+// ---------- Multi-column & 4-in-1 aware recursive XY-Cut reading order ----------
+#[derive(Clone, Copy)]
+struct OrdItem {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    xc: f32,
+    yc: f32,
+    w: f32,
+    h: f32,
+    vert: bool,
+    idx: usize,
+}
+
+fn leaf_row_order(sub: &[OrdItem]) -> Vec<usize> {
+    if sub.is_empty() {
+        return Vec::new();
+    }
+    let mut verts: Vec<OrdItem> = sub.iter().copied().filter(|z| z.vert).collect();
+    let mut horiz: Vec<OrdItem> = sub.iter().copied().filter(|z| !z.vert).collect();
+    let mut out = Vec::with_capacity(sub.len());
+    if !horiz.is_empty() {
+        horiz.sort_by(|a, b| a.yc.total_cmp(&b.yc));
+        let hs: Vec<f32> = horiz.iter().map(|z| z.h).collect();
+        let tol = 7.0f32.max(0.38 * median_f32(&hs));
+        let mut rows: Vec<(f32, f32, Vec<(f32, f32, usize)>)> = Vec::new();
+        for z in &horiz {
+            let mut placed = false;
+            if let Some(last) = rows.last_mut() {
+                let x_ov = last
+                    .2
+                    .iter()
+                    .any(|&(rx0, rx1, _)| z.x1.min(rx1) - z.x0.max(rx0) > 0.45 * z.w.min(rx1 - rx0));
+                let lim = if x_ov {
+                    0.18 * z.h.min(last.1)
+                } else {
+                    tol.min(0.46 * z.h.min(last.1))
+                };
+                if (z.yc - last.0).abs() <= lim {
+                    last.2.push((z.x0, z.x1, z.idx));
+                    last.1 = last.1.min(z.h);
+                    placed = true;
+                }
+            }
+            if !placed {
+                rows.push((z.yc, z.h, vec![(z.x0, z.x1, z.idx)]));
+            }
+        }
+        for (_, _, mut ritems) in rows {
+            ritems.sort_by(|a, b| a.0.total_cmp(&b.0));
+            out.extend(ritems.into_iter().map(|(_, _, idx)| idx));
+        }
+    }
+    if !verts.is_empty() {
+        verts.sort_by(|a, b| b.xc.total_cmp(&a.xc).then_with(|| a.y0.total_cmp(&b.y0)));
+        if out.is_empty() {
+            return verts.into_iter().map(|z| z.idx).collect();
+        }
+        let max_hx = horiz.iter().map(|z| z.x1).fold(f32::NEG_INFINITY, f32::max);
+        let mut v_right = Vec::new();
+        let mut v_other = Vec::new();
+        for z in verts {
+            if z.x0 > max_hx - 12.0 {
+                v_right.push(z.idx);
+            } else {
+                v_other.push(z.idx);
+            }
+        }
+        v_right.extend(out);
+        v_right.extend(v_other);
+        return v_right;
+    }
+    out
+}
+
+fn find_col_gutters(sub: &[OrdItem], page_w: f32, med_h: f32) -> Option<Vec<Vec<OrdItem>>> {
+    if sub.len() < 4 || sub.iter().filter(|z| !z.vert).count() < 4 {
+        return None;
+    }
+    let min_x = sub.iter().map(|z| z.x0).fold(f32::INFINITY, f32::min);
+    let max_x = sub.iter().map(|z| z.x1).fold(f32::NEG_INFINITY, f32::max);
+    let bw = max_x - min_x;
+    let min_col_w = (5.0 * med_h).max(0.145 * page_w);
+    if bw < 2.0 * min_col_w {
+        return None;
+    }
+    let min_gutter = (1.65 * med_h).max(0.020 * page_w);
+    let mut ivs: Vec<[f32; 2]> = sub
+        .iter()
+        .map(|z| {
+            let a = z.x0 + 0.06 * z.h;
+            let b = (z.x1 - 0.06 * z.h).max(a + 1.0);
+            [a, b]
+        })
+        .collect();
+    ivs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut merged: Vec<[f32; 2]> = vec![ivs[0]];
+    for &[a, b] in &ivs[1..] {
+        let last = merged.last_mut().unwrap();
+        if a <= last[1] {
+            last[1] = last[1].max(b);
+        } else {
+            merged.push([a, b]);
+        }
+    }
+    if merged.len() < 2 {
+        return None;
+    }
+    let cuts: Vec<f32> = merged
+        .windows(2)
+        .filter_map(|w| if w[1][0] - w[0][1] >= min_gutter { Some(0.5 * (w[0][1] + w[1][0])) } else { None })
+        .collect();
+    if cuts.is_empty() {
+        return None;
+    }
+    let mut bounds = Vec::with_capacity(cuts.len() + 2);
+    bounds.push(-1e9f32);
+    bounds.extend(cuts);
+    bounds.push(1e9f32);
+    let mut cols: Vec<Vec<OrdItem>> = vec![Vec::new(); bounds.len() - 1];
+    for &z in sub {
+        for ci in 0..cols.len() {
+            if z.xc >= bounds[ci] && z.xc < bounds[ci + 1] {
+                cols[ci].push(z);
+                break;
+            }
+        }
+    }
+    cols.retain(|c| !c.is_empty());
+    if cols.len() < 2 {
+        return None;
+    }
+    let prose_w = (4.0 * med_h).max(0.12 * page_w);
+    for c in &cols {
+        let cw = c.iter().map(|z| z.x1).fold(f32::NEG_INFINITY, f32::max)
+            - c.iter().map(|z| z.x0).fold(f32::INFINITY, f32::min);
+        let max_lw = c.iter().map(|z| z.w).fold(0.0f32, f32::max);
+        if cw < min_col_w || max_lw < prose_w || c.len() < 2 {
+            return None;
+        }
+    }
+    Some(cols)
+}
+
+fn split_y_bands(
+    sub: &[OrdItem],
+    min_gap: f32,
+    allow_spanning: bool,
+    bw: f32,
+    page_w: f32,
+) -> Option<Vec<Vec<OrdItem>>> {
+    if sub.len() < 3 {
+        return None;
+    }
+    let min_x = sub.iter().map(|z| z.x0).fold(f32::INFINITY, f32::min);
+    let mut ordered = sub.to_vec();
+    ordered.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    if allow_spanning && bw >= 0.45 * page_w {
+        for (idx, z) in ordered.iter().enumerate() {
+            if !z.vert && z.w >= (0.54 * bw).max(0.42 * page_w) {
+                let rel_l = (z.x0 - min_x) / bw.max(1.0);
+                let rel_r = (z.x1 - min_x) / bw.max(1.0);
+                if rel_l <= 0.34 && rel_r >= 0.66 {
+                    let ov_other = ordered.iter().enumerate().any(|(k, ok)| {
+                        k != idx && (z.y1.min(ok.y1) - z.y0.max(ok.y0)) > 0.25 * z.h.min(ok.h)
+                    });
+                    if !ov_other {
+                        let mut top_b = Vec::new();
+                        let mut bot_b = Vec::new();
+                        for (k, &ok) in ordered.iter().enumerate() {
+                            if k == idx {
+                                continue;
+                            }
+                            if ok.yc < z.y0 {
+                                top_b.push(ok);
+                            } else {
+                                bot_b.push(ok);
+                            }
+                        }
+                        let mut res = Vec::new();
+                        if !top_b.is_empty() {
+                            res.push(top_b);
+                        }
+                        res.push(vec![*z]);
+                        if !bot_b.is_empty() {
+                            res.push(bot_b);
+                        }
+                        if res.len() >= 2 {
+                            return Some(res);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ivs: Vec<[f32; 2]> = ordered
+        .iter()
+        .map(|z| {
+            let a = z.y0 + 0.05 * z.h;
+            let b = (z.y1 - 0.05 * z.h).max(a + 1.0);
+            [a, b]
+        })
+        .collect();
+    ivs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut merged: Vec<[f32; 2]> = vec![ivs[0]];
+    for &[a, b] in &ivs[1..] {
+        let last = merged.last_mut().unwrap();
+        if a <= last[1] {
+            last[1] = last[1].max(b);
+        } else {
+            merged.push([a, b]);
+        }
+    }
+    if merged.len() < 2 {
+        return None;
+    }
+    let cuts: Vec<f32> = merged
+        .windows(2)
+        .filter_map(|w| if w[1][0] - w[0][1] >= min_gap { Some(0.5 * (w[0][1] + w[1][0])) } else { None })
+        .collect();
+    if cuts.is_empty() {
+        return None;
+    }
+    let mut bounds = Vec::with_capacity(cuts.len() + 2);
+    bounds.push(-1e9f32);
+    bounds.extend(cuts);
+    bounds.push(1e9f32);
+    let mut bands: Vec<Vec<OrdItem>> = vec![Vec::new(); bounds.len() - 1];
+    for z in ordered {
+        for bi in 0..bands.len() {
+            if z.yc >= bounds[bi] && z.yc < bounds[bi + 1] {
+                bands[bi].push(z);
+                break;
+            }
+        }
+    }
+    bands.retain(|b| !b.is_empty());
+    if bands.len() >= 2 { Some(bands) } else { None }
+}
+
+fn xy_order_rec(sub: &[OrdItem], page_w: f32, depth: usize) -> Vec<usize> {
+    if sub.len() <= 1 || depth > 10 {
+        return leaf_row_order(sub);
+    }
+    let horiz_h: Vec<f32> = sub.iter().filter(|z| !z.vert).map(|z| z.h).collect();
+    let med_h = if !horiz_h.is_empty() {
+        median_f32(&horiz_h)
+    } else {
+        let ws: Vec<f32> = sub.iter().map(|z| z.w).collect();
+        median_f32(&ws)
+    };
+    let bw = sub.iter().map(|z| z.x1).fold(f32::NEG_INFINITY, f32::max)
+        - sub.iter().map(|z| z.x0).fold(f32::INFINITY, f32::min);
+
+    if let Some(bands) = split_y_bands(sub, 2.25 * med_h, true, bw, page_w) {
+        return bands.into_iter().flat_map(|b| xy_order_rec(&b, page_w, depth + 1)).collect();
+    }
+    if let Some(cols) = find_col_gutters(sub, page_w, med_h) {
+        return cols.into_iter().flat_map(|c| xy_order_rec(&c, page_w, depth + 1)).collect();
+    }
+    if let Some(sub_bands) = split_y_bands(sub, 1.02 * med_h, false, bw, page_w) {
+        let any_multi = sub_bands.iter().any(|b| {
+            if b.len() < 4 {
+                return false;
+            }
+            let hs: Vec<f32> = b.iter().map(|z| z.h).collect();
+            find_col_gutters(b, page_w, median_f32(&hs)).is_some()
+        });
+        if any_multi {
+            return sub_bands.into_iter().flat_map(|b| xy_order_rec(&b, page_w, depth + 1)).collect();
+        }
+    }
+    leaf_row_order(sub)
+}
+
+fn rotate_quad_ccw(q: &Quad, k: usize, mut w: usize, mut h: usize) -> Quad {
+    let mut out = *q;
+    for _ in 0..(k % 4) {
+        for p in &mut out {
+            let x = p[0];
+            let y = p[1];
+            p[0] = y;
+            p[1] = (w as f32 - 1.0) - x;
+        }
+        std::mem::swap(&mut w, &mut h);
+    }
+    out
+}
+
+pub fn reading_order_oriented(lines: &[LineJson], side: bool, up: bool, page_w0: usize, page_h0: usize) -> Vec<LineJson> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let mut items: Vec<(f32, f32, f32, &LineJson)> = lines
-        .iter()
-        .map(|o| {
-            let y0 = o.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-            let y1 = o.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
-            let x0 = o.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-            (0.5 * (y0 + y1), (y1 - y0).max(1.0), x0, o)
-        })
-        .collect();
-    items.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let hs: Vec<f32> = items.iter().map(|z| z.1).collect();
-    let tol = 8.0f32.max(0.42 * median_f32(&hs));
-    let mut rows: Vec<(f32, f32, Vec<(f32, &LineJson)>)> = Vec::new();
-    for (yc, h, x0, o) in items {
-        if let Some(last) = rows.last_mut() {
-            if (yc - last.0).abs() <= tol.min(0.50 * h.min(last.1)) {
-                let n = last.2.len() as f32;
-                last.0 = (last.0 * n + yc) / (n + 1.0);
-                last.1 = last.1.min(h);
-                last.2.push((x0, o));
-                continue;
-            }
-        }
-        rows.push((yc, h, vec![(x0, o)]));
+    let rot_k = usize::from(side) + if up { 2 } else { 0 };
+    let mut items = Vec::with_capacity(lines.len());
+    let mut max_x = 1.0f32;
+    let mut min_x = f32::INFINITY;
+    for (idx, o) in lines.iter().enumerate() {
+        let q = if rot_k == 0 {
+            o.box_quad
+        } else {
+            rotate_quad_ccw(&o.box_quad, rot_k, page_w0.max(1), page_h0.max(1))
+        };
+        let x0 = q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let x1 = q.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let y0 = q.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let y1 = q.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        max_x = max_x.max(x1);
+        min_x = min_x.min(x0);
+        items.push(OrdItem {
+            x0,
+            y0,
+            x1,
+            y1,
+            xc: 0.5 * (x0 + x1),
+            yc: 0.5 * (y0 + y1),
+            w: (x1 - x0).max(1.0),
+            h: (y1 - y0).max(1.0),
+            vert: o.vert,
+            idx,
+        });
     }
-    let mut out = Vec::with_capacity(lines.len());
-    for (_, _, mut ritems) in rows {
-        ritems.sort_by(|a, b| a.0.total_cmp(&b.0));
-        out.extend(ritems.into_iter().map(|(_, o)| o.clone()));
-    }
-    out
+    let eff_pw = max_x.max(max_x - min_x);
+    let ord = xy_order_rec(&items, eff_pw, 0);
+    ord.into_iter().map(|i| lines[i].clone()).collect()
+}
+
+#[allow(dead_code)]
+pub fn reading_order(lines: &[LineJson]) -> Vec<LineJson> {
+    reading_order_oriented(lines, false, false, 1, 1)
 }

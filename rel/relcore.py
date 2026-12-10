@@ -6,6 +6,7 @@ from rapidfuzz import fuzz, process
 
 SIMP = str.maketrans("查樣额曰请单发处应对实际机总结订购货务与设备检验规记录项类术‐‑‒–—―−─━", "査様額日請単発処応対実際機総結訂購貨務与設備検験規記録項類術---------")   # PP-OCRv5(中国語モデル)が出す簡体字・異体字とダッシュ類を日本の字・半角ハイフンに寄せる
 nz = lambda s: re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
+_nz_keep_sp = lambda s: re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(s))).upper().translate(SIMP)
 
 
 # 書き方の決めごと(分野ごとに変わるもの)。既定は「使わない」(2026-12-05 から。和暦の書き方を作らない・税込の金額を探さない・会社の種類の語を取り除かない)。
@@ -100,11 +101,59 @@ def set_soft(hi=0.8, lo=0.6):
     import ocrsynth, dense_decode; SOFT = (ocrsynth.to_label, dense_decode.spot, hi, lo)
 
 
+def _id_boundary_ok(text, pos, lx, sub):
+    """ID の部分文字列一致で、前後が同じ種類の英数字にそのまま繋がる桁延長(例: S19 と S190、Q3-7 と Q3-70)を除外する。"""
+    end = pos + lx
+    if end < len(text):
+        nxt = text[end]
+        if sub[-1].isdigit() and nxt.isdigit():
+            return False
+        if sub[-1].isascii() and sub[-1].isalpha() and nxt.isascii() and nxt.isalnum():
+            return False
+    if pos > 0:
+        prv = text[pos - 1]
+        if sub[0].isdigit() and prv.isdigit():
+            return False
+        if sub[0] == "#" and prv.isascii() and prv.isalnum():
+            return False
+    return True
+
+
+def _find_hits(text, sub, limit=16, is_id=False, raw_sp=None):
+    if is_id and raw_sp:
+        # 空白を保持した原文がある場合、ASCII英数字トークン境界も検証
+        pat = re.escape(sub)
+        if sub[0].isascii() and sub[0].isalnum():
+            pat = r"(?<![A-Z0-9])" + pat
+        if sub[-1].isascii() and sub[-1].isalnum():
+            pat = pat + r"(?![A-Z0-9])"
+        if not re.search(pat, raw_sp):
+            # 改行跨ぎ等で空白除去後にのみ繋がるケースは _id_boundary_ok にフォールバック
+            pass
+    out = []
+    lx = len(sub)
+    pos = text.find(sub)
+    while pos >= 0:
+        if not is_id or _id_boundary_ok(text, pos, lx, sub):
+            if not (is_id and raw_sp and lx <= 6 and sub[0].isascii() and sub[0].isalpha()):
+                out.append(pos)
+            else:
+                # 6文字以下の短尺英数IDで raw_sp がある場合、英数字の途中(例: MILE 内の LE)への部分一致を防ぐ
+                pat_s = r"(?<![A-Z0-9-])" + re.escape(sub) + r"(?![A-Z0-9])"
+                if re.search(pat_s, raw_sp):
+                    out.append(pos)
+        if len(out) >= limit: break
+        pos = text.find(sub, pos + (1 if is_id else max(1, lx)))
+    return out
+
+
 def match(f, t, lp=None):
     """項目 f がページの文字 t にどれだけ現れるか(0〜1)。そのまま含まれれば 1、読み違いを許した一致は 0.75〜0.99。
     lp(B の字種の確率)があれば、確定した文字ではなく確率に問いを当てた得点も使う(番号・日付・金額で、5字以上のとき)。"""
     kind, v, var = f
-    if any(x in t for x in var): return 1.0
+    is_id = (kind == "id")
+    if any(bool(_find_hits(t, x, 1, is_id=is_id)) for x in var if x):
+        return 1.0
     soft = 0.0
     if lp is not None and SOFT is not None and kind in ("id", "date", "amt"):
         for x in var:
@@ -113,9 +162,10 @@ def match(f, t, lp=None):
         if soft >= SOFT[2]: return 1.0
         soft = soft if soft >= SOFT[3] else 0.0
     if not t or not v: return soft
-    if kind in ("id", "name") and len(v) >= (5 if kind == "id" else 4):
+    if kind in ("id", "name") and len(v) >= 4:
         r = fuzz.partial_ratio(v, t)
-        return max(soft, min(r, 99) / 100 if r >= (80 if kind == "id" else 75) else 0.0)
+        thr = (84 if len(v) >= 8 else 75) if kind == "id" else 75
+        return max(soft, min(r, 99) / 100 if r >= thr else 0.0)
     return soft
 
 
@@ -140,7 +190,7 @@ def tasks(st, src):
     RC, UN, SQ, TXT = st["RC"], st["UN"], st["SQ"], st["TXT"]; out = []
     for a in st["AREAS"]:
         pidx = [i for i, r in enumerate(RC) if r["set"] == a]; us = [u for u in UN if u["area"] == a and u["has_q"] and u["loc"]]
-        LPS = st.get("LP", {}).get(src); pages = [{"file": RC[i]["file"], "page": RC[i]["page"], "text": nz(TXT[src][i]), "doc": RC[i]["doc"], "i": i, "lp": None if LPS is None else np.asarray(LPS[i], np.float32)} for i in pidx]
+        LPS = st.get("LP", {}).get(src); pages = [{"file": RC[i]["file"], "page": RC[i]["page"], "text": nz(TXT[src][i]), "raw": TXT[src][i], "doc": RC[i]["doc"], "i": i, "lp": None if LPS is None else np.asarray(LPS[i], np.float32)} for i in pidx]
         units = [{"pid": u["pid"], "unit": u["unit"], "fields": fields(u["unit"], SQ[(a, u["pid"], u["unit"])])} for u in us]
         rel = np.array([[(p["file"], p["page"]) in u["loc"] for p in pages] for u in us], bool); out.append({"area": a, "pages": pages, "units": units, "rel": rel, "procs": st["Q"][a]})
     return out
@@ -185,6 +235,7 @@ FEATS = ["key_m", "key_m_idf", "key_m_uniq", "key_is_id", "key_idf", "key_len", 
          "win_w", "win_frac", "key_near_frac", "win_margin", "win_share",
          "W_minus_nb1", "W_over_fmax", "W_pool_ratio", "sib_exact_key_on_page"]
 N_SAMPLE_FEATS = 40
+_ID_TOK_RE = re.compile(r"[#A-Z0-9][A-Z0-9\-_/.#]{2,}")
 
 
 class PageIndex:
@@ -194,6 +245,8 @@ class PageIndex:
         self.pages = list(pages)
         self.P = P = len(pages)
         self.texts = texts = [p["text"] for p in pages]
+        self.raw_sps = [_nz_keep_sp(p["raw"]) if p.get("raw") else None for p in pages]
+        self.id_toks = [set(_ID_TOK_RE.findall(rs)) if rs else None for rs in self.raw_sps]
         self.lps = [p.get("lp") for p in pages]
         self.has_lp = any(l is not None for l in self.lps)
 
@@ -206,7 +259,7 @@ class PageIndex:
             bgs.append(s)
             for b in s:
                 bg_inv[b].append(j)
-            h = {t[i:i + 2] for i in range(min(len(t), 300) - 1)}
+            h = {t[i:i + 2] for i in range(min(len(t), 160) - 1)}
             heads.append(h)
             for b in h:
                 head_inv[b].append(j)
@@ -305,16 +358,6 @@ def _get_index(tk):
     return idx
 
 
-def _find_hits(text, sub, limit=16):
-    out = []
-    pos = text.find(sub)
-    while pos >= 0:
-        out.append(pos)
-        if len(out) >= limit: break
-        pos = text.find(sub, pos + max(1, len(sub)))
-    return out
-
-
 def _window_bg(text, bg_counts, n_bg, win_w):
     """文中の 2-gram が狭い窓(幅 win_w)にどれだけ固まって現れるかを返す (最大割合, 窓の中心位置)。行割れ・列混入対策。"""
     hits = []
@@ -356,8 +399,11 @@ def _match_field_indexed(f, idx):
     """1 項目を転置インデックスで全 P ページに照合し、(m_legacy, m_exact, m_fuzz, win_bg, bg_frac, hit_pos) を返す。"""
     P = idx.P
     texts = idx.texts
+    raw_sps = idx.raw_sps
+    id_toks = idx.id_toks
     bg_inv = idx.bg_inv
     kind, v, var = f
+    is_id = (kind == "id")
 
     m_exact = np.zeros(P, dtype=np.float32)
     m_soft = np.zeros(P, dtype=np.float32)
@@ -368,18 +414,20 @@ def _match_field_indexed(f, idx):
         if lx == 0: continue
         if lx == 1:
             for j, t in enumerate(texts):
-                if x in t:
+                ps = _find_hits(t, x, 8, is_id=is_id, raw_sp=raw_sps[j])
+                if ps:
                     m_exact[j] = 1.0
-                    hit_pos.setdefault(j, []).extend(_find_hits(t, x, 8))
+                    hit_pos.setdefault(j, []).extend(ps)
             continue
         arrs = [bg_inv.get(x[i:i + 2]) for i in range(lx - 1)]
         if any(a is None for a in arrs): continue
         cands = min(arrs, key=len)
         for j in cands:
             t = texts[j]
-            if x in t:
+            ps = _find_hits(t, x, 12, is_id=is_id, raw_sp=raw_sps[j])
+            if ps:
                 m_exact[j] = 1.0
-                hit_pos.setdefault(j, []).extend(_find_hits(t, x, 12))
+                hit_pos.setdefault(j, []).extend(ps)
 
     if idx.has_lp and SOFT is not None and kind in ("id", "date", "amt"):
         for j, (t, lp) in enumerate(zip(texts, idx.lps)):
@@ -391,13 +439,11 @@ def _match_field_indexed(f, idx):
             if sv >= SOFT[2]: m_exact[j] = 1.0
             elif sv >= SOFT[3]: m_soft[j] = sv
 
-    # 2-gram カウント(転置インデックスで全ページ分を一括集計)
     bg_frac = np.zeros(P, dtype=np.float32)
     m_fuzz = m_exact.copy()
     win_bg = m_exact.copy()
 
     if v and P > 0:
-        # 金額や日付でも表記揺れ(桁区切りなし等)に備え主表記 v を優先し、v で 2-gram 集計
         gs = [v[i:i + 2] for i in range(len(v) - 1)] if len(v) >= 2 else []
         if gs:
             cnt = np.zeros(P, dtype=np.int32)
@@ -409,7 +455,7 @@ def _match_field_indexed(f, idx):
             if kind == "name":
                 bg_frac = (cnt / len(gs)).astype(np.float32)
 
-            # 編集類似度(全型・長さ4以上、1文字誤読 O/0, I/1, カ/力 等を拾う)
+            # 編集類似度(全型・長さ4以上、1文字誤読 O/0, I/1, B/8, S/5, カ/力 等を拾う)
             if len(v) >= 4:
                 uniq_gs = list(dict.fromkeys(gs))
                 ucnt = np.zeros(P, dtype=np.int32)
@@ -418,37 +464,57 @@ def _match_field_indexed(f, idx):
                     if arr is not None:
                         ucnt[arr] += 1
                 n_ug = len(uniq_gs)
-                min_bg = max(1, n_ug - 2 * (len(v) // 4))
+                min_bg = max(1, n_ug - 2 * max(1, len(v) // 4))
                 cand_js = np.flatnonzero((m_exact < 1.0) & (ucnt >= min_bg))
                 if len(cand_js) > 40:
                     top = np.argpartition(ucnt[cand_js], -40)[-40:]
                     cand_js = cand_js[top]
                 if len(cand_js):
-                    scores = process.cdist([v], [texts[j] for j in cand_js], scorer=fuzz.partial_ratio, score_cutoff=75)[0]
-                    for ci, r in enumerate(scores):
-                        if r >= 75:
-                            j = int(cand_js[ci])
-                            m_fuzz[j] = min(float(r), 99.0) / 100.0
+                    if is_id:
+                        # ID は同一長さ近傍トークン対比を優先し、年度部分(-2026- 等)だけの無関係コード衝突を抑制する
+                        lv = len(v)
+                        fcut = 84.0 if lv >= 8 else 75.0
+                        for j in cand_js:
+                            j = int(j)
+                            toks = id_toks[j]
+                            if toks:
+                                near_toks = [tk_s for tk_s in toks if abs(len(tk_s) - lv) <= max(1, lv // 6)]
+                                r = max((float(fuzz.ratio(v, tk_s)) for tk_s in near_toks), default=0.0)
+                                if r < fcut and lv >= 6:
+                                    # 行割れ等でトークンが分断された場合のみ partial_ratio を厳しめ閾値で許容
+                                    rp = float(fuzz.partial_ratio(v, texts[j]))
+                                    if rp >= 88.0:
+                                        r = max(r, rp)
+                            else:
+                                r = float(fuzz.partial_ratio(v, texts[j]))
+                            if r >= fcut:
+                                m_fuzz[j] = min(r, 99.0) / 100.0
+                    else:
+                        scores = process.cdist([v], [texts[j] for j in cand_js], scorer=fuzz.partial_ratio, score_cutoff=75)[0]
+                        for ci, r in enumerate(scores):
+                            if r >= 75:
+                                j = int(cand_js[ci])
+                                m_fuzz[j] = min(float(r), 99.0) / 100.0
                 # 局所窓 2-gram 密度(行割れ・列混入対策)
-                min_wbg = max(2, int(np.ceil(n_ug * 0.68)))
-                w_js = np.flatnonzero((m_exact < 1.0) & (ucnt >= min_wbg))
+                min_wbg = max(1 if len(v) == 4 else 2, int(np.ceil(n_ug * 0.68)))
+                w_js = np.flatnonzero((m_exact < 1.0) & ((ucnt >= min_wbg) | (m_fuzz >= 0.75)))
                 if len(w_js) > 24:
                     top_w = np.argpartition(ucnt[w_js], -24)[-24:]
                     w_js = w_js[top_w]
-                win_w = len(v) + 60
+                win_w = len(v) + (24 if is_id else 60)
                 for j in w_js:
                     wf, wpos = _window_bg(texts[j], bg_counts, len(gs), win_w)
                     if wf > win_bg[j]:
                         win_bg[j] = wf
-                    if (wf >= 0.65 or m_fuzz[j] >= 0.75) and j not in hit_pos:
+                    hit_ok = (m_fuzz[j] >= (0.84 if len(v) >= 8 else 0.75)) if is_id else (wf >= 0.65 or m_fuzz[j] >= 0.75)
+                    if hit_ok and j not in hit_pos:
                         hit_pos[j] = [wpos]
         elif kind == "name":
             bg_frac = m_exact.copy()
 
-    # 従来の m_legacy(W[ui] などの既存特徴との整合用)
     m_legacy = np.maximum(m_exact, m_soft)
-    if kind in ("id", "name") and len(v) >= (5 if kind == "id" else 4):
-        thr = 0.80 if kind == "id" else 0.75
+    if kind in ("id", "name") and len(v) >= 4:
+        thr = (0.84 if len(v) >= 8 else 0.75) if kind == "id" else 0.75
         m_legacy = np.where(m_exact >= 1.0, 1.0, np.where(m_fuzz >= thr, np.maximum(m_soft, m_fuzz), m_soft))
 
     if kind != "name":
@@ -505,7 +571,6 @@ def _page_window_cooccur(n_fields, weights, hit_pos_list, key_idx, P):
         win_w[j] = best_w
         win_frac[j] = best_n / denom_f
 
-        # 主キー(または最良 ID)の近く(+-180字)に他項目がいくつあるか
         if n_fields > 1 and key_idx in range(n_fields):
             kps = hit_pos_list[key_idx].get(j)
             if kps:
@@ -548,7 +613,6 @@ def pair_features(tk):
     KEY_EX = np.zeros((U, P), dtype=np.float32)
     pids = [u["pid"] for u in units]
 
-    # 同一手続内の各項目出現回数(ユニーク度計算用)を前計算
     proc_field_counts = {}
     for pid in set(pids):
         c = collections.Counter()
@@ -674,12 +738,10 @@ def pair_features(tk):
         n1_share_all = np.stack([idx.nb1_max(share_all[a]) for a in range(len(g))])
         lg = len(g)
 
-        # 上位2件の最大値を使えば、各サンプル以外の最大値 oth が O(G*P) で求まる
         if lg > 1:
             top2_idx = np.argpartition(Wg, -2, axis=0)[-2:]
             top1_i = top2_idx[1]
             top2_i = top2_idx[0]
-            # argpartition は上位2件の順序を保証しない場合があるため確認
             c1 = Wg[top1_i, np.arange(P)]
             c2 = Wg[top2_i, np.arange(P)]
             swap = c2 > c1
