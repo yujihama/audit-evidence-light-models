@@ -69,9 +69,10 @@ class LineDet:
         if g.ndim == 3: g = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY)
         lim = self.limit if limit is None else int(limit)
         base_b = max(self.limit, 1280)
-        h, w = g.shape; r = up * min(1.0, lim / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
-        if (up > 1.0 and nw * nh > 1.15 * lim ** 2) or (nw * nh > 1.45 * base_b ** 2):
-            Q, sc = self._bands(a, limit=base_b) if nh >= nw else self._bands_x(a, limit=base_b)
+        h, w = g.shape; band_b = base_b if max(h, w) >= 2.15 * max(1, min(h, w)) else max(lim, base_b)
+        r = up * min(1.0, lim / max(h, w)); nw, nh = max(32, int(round(w * r / 32)) * 32), max(32, int(round(h * r / 32)) * 32); a = cv2.resize(g, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC if r > 1 else cv2.INTER_LINEAR)
+        if (up > 1.0 and nw * nh > 1.15 * lim ** 2) or (nw * nh > 1.45 * band_b ** 2):
+            Q, sc = self._bands(a, limit=band_b) if nh >= nw else self._bands_x(a, limit=band_b)
         else:
             Q, sc = self._one(a)
         Q = Q * np.array([w / nw, h / nh], np.float32); return (Q, sc) if return_score else Q
@@ -192,6 +193,9 @@ def _find_stuck_cuts(g, q, min_band_h=6):
     a = g[y0:y1, x0:x1]
     H, W = a.shape
     if H < max(14, 2 * min_band_h) or W < 12:
+        return False, [], (x0, y0, x1, y1)
+    # 縦書き列および横倒しページの縦長行(H > 2.4*W、または細幅縦長枠)は横方向の合体行ではないため即除外
+    if H > 2.4 * W or (W < max(44, int(2.6 * max(min_band_h, 12))) and H > 1.6 * W):
         return False, [], (x0, y0, x1, y1)
     med = int(np.median(a))
     d = np.abs(a.astype(np.int16) - med)
@@ -596,21 +600,25 @@ def preprocess_page_gray(g, bgr=None):
             out = np.clip(out.astype(np.float32) * 246.0 / np.maximum(bg_full, 45.0), 0, 255).astype(np.uint8)
 
     # (2) 両面印刷の裏写り抑制 (表面濃文字 d>=0.52 と裏写り薄文字 0.11<=d<=0.27 の明確な二峰性がある場合のみ)
-    paper_p = float(np.percentile(out[::4, ::4], 82))
-    if paper_p >= 215.0:
+    # 既に算出した縮小画像 gs と包絡線 env_s で中間濃度ゴースト画素の存在を事前判定し、通常白紙ページでの 1200px モルフォロジーを省略
+    od_pre = (env_s.astype(np.float32) - gs.astype(np.float32)) / np.maximum(env_s.astype(np.float32), 60.0)
+    has_mid_ghost = float(((od_pre >= 0.09) & (od_pre <= 0.30)).mean()) >= 0.0045
+    paper_p = float(np.percentile(out[::4, ::4], 82)) if has_mid_ghost else 0.0
+    if has_mid_ghost and paper_p >= 215.0:
         f_b = min(1.0, 1200.0 / max(H, W))
         bw_s, bh_s = max(32, int(round(W * f_b))), max(32, int(round(H * f_b)))
         gb = cv2.resize(out, (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 1.0 else out
         bg_loc = cv2.GaussianBlur(cv2.morphologyEx(gb, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8)), (0, 0), 3.0).astype(np.float32)
         od = (bg_loc - gb.astype(np.float32)) / np.maximum(bg_loc, 60.0)
         fg_all = (od >= 0.11).astype(np.uint8)
-        n_cc, _, st_cc, _ = cv2.connectedComponentsWithStats(fg_all, connectivity=8)
+        n_cc, lab_cc, st_cc, _ = cv2.connectedComponentsWithStats(fg_all, connectivity=8)
         if n_cc >= 25:
-            peaks = []
-            for k in range(1, min(n_cc, 1500)):
-                x_c, y_c, w_c, h_c, ar_c = st_cc[k]
-                if 6 <= ar_c <= 2500 and 3 <= w_c <= 160 and 3 <= h_c <= 160:
-                    peaks.append(float(od[y_c:y_c + h_c, x_c:x_c + w_c].max()))
+            lim_cc = min(n_cc, 1500)
+            pk_all = np.zeros(n_cc, np.float32)
+            np.maximum.at(pk_all, lab_cc.ravel(), od.ravel())
+            sub_st = st_cc[1:lim_cc]
+            valid_cc = (sub_st[:, 4] >= 6) & (sub_st[:, 4] <= 2500) & (sub_st[:, 2] >= 3) & (sub_st[:, 2] <= 160) & (sub_st[:, 3] >= 3) & (sub_st[:, 3] <= 160)
+            peaks = pk_all[1:lim_cc][valid_cc]
             if len(peaks) >= 24:
                 pk_a = np.array(peaks, np.float32)
                 n_ghost = int(((pk_a >= 0.12) & (pk_a <= 0.28)).sum())
@@ -666,18 +674,25 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
                 cw, ch, ar = st[:, 2].astype(np.float32), st[:, 3].astype(np.float32), st[:, 4]
                 big = np.maximum(cw, ch); thin = np.minimum(cw, ch)
                 ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)
-                if int(ok.sum()) >= 45:
+                n_ok = int(ok.sum())
+                if n_ok >= 180:
                     sm_t = (big < 7.0) | ((ch <= 6.5) & (cw <= 22.0) & (cw >= 1.35 * ch))
+                    glob_sm = float(sm_t[ok].mean())
+                    med_big = float(np.median(big[ok]))
                     ny, nx = (3, 2) if hs >= ws else (2, 3)
-                    max_ts = float(sm_t[ok].mean())
+                    dense_tiles = 0
+                    single_quad_4in1 = False
                     for ty in range(ny):
                         y0, y1 = ty * hs / ny, (ty + 1) * hs / ny
                         for tx in range(nx):
                             x0, x1 = tx * ws / nx, (tx + 1) * ws / nx
                             m = ok & (cx >= x0) & (cx < x1) & (cy >= y0) & (cy < y1)
-                            if int(m.sum()) >= 28:
-                                max_ts = max(max_ts, float(sm_t[m].mean()))
-                    if max_ts >= 0.48 or int(ok.sum()) >= 950:
+                            cnt_m = int(m.sum())
+                            if cnt_m >= 100 and float(sm_t[m].mean()) >= 0.48:
+                                dense_tiles += 1
+                                if cnt_m >= 180 and float(np.median(big[m])) <= 7.5:
+                                    single_quad_4in1 = True
+                    if (med_big <= 9.5 and (dense_tiles >= 2 or n_ok >= 950)) or single_quad_4in1 or (n_ok >= 1100 and glob_sm >= 0.45):
                         det_lim = max(det_lim, min(1920, max(1600, m_max)))
                         tf_lim = max(tf_lim, min(1440, max(1280, m_max)))
     return det_lim, tf_lim
@@ -854,10 +869,10 @@ def ocr_to_gray(bgr, pol="median"):
     if float(((sat > 40) & (sm_y < 212)).mean()) < 0.0025:
         return Y
 
-    # (2) DPI不変・彩度ROI限定の色背景等輝度コントラスト復元 (300/600dpi でもカーネル半径が破綻せず高速)
-    f_bg = min(0.5, 880.0 / max(h, w, 1))
+    # (2) DPI不変・彩度ROI限定の色背景等輝度コントラスト復元 (長辺440・7x7メディアンで880・15x15と同一物理半径を約16倍高速に推定)
+    f_bg = min(0.35, 440.0 / max(h, w, 1))
     bw_s, bh_s = max(16, int(round(w * f_bg))), max(16, int(round(h * f_bg)))
-    bg_s = cv2.medianBlur(cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA), 15)
+    bg_s = cv2.medianBlur(cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA), 7)
     bg = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)
     bg_y = cv2.cvtColor(bg, cv2.COLOR_BGR2GRAY).astype(np.int16); yi = Y.astype(np.int16)
     dy = np.abs(yi - bg_y); drgb = np.abs(bgr.astype(np.int16) - bg.astype(np.int16)).max(axis=2)

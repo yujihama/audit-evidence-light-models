@@ -213,6 +213,7 @@ fn detect_cpu_topology() -> (usize, usize) {
     #[cfg(windows)]
     {
         let _ = parse_cpu_list_spec;
+        let mut eff_logical = base_logical;
         let mut phys_opt: Option<usize> = None;
         unsafe {
             #[repr(C)]
@@ -223,6 +224,20 @@ fn detect_cpu_topology() -> (usize, usize) {
                 reserved: [u64; 2],
             }
             if let Ok(lib) = libloading::Library::new("kernel32.dll") {
+                let mut aff_mask: usize = 0;
+                if let (Ok(get_cur), Ok(get_aff)) = (
+                    lib.get::<unsafe extern "C" fn() -> *mut std::ffi::c_void>(b"GetCurrentProcess\0"),
+                    lib.get::<unsafe extern "C" fn(*mut std::ffi::c_void, *mut usize, *mut usize) -> i32>(
+                        b"GetProcessAffinityMask\0",
+                    ),
+                ) {
+                    let mut pmask: usize = 0;
+                    let mut smask: usize = 0;
+                    if get_aff(get_cur(), &mut pmask, &mut smask) != 0 && pmask != 0 {
+                        aff_mask = pmask;
+                        eff_logical = eff_logical.min((pmask.count_ones() as usize).max(1));
+                    }
+                }
                 if let Ok(get_info) = lib.get::<unsafe extern "C" fn(*mut SysLogicalProcInfo, *mut u32) -> i32>(
                     b"GetLogicalProcessorInformation\0",
                 ) {
@@ -243,7 +258,11 @@ fn detect_cpu_topology() -> (usize, usize) {
                             let valid_cnt = (byte_len as usize / elem_sz).min(buf.len());
                             let cores = buf[..valid_cnt]
                                 .iter()
-                                .filter(|it| it.relationship == 0 && it.processor_mask != 0)
+                                .filter(|it| {
+                                    it.relationship == 0
+                                        && it.processor_mask != 0
+                                        && (aff_mask == 0 || (it.processor_mask & aff_mask) != 0)
+                                })
                                 .count();
                             if cores > 0 {
                                 phys_opt = Some(cores);
@@ -253,8 +272,8 @@ fn detect_cpu_topology() -> (usize, usize) {
                 }
             }
         }
-        let phys = phys_opt.unwrap_or(base_logical).min(base_logical).max(1);
-        return (phys, base_logical);
+        let phys = phys_opt.unwrap_or(eff_logical).min(eff_logical).max(1);
+        return (phys, eff_logical);
     }
 
     #[cfg(not(any(target_os = "linux", windows)))]

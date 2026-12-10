@@ -70,12 +70,15 @@ PP = DemoPool(initial_workers=WORKERS if WORKERS >= 2 else 0, max_workers=MAX_WO
 _DOCS = collections.OrderedDict()
 _DOC_LOCK = threading.Lock()
 _DOC_BYTES = [0]
-# 単発(in-process)推論時も同時稼働SIMDスレッド合計が物理コア数を超えてSMT競合しないよう配分する
+# 単発(in-process)推論時のスレッド配分:
+# 物理4コア以下ではステージ間Pythonスレッド分割(_SUB_PAR)で各モデルを1〜2スレッドに細切れ化するより、
+# 全ステージを物理コア数(最大4)のONNX Runtime内部並列で直列実行する方がGIL競合・遊休コアが無く高速。
 _DET_TH = min(4, max(1, PHYS_CORES))
-_SUB_PAR = (os.environ.get("OCR_PAR", "1") != "0") and (PHYS_CORES >= 4)
-_READ_TH = max(1, min(4, PHYS_CORES - 2)) if _SUB_PAR else _DET_TH
-_SEAL_TH = max(1, min(2, PHYS_CORES // 4)) if _SUB_PAR else _DET_TH
-_TAB_TH = min(4, max(1, PHYS_CORES // 2 if PHYS_CORES >= 4 else PHYS_CORES))
+_ENV_PAR = os.environ.get("OCR_PAR", "1")
+_SUB_PAR = (_ENV_PAR == "force") or ((_ENV_PAR != "0") and (PHYS_CORES >= 6))
+_READ_TH = max(2, min(4, PHYS_CORES - 2)) if _SUB_PAR else _DET_TH
+_SEAL_TH = max(2, min(4, PHYS_CORES // 3)) if _SUB_PAR else _DET_TH
+_TAB_TH = _DET_TH
 _BATCH_PAR = _SUB_PAR and (PHYS_CORES >= 8)
 _mk = lambda p: OcrPlus(L, D, "models/c2_clean/check.onnx", threads=_DET_TH, recover=True, second=("models/g1_clean/line_body.onnx" if p.get("name") == "commercial" else None), second_skip=0.72, route=None, read_threads=_READ_TH, par=_SUB_PAR, batch_par=_BATCH_PAR, profile=_prof(p))
 SEALP = SealPlus(S1, S2, ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=_SEAL_TH, profile=PROF)
@@ -196,8 +199,11 @@ def _get_page_bytes(doc_id, page_idx):
     return jpg
 
 
-def _rust_run(data, req, do_seal, do_table, workers_tag=1):
-    qs = urllib.parse.urlencode({"profile": req, "seal": int(do_seal), "table": int(do_table), "workers": int(workers_tag)})
+def _rust_run(data, req, do_seal, do_table, workers_tag=None):
+    params = {"profile": req, "seal": int(do_seal), "table": int(do_table)}
+    if workers_tag is not None:
+        params["workers"] = int(workers_tag)
+    qs = urllib.parse.urlencode(params)
     req_obj = urllib.request.Request(f"{RUST_URL.rstrip('/')}/run?{qs}", data=data, method="POST")
     with urllib.request.urlopen(req_obj, timeout=180) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -214,7 +220,7 @@ def run(data, pool=False, force=None, workers_tag=1, do_seal=True, do_table=Fals
             except Exception as e:
                 return {"error": f"PDF を開けませんでした: {e}"}
         try:
-            return _rust_run(data, req, do_seal, do_table, workers_tag=workers_tag)
+            return _rust_run(data, req, do_seal, do_table)
         except Exception as e:
             return {"error": f"Rust 推論サーバ呼び出しエラー: {e}"}
     if _is_pdf(data):
@@ -350,7 +356,7 @@ class H(BaseHTTPRequestHandler):
                         if img is None: out = {"error": "画像または PDF として読めませんでした(JPG・PNG・PDF に対応)"}
                         else:
                             if RUST_URL:
-                                r = _rust_run(body, _norm_prof(prof_q), do_seal=False, do_table=False, workers_tag=1)
+                                r = _rust_run(body, _norm_prof(prof_q), do_seal=False, do_table=False)
                                 ms = (r.get("ms") or {}).get("OCR 合計", 0)
                                 lines = r.get("lines") or []
                             else:

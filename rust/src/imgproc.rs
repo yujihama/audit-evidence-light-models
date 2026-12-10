@@ -642,12 +642,12 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         return y;
     }
 
-    // (2) DPI-invariant isoluminant color contrast restoration (long side 880 reference)
-    let f_bg = (880.0f32 / (h.max(w).max(1) as f32)).min(0.5);
+    // (2) DPI-invariant isoluminant color contrast restoration (long side 440 + 7x7 median = same physical radius, ~16x faster)
+    let f_bg = (440.0f32 / (h.max(w).max(1) as f32)).min(0.35);
     let bw_s = ((w as f32 * f_bg).round() as usize).max(16);
     let bh_s = ((h as f32 * f_bg).round() as usize).max(16);
     let bg_small = resize_area_rgb(rgb, bw_s, bh_s);
-    let bg_s = median_blur_rgb(&bg_small, 15);
+    let bg_s = median_blur_rgb(&bg_small, 7);
     let bg = resize_bilinear_rgb(&bg_s, w, h);
     let mut out = y.data.clone();
     let mut any_cond = false;
@@ -2214,14 +2214,28 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
         }
     }
 
-    // (2) Bimodal duplex bleed-through ghost suppression
-    let mut sample_p = Vec::with_capacity((h / 4 + 1) * (w / 4 + 1));
-    for y in (0..h).step_by(4) {
-        for x in (0..w).step_by(4) {
-            sample_p.push(out.data[y * w + x] as f32);
+    // (2) Bimodal duplex bleed-through ghost suppression (pre-gated on downscaled gs / env_s)
+    let mid_ghost_cnt = gs
+        .data
+        .iter()
+        .zip(env_s.data.iter())
+        .filter(|(&gv, &ev)| {
+            let od_p = (ev as f32 - gv as f32) / (ev as f32).max(60.0);
+            (0.09..=0.30).contains(&od_p)
+        })
+        .count();
+    let has_mid_ghost = (mid_ghost_cnt as f32 / (ew * eh).max(1) as f32) >= 0.0045;
+    let mut paper_ok = false;
+    if has_mid_ghost {
+        let mut sample_p = Vec::with_capacity((h / 4 + 1) * (w / 4 + 1));
+        for y in (0..h).step_by(4) {
+            for x in (0..w).step_by(4) {
+                sample_p.push(out.data[y * w + x] as f32);
+            }
         }
+        paper_ok = quantile_f32(&sample_p, 0.82) >= 215.0;
     }
-    if quantile_f32(&sample_p, 0.82) >= 215.0 {
+    if has_mid_ghost && paper_ok {
         let f_b = (1200.0f32 / (h.max(w) as f32)).min(1.0);
         let bw_s = ((w as f32 * f_b).round() as usize).max(32);
         let bh_s = ((h as f32 * f_b).round() as usize).max(32);
@@ -2354,8 +2368,8 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
         let noise = if n_on > 0 { speck as f32 / n_on as f32 } else { 0.0 };
         if noise < 0.08 {
             let (n_cc, _, st) = connected_components_8(&b, ws, hs);
-            if n_cc > 45 {
-                let mut ok_pts: Vec<(f32, f32, bool)> = Vec::new();
+            if n_cc > 180 {
+                let mut ok_pts: Vec<(f32, f32, bool, f32)> = Vec::new();
                 for k in 1..n_cc {
                     let [x0, y0, cw_i, ch_i, ar] = st[k];
                     let cw = cw_i as f32;
@@ -2366,34 +2380,45 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                         let cx = x0 as f32 + 0.5 * cw;
                         let cy = y0 as f32 + 0.5 * ch;
                         let sm_t = big < 7.0 || (ch <= 6.5 && cw <= 22.0 && cw >= 1.35 * ch);
-                        ok_pts.push((cx, cy, sm_t));
+                        ok_pts.push((cx, cy, sm_t, big));
                     }
                 }
-                if ok_pts.len() >= 45 {
+                let n_ok = ok_pts.len();
+                if n_ok >= 180 {
+                    let glob_sm = ok_pts.iter().filter(|p| p.2).count() as f32 / n_ok as f32;
+                    let all_bigs: Vec<f32> = ok_pts.iter().map(|p| p.3).collect();
+                    let med_big = median_f32(&all_bigs);
                     let (ny, nx) = if hs >= ws { (3usize, 2usize) } else { (2usize, 3usize) };
-                    let mut max_ts = ok_pts.iter().filter(|p| p.2).count() as f32 / ok_pts.len() as f32;
+                    let mut dense_tiles = 0usize;
+                    let mut single_quad_4in1 = false;
                     for ty in 0..ny {
                         let y0 = ty as f32 * hs as f32 / ny as f32;
                         let y1 = (ty + 1) as f32 * hs as f32 / ny as f32;
                         for tx in 0..nx {
                             let x0 = tx as f32 * ws as f32 / nx as f32;
                             let x1 = (tx + 1) as f32 * ws as f32 / nx as f32;
-                            let mut tot = 0usize;
+                            let mut tile_bigs = Vec::new();
                             let mut smc = 0usize;
-                            for &(cx, cy, sm_t) in &ok_pts {
+                            for &(cx, cy, sm_t, big) in &ok_pts {
                                 if cx >= x0 && cx < x1 && cy >= y0 && cy < y1 {
-                                    tot += 1;
+                                    tile_bigs.push(big);
                                     if sm_t {
                                         smc += 1;
                                     }
                                 }
                             }
-                            if tot >= 28 {
-                                max_ts = max_ts.max(smc as f32 / tot as f32);
+                            if tile_bigs.len() >= 100 && (smc as f32 / tile_bigs.len() as f32) >= 0.48 {
+                                dense_tiles += 1;
+                                if tile_bigs.len() >= 180 && median_f32(&tile_bigs) <= 7.5 {
+                                    single_quad_4in1 = true;
+                                }
                             }
                         }
                     }
-                    if max_ts >= 0.48 || ok_pts.len() >= 950 {
+                    if (med_big <= 9.5 && (dense_tiles >= 2 || n_ok >= 950))
+                        || single_quad_4in1
+                        || (n_ok >= 1100 && glob_sm >= 0.45)
+                    {
                         det_lim = det_lim.max(m_max.max(1600).min(1920));
                         tf_lim = tf_lim.max(m_max.max(1280).min(1440));
                     }

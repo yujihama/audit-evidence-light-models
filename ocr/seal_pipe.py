@@ -11,7 +11,7 @@ def _seal_chroma_masks(arr_i16):
     R, G, B = arr_i16[:, :, 0], arr_i16[:, :, 1], arr_i16[:, :, 2]
     # 標準〜やや薄い朱肉 + 薄墨(fade=0.65〜0.78、R>=135 & R-G>=14 & R-B>=12)
     red_strong = (R - G >= 20) & (R - B >= 15) & (R >= 70) & (3 * (R - G) >= 2 * (R - B))
-    red_faint = (R >= 140) & (R - G >= 13) & (R - B >= 11) & (G <= 228) & (B <= 228) & ((R - G) + (R - B) >= 26)
+    red_faint = (R >= 140) & (R - G >= 13) & (R - B >= 11) & (G <= 228) & (B <= 228) & ((R - G) + (R - B) >= 26) & (3 * (R - G) >= 2 * (R - B))
     red = red_strong | red_faint
     blu = (B - R >= 20) & (B - G >= 11) & (B >= 65)
     pur = (R >= 65) & (B >= 65) & (R - G >= 18) & (B - G >= 18) & (np.abs(R - B) <= 45)

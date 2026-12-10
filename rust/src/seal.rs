@@ -78,7 +78,8 @@ fn seal_chroma_px(r: i32, g: i32, b: i32) -> (bool, bool, bool) {
         && (r - b >= 11)
         && (g <= 228)
         && (b <= 228)
-        && ((r - g) + (r - b) >= 26);
+        && ((r - g) + (r - b) >= 26)
+        && (3 * (r - g) >= 2 * (r - b));
     let red = red_strong || red_faint;
     let blu = (b - r >= 20) && (b - g >= 11) && (b >= 65);
     let pur = (r >= 65) && (b >= 65) && (r - g >= 18) && (b - g >= 18) && ((r - b).abs() <= 45);
