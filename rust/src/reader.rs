@@ -470,9 +470,82 @@ pub fn fix_vertical(s: &str) -> String {
     out.into_iter().collect()
 }
 
+fn pb_push_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(((v & 0x7F) as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn pb_field_varint(num: u32, val: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    pb_push_varint(&mut out, ((num as u64) << 3) | 0);
+    pb_push_varint(&mut out, val);
+    out
+}
+
+fn pb_field_bytes(num: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 10);
+    pb_push_varint(&mut out, ((num as u64) << 3) | 2);
+    pb_push_varint(&mut out, payload.len() as u64);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn make_gemm_onnx_bytes(w_kn: &[f32], b_n: &[f32], k_dim: usize, n_dim: usize) -> Vec<u8> {
+    let mk_tensor = |name: &[u8], dims: &[usize], data: &[f32]| -> Vec<u8> {
+        let mut t = Vec::new();
+        for &d in dims {
+            t.extend_from_slice(&pb_field_varint(1, d as u64));
+        }
+        t.extend_from_slice(&pb_field_varint(2, 1)); // FLOAT
+        t.extend_from_slice(&pb_field_bytes(8, name));
+        let mut raw = Vec::with_capacity(data.len() * 4);
+        for &f in data {
+            raw.extend_from_slice(&f.to_le_bytes());
+        }
+        t.extend_from_slice(&pb_field_bytes(9, &raw));
+        t
+    };
+    let mk_vi = |name: &[u8], d0: &[u8], d1: usize| -> Vec<u8> {
+        let dim0 = pb_field_bytes(1, &pb_field_bytes(2, d0));
+        let dim1 = pb_field_bytes(1, &pb_field_varint(1, d1 as u64));
+        let mut shape_b = dim0;
+        shape_b.extend_from_slice(&dim1);
+        let shape = pb_field_bytes(2, &shape_b);
+        let mut tt = pb_field_varint(1, 1);
+        tt.extend_from_slice(&shape);
+        let tp = pb_field_bytes(1, &tt);
+        let mut vi = pb_field_bytes(1, name);
+        vi.extend_from_slice(&pb_field_bytes(2, &tp));
+        vi
+    };
+    let mut node = Vec::new();
+    node.extend_from_slice(&pb_field_bytes(1, b"x"));
+    node.extend_from_slice(&pb_field_bytes(1, b"W"));
+    node.extend_from_slice(&pb_field_bytes(1, b"b"));
+    node.extend_from_slice(&pb_field_bytes(2, b"y"));
+    node.extend_from_slice(&pb_field_bytes(4, b"Gemm"));
+
+    let mut graph = Vec::new();
+    graph.extend_from_slice(&pb_field_bytes(1, &node));
+    graph.extend_from_slice(&pb_field_bytes(2, b"head_gemm"));
+    graph.extend_from_slice(&pb_field_bytes(5, &mk_tensor(b"W", &[k_dim, n_dim], w_kn)));
+    graph.extend_from_slice(&pb_field_bytes(5, &mk_tensor(b"b", &[n_dim], b_n)));
+    graph.extend_from_slice(&pb_field_bytes(11, &mk_vi(b"x", b"M", k_dim)));
+    graph.extend_from_slice(&pb_field_bytes(12, &mk_vi(b"y", b"M", n_dim)));
+
+    let mut model = pb_field_varint(1, 8);
+    model.extend_from_slice(&pb_field_bytes(7, &graph));
+    model.extend_from_slice(&pb_field_bytes(8, &pb_field_varint(2, 13)));
+    model
+}
+
 pub struct SparseHead {
     pub w_t: Vec<f32>,
     pub b: Vec<f32>,
+    pub gemm_sess: Option<Arc<Session>>,
     pub tau: f32,
     pub nc: usize,
     #[allow(dead_code)]
@@ -520,9 +593,18 @@ impl LineReader {
                 .unwrap_or_else(|| npz.get("tau").and_then(|t| t.data.first().copied()).unwrap_or(0.0));
             let nc = w_arr.shape[0];
             let emb = w_arr.shape[1];
+            let mut w_kn = vec![0.0f32; emb * nc];
+            for r_c in 0..nc {
+                for k_e in 0..emb {
+                    w_kn[k_e * nc + r_c] = w_arr.data[r_c * emb + k_e];
+                }
+            }
+            let gemm_bytes = make_gemm_onnx_bytes(&w_kn, &b_arr.data, emb, nc);
+            let gemm_sess = Session::from_bytes(sess.runtime(), &gemm_bytes, 1, true).ok().map(Arc::new);
             Some(SparseHead {
                 w_t: w_arr.data.clone(),
                 b: b_arr.data.clone(),
+                gemm_sess,
                 tau,
                 nc,
                 emb,
@@ -616,25 +698,30 @@ impl LineReader {
                             f_act[r * emb_dim + c] = f_out.data[(k * emb_dim + c) * t_len + t];
                         }
                     }
-                    let mut z = vec![0.0f32; n_act * head.nc];
-                    unsafe {
-                        matrixmultiply::sgemm(
-                            n_act,
-                            emb_dim,
-                            head.nc,
-                            1.0,
-                            f_act.as_ptr(),
-                            emb_dim as isize,
-                            1,
-                            head.w_t.as_ptr(),
-                            1,
-                            emb_dim as isize,
-                            0.0,
-                            z.as_mut_ptr(),
-                            head.nc as isize,
-                            1,
-                        );
-                    }
+                    let (mut z, bias_added) = if let Some(gs) = &head.gemm_sess {
+                        (gs.run_f32(&f_act, &[n_act as i64, emb_dim as i64])?.into_iter().next().unwrap().data, true)
+                    } else {
+                        let mut z_buf = vec![0.0f32; n_act * head.nc];
+                        unsafe {
+                            matrixmultiply::sgemm(
+                                n_act,
+                                emb_dim,
+                                head.nc,
+                                1.0,
+                                f_act.as_ptr(),
+                                emb_dim as isize,
+                                1,
+                                head.w_t.as_ptr(),
+                                1,
+                                emb_dim as isize,
+                                0.0,
+                                z_buf.as_mut_ptr(),
+                                head.nc as isize,
+                                1,
+                            );
+                        }
+                        (z_buf, false)
+                    };
                     let mut lse_vec = if return_topk > 0 { vec![0.0f32; n_act] } else { Vec::new() };
                     let mut act_map = if return_topk > 0 { vec![-1i32; bs * t_len] } else { Vec::new() };
                     for (r, &(k, t)) in act_coords.iter().enumerate() {
@@ -643,7 +730,9 @@ impl LineReader {
                         let mut mx2 = f32::NEG_INFINITY;
                         let mut argmax = 0usize;
                         for (c, v) in row.iter_mut().enumerate() {
-                            *v += head.b[c];
+                            if !bias_added {
+                                *v += head.b[c];
+                            }
                             if *v > mx1 {
                                 mx2 = mx1;
                                 mx1 = *v;
@@ -1458,7 +1547,9 @@ pub fn want_fp32_second(txt: &str, cf: f32, mc: f32, skip_th: f32) -> bool {
         return mc < skip_th;
     }
     let n_ch = txt.chars().count();
-    if txt.is_ascii() && n_ch >= 20 {
+    if (txt.is_ascii() && n_ch >= 20)
+        || (n_ch >= 24 && txt.chars().filter(|c| c.is_ascii()).count() * 100 >= 88 * n_ch)
+    {
         return false;
     }
     if mc < skip_th {
@@ -1471,7 +1562,7 @@ pub fn want_fp32_second(txt: &str, cf: f32, mc: f32, skip_th: f32) -> bool {
         if n_ch <= 36 && txt.chars().any(|c| c.is_ascii_uppercase()) {
             return true;
         }
-        return mc < 0.84 && cf <= 0.975 && !(cf >= 0.95 && n_ch > 40);
+        return mc < 0.84 && cf <= 0.975 && (1.0 - mc) >= 0.018 * (n_ch as f32);
     }
     if mc >= 0.995 {
         return false;
