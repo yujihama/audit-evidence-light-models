@@ -607,8 +607,18 @@ impl SealPlus {
         let mh = ((sh + 3) / 4).min(full_mh);
         let mw = ((sw + 3) / 4).min(full_mw);
         let mut p = vec![0.0f32; mh * mw];
+        let mut p_global_max = 0.0f32;
         for r in 0..mh {
-            p[r * mw..(r + 1) * mw].copy_from_slice(&out_s1.data[r * full_mw..r * full_mw + mw]);
+            let row_sl = &out_s1.data[r * full_mw..r * full_mw + mw];
+            for &v in row_sl {
+                if v > p_global_max {
+                    p_global_max = v;
+                }
+            }
+            p[r * mw..(r + 1) * mw].copy_from_slice(row_sl);
+        }
+        if p_global_max < 0.055 {
+            return Ok(Vec::new());
         }
 
         let mut cand: Vec<(usize, usize, usize, usize, Vec<bool>, f32)> = Vec::new();
