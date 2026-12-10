@@ -76,7 +76,8 @@ def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None,
             pmask = ctypes.c_size_t(0)
             smask = ctypes.c_size_t(0)
             aff = 0
-            if k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(pmask), ctypes.byref(smask)):
+            # 擬似ハンドル(-1)は 64bit 値のため c_void_p で明示的に渡す(素の int だと OverflowError で検出全体が無効化される)
+            if k32.GetProcessAffinityMask(ctypes.c_void_p(k32.GetCurrentProcess()), ctypes.byref(pmask), ctypes.byref(smask)):
                 aff = int(pmask.value)
                 if aff > 0:
                     cnt_aff = bin(aff).count("1")
