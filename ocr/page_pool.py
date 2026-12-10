@@ -6,7 +6,122 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
 
 
-def default_workers(): return max(1, min(os.cpu_count() or 1, 3))
+def _parse_cpu_list(spec):
+    out = set()
+    for part in (spec or "").strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.strip().isdigit() and b.strip().isdigit():
+                out.update(range(int(a), int(b) + 1))
+        elif part.isdigit():
+            out.add(int(part))
+    return sorted(out)
+
+
+def _detect_cgroup_cpu_quota():
+    # cgroup v2 (/sys/fs/cgroup/cpu.max) and cgroup v1 (cpu.cfs_quota_us / cpu.cfs_period_us)
+    try:
+        if os.path.exists("/sys/fs/cgroup/cpu.max"):
+            parts = open("/sys/fs/cgroup/cpu.max", encoding="utf-8").read().strip().split()
+            if len(parts) >= 2 and parts[0] != "max":
+                q, p = int(parts[0]), int(parts[1])
+                if q > 0 and p > 0:
+                    return max(1, (q + p - 1) // p)
+    except Exception:
+        pass
+    try:
+        qf, pf = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"
+        if os.path.exists(qf) and os.path.exists(pf):
+            q = int(open(qf, encoding="utf-8").read().strip())
+            p = int(open(pf, encoding="utf-8").read().strip())
+            if q > 0 and p > 0:
+                return max(1, (q + p - 1) // p)
+    except Exception:
+        pass
+    return None
+
+
+def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None, cgroup_quota=None):
+    """利用可能な (物理コア数, 論理vCPU数) を返す。SMT(Hyper-Threading)やコンテナCPUクォータを考慮してスレッド競合を防ぐ。"""
+    if allowed_cpus is not None:
+        cpus = sorted(set(int(c) for c in allowed_cpus))
+    elif hasattr(os, "sched_getaffinity"):
+        try:
+            cpus = sorted(os.sched_getaffinity(0))
+        except Exception:
+            cpus = list(range(os.cpu_count() or 1))
+    else:
+        cpus = list(range(os.cpu_count() or 1))
+    raw_logical = max(1, len(cpus))
+    quota = _detect_cgroup_cpu_quota() if cgroup_quota is None else cgroup_quota
+    logical = max(1, min(raw_logical, int(quota))) if quota else raw_logical
+
+    phys = None
+    if os.name == "nt" and allowed_cpus is None:
+        try:
+            import ctypes
+
+            class _SLPI(ctypes.Structure):
+                _fields_ = [
+                    ("ProcessorMask", ctypes.c_size_t),
+                    ("Relationship", ctypes.c_int),
+                    ("Reserved", ctypes.c_uint64 * 2),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            ln = ctypes.c_uint32(0)
+            k32.GetLogicalProcessorInformation(None, ctypes.byref(ln))
+            sz = ctypes.sizeof(_SLPI)
+            if ln.value >= sz:
+                cnt = ln.value // sz
+                buf = (_SLPI * cnt)()
+                if k32.GetLogicalProcessorInformation(ctypes.byref(buf), ctypes.byref(ln)):
+                    cores = sum(1 for item in buf if item.Relationship == 0 and item.ProcessorMask != 0)
+                    if cores > 0:
+                        phys = cores
+        except Exception:
+            pass
+
+    if phys is None and sysfs_root and os.path.isdir(sysfs_root):
+        pairs = set()
+        sib_deg = None
+        for cid in cpus:
+            tdir = os.path.join(sysfs_root, f"cpu{cid}", "topology")
+            cf = os.path.join(tdir, "core_id")
+            pf = os.path.join(tdir, "physical_package_id")
+            try:
+                if os.path.exists(cf):
+                    core_id = int(open(cf, encoding="utf-8").read().strip())
+                    pkg_id = int(open(pf, encoding="utf-8").read().strip()) if os.path.exists(pf) else 0
+                    pairs.add((pkg_id, core_id))
+            except Exception:
+                pass
+            if sib_deg is None:
+                sf = os.path.join(tdir, "thread_siblings_list")
+                try:
+                    if os.path.exists(sf):
+                        sibs = _parse_cpu_list(open(sf, encoding="utf-8").read())
+                        if len(sibs) >= 2:
+                            sib_deg = len(sibs)
+                except Exception:
+                    pass
+        if pairs:
+            phys = len(pairs)
+        elif sib_deg and sib_deg >= 2:
+            phys = max(1, raw_logical // sib_deg)
+
+    if phys is None or phys <= 0:
+        phys = logical
+    phys = max(1, min(int(phys), logical))
+    return phys, logical
+
+
+def default_workers():
+    phys, _ = detect_cpu_topology()
+    return max(1, min(phys, 8))
 
 
 def build(profile=None, lite="", seal=False, threads=1, reroute=True):

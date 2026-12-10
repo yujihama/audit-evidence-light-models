@@ -105,12 +105,207 @@ fn eval_norm(s: &str) -> String {
     out
 }
 
+fn parse_cpu_list_spec(spec: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for raw in spec.trim().split(',') {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((a_s, b_s)) = part.split_once('-') {
+            if let (Ok(a), Ok(b)) = (a_s.trim().parse::<usize>(), b_s.trim().parse::<usize>()) {
+                if a <= b {
+                    out.extend(a..=b);
+                }
+            }
+        } else if let Ok(v) = part.parse::<usize>() {
+            out.push(v);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_cgroup_quota() -> Option<usize> {
+    if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+        let mut it = s.split_whitespace();
+        if let (Some(q_s), Some(p_s)) = (it.next(), it.next()) {
+            if q_s != "max" {
+                if let (Ok(q), Ok(p)) = (q_s.parse::<u64>(), p_s.parse::<u64>()) {
+                    if q > 0 && p > 0 {
+                        return Some(((q + p - 1) / p).max(1) as usize);
+                    }
+                }
+            }
+        }
+    }
+    if let (Ok(q_s), Ok(p_s)) = (
+        std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+        std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+    ) {
+        if let (Ok(q), Ok(p)) = (q_s.trim().parse::<i64>(), p_s.trim().parse::<i64>()) {
+            if q > 0 && p > 0 {
+                return Some(((q + p - 1) / p).max(1) as usize);
+            }
+        }
+    }
+    None
+}
+
+/// Detects `(physical_cores, logical_cpus)` taking SMT (Hyper-Threading), CPU affinity,
+/// and Linux container cgroup CPU quotas into account so AVX-512 / ONNX workers do not oversubscribe.
+fn detect_cpu_topology() -> (usize, usize) {
+    let base_logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).max(1);
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut allowed = Vec::new();
+        if let Ok(st) = std::fs::read_to_string("/proc/self/status") {
+            for ln in st.lines() {
+                if let Some(rest) = ln.strip_prefix("Cpus_allowed_list:") {
+                    allowed = parse_cpu_list_spec(rest);
+                    break;
+                }
+            }
+        }
+        if allowed.is_empty() {
+            allowed = (0..base_logical).collect();
+        }
+        let raw_logical = allowed.len().max(1);
+        let logical = match detect_linux_cgroup_quota() {
+            Some(q) => raw_logical.min(q).max(1),
+            None => raw_logical,
+        };
+        let mut unique_cores = std::collections::HashSet::new();
+        let mut sib_deg: Option<usize> = None;
+        for &cid in &allowed {
+            let tdir = format!("/sys/devices/system/cpu/cpu{cid}/topology");
+            if let Ok(c_str) = std::fs::read_to_string(format!("{tdir}/core_id")) {
+                if let Ok(core_id) = c_str.trim().parse::<i32>() {
+                    let pkg_id = std::fs::read_to_string(format!("{tdir}/physical_package_id"))
+                        .ok()
+                        .and_then(|p| p.trim().parse::<i32>().ok())
+                        .unwrap_or(0);
+                    unique_cores.insert((pkg_id, core_id));
+                }
+            }
+            if sib_deg.is_none() {
+                if let Ok(s_str) = std::fs::read_to_string(format!("{tdir}/thread_siblings_list")) {
+                    let sibs = parse_cpu_list_spec(&s_str);
+                    if sibs.len() >= 2 {
+                        sib_deg = Some(sibs.len());
+                    }
+                }
+            }
+        }
+        let phys = if !unique_cores.is_empty() {
+            unique_cores.len()
+        } else if let Some(deg) = sib_deg {
+            (raw_logical / deg).max(1)
+        } else {
+            logical
+        };
+        return (phys.min(logical).max(1), logical);
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = parse_cpu_list_spec;
+        let mut phys_opt: Option<usize> = None;
+        unsafe {
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct SysLogicalProcInfo {
+                processor_mask: usize,
+                relationship: i32,
+                reserved: [u64; 2],
+            }
+            if let Ok(lib) = libloading::Library::new("kernel32.dll") {
+                if let Ok(get_info) = lib.get::<unsafe extern "C" fn(*mut SysLogicalProcInfo, *mut u32) -> i32>(
+                    b"GetLogicalProcessorInformation\0",
+                ) {
+                    let mut byte_len: u32 = 0;
+                    let _ = get_info(std::ptr::null_mut(), &mut byte_len);
+                    let elem_sz = std::mem::size_of::<SysLogicalProcInfo>();
+                    if byte_len as usize >= elem_sz {
+                        let cnt = byte_len as usize / elem_sz;
+                        let mut buf = vec![
+                            SysLogicalProcInfo {
+                                processor_mask: 0,
+                                relationship: -1,
+                                reserved: [0, 0],
+                            };
+                            cnt
+                        ];
+                        if get_info(buf.as_mut_ptr(), &mut byte_len) != 0 {
+                            let valid_cnt = (byte_len as usize / elem_sz).min(buf.len());
+                            let cores = buf[..valid_cnt]
+                                .iter()
+                                .filter(|it| it.relationship == 0 && it.processor_mask != 0)
+                                .count();
+                            if cores > 0 {
+                                phys_opt = Some(cores);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let phys = phys_opt.unwrap_or(base_logical).min(base_logical).max(1);
+        return (phys, base_logical);
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = parse_cpu_list_spec;
+        (base_logical, base_logical)
+    }
+}
+
+fn default_worker_count() -> usize {
+    if let Ok(v) = std::env::var("OCR_WORKERS") {
+        if let Ok(n) = v.trim().parse::<usize>() {
+            if n > 0 {
+                return n.clamp(1, 16);
+            }
+        }
+    }
+    let (phys, _) = detect_cpu_topology();
+    phys.clamp(1, 8)
+}
+
 #[derive(Clone)]
 struct AppState {
     engine: Arc<OcrEngine>,
-    pool: Arc<rayon::ThreadPool>,
+    pools: Arc<std::sync::Mutex<HashMap<usize, Arc<rayon::ThreadPool>>>>,
     default_profile: String,
+    default_workers: usize,
     max_workers: usize,
+    physical_cores: usize,
+    logical_cpus: usize,
+}
+
+impl AppState {
+    fn get_pool(&self, workers: usize) -> Result<Arc<rayon::ThreadPool>, String> {
+        let w = workers.clamp(1, self.max_workers);
+        let mut guard = self
+            .pools
+            .lock()
+            .map_err(|_| "Rayon pool cache mutex poisoned".to_string())?;
+        if let Some(p) = guard.get(&w) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(w)
+                .build()
+                .map_err(|e| format!("Failed building Rayon pool ({w} threads): {e}"))?,
+        );
+        guard.insert(w, p.clone());
+        Ok(p)
+    }
 }
 
 #[derive(Deserialize)]
@@ -136,8 +331,10 @@ async fn handle_info(State(st): State<Arc<AppState>>) -> Json<serde_json::Value>
     Json(serde_json::json!({
         "profile": st.default_profile,
         "profiles": ["commercial", "commercial_lite", "commercial_lite_int8"],
-        "workers": st.max_workers.min(4),
+        "workers": st.default_workers,
         "max_workers": st.max_workers,
+        "physical_cores": st.physical_cores,
+        "logical_cpus": st.logical_cpus,
         "table_available": table_avail,
         "table_default": false,
         "engine": "rust",
@@ -153,11 +350,13 @@ async fn handle_run(
     let prof = q.profile.unwrap_or_else(|| st.default_profile.clone());
     let do_seal = flag_true(&q.seal, true);
     let do_table = flag_true(&q.table, false);
+    let w_exec = q.workers.unwrap_or(st.default_workers).clamp(1, st.max_workers);
     let workers_tag = q.workers.unwrap_or(1).clamp(1, st.max_workers);
     let st2 = st.clone();
     let res = tokio::task::spawn_blocking(move || {
         let rgb = decode_image_bytes(&body)?;
-        st2.pool.install(|| {
+        let pool = st2.get_pool(w_exec)?;
+        pool.install(|| {
             st2.engine
                 .run_rgb(&rgb, &prof, do_seal, do_table, workers_tag, &st2.default_profile)
         })
@@ -192,14 +391,19 @@ async fn handle_batch_b64(
     let prof = req.profile.unwrap_or_else(|| st.default_profile.clone());
     let do_seal = req.seal.unwrap_or(true);
     let do_table = req.table.unwrap_or(false);
-    let w = req.workers.unwrap_or(4).clamp(1, st.max_workers);
+    let w = req.workers.unwrap_or(st.default_workers).clamp(1, st.max_workers);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
     let st2 = st.clone();
     tokio::task::spawn_blocking(move || {
-        let sem = std::sync::Arc::new(std::sync::Mutex::new(()));
-        let _ = &sem;
-        st2.pool.install(|| {
+        let pool = match st2.get_pool(w) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = tx.send(format!("{}\n", serde_json::json!({ "error": e })));
+                return;
+            }
+        };
+        pool.install(|| {
             req.images_b64
                 .into_par_iter()
                 .enumerate()
@@ -247,7 +451,7 @@ fn find_ocr_dir(explicit: Option<&str>) -> PathBuf {
 fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut ocr_dir_arg = None;
     let mut prof = "commercial".to_string();
-    let mut workers = 4usize;
+    let mut workers = default_worker_count();
     let mut do_seal = false;
     let mut do_table = false;
     let mut out_json = None;
@@ -327,7 +531,7 @@ fn cmd_eval_audit_c(args: &[String]) -> Result<(), String> {
     let mut ocr_dir_arg = None;
     let mut ev_root = PathBuf::from(r"C:\Users\nyham\evidence_gpu");
     let mut prof = "commercial".to_string();
-    let mut workers = 4usize;
+    let mut workers = default_worker_count();
     let mut limit_pages: Option<usize> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -469,10 +673,11 @@ fn cmd_eval_audit_c(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let (phys_cores, logical_cpus) = detect_cpu_topology();
     let mut ocr_dir_arg = None;
     let mut port: u16 = 8766;
     let mut profile = "commercial".to_string();
-    let mut max_workers = 12usize;
+    let mut cli_workers: Option<usize> = None;
     let mut table_flag = true;
     let mut i = 0usize;
     while i < args.len() {
@@ -490,7 +695,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 i += 2;
             }
             "--workers" if i + 1 < args.len() => {
-                max_workers = args[i + 1].parse::<usize>().unwrap_or(12).clamp(1, 16);
+                cli_workers = Some(args[i + 1].parse::<usize>().unwrap_or(phys_cores).clamp(1, 16));
                 i += 2;
             }
             "--no-table" => {
@@ -500,6 +705,12 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             _ => i += 1,
         }
     }
+    let default_workers = cli_workers.unwrap_or_else(default_worker_count);
+    let max_workers = match cli_workers {
+        Some(w) => w.max(phys_cores.clamp(1, 12)),
+        None => logical_cpus.max(4).min(12).max(default_workers),
+    };
+
     let t0 = Instant::now();
     let ocr_dir = find_ocr_dir(ocr_dir_arg);
     let eng = Arc::new(OcrEngine::new(
@@ -507,25 +718,30 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         &["commercial", "commercial_lite", "commercial_lite_int8"],
         table_flag,
     )?);
+    let init_pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(default_workers)
+            .build()
+            .map_err(|e| format!("Failed building Rayon pool: {e}"))?,
+    );
+    let mut pool_map = HashMap::new();
+    pool_map.insert(default_workers, init_pool);
     println!(
-        "ocr-rs listening on http://127.0.0.1:{port} (init={:.1}ms, rss={:.1}MB, seal={}, table_compiled={}, table_enabled={})",
+        "ocr-rs listening on http://127.0.0.1:{port} (init={:.1}ms, rss={:.1}MB, phys_cores={phys_cores}, logical_cpus={logical_cpus}, default_workers={default_workers}, max_workers={max_workers}, seal={}, table_compiled={}, table_enabled={})",
         t0.elapsed().as_secs_f64() * 1000.0,
         peak_rss_mb(),
         cfg!(feature = "seal"),
         cfg!(feature = "table"),
         table_flag
     );
-    let shared_pool = Arc::new(
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(max_workers)
-            .build()
-            .map_err(|e| format!("Failed building Rayon pool: {e}"))?,
-    );
     let st = Arc::new(AppState {
         engine: eng,
-        pool: shared_pool,
+        pools: Arc::new(std::sync::Mutex::new(pool_map)),
         default_profile: profile,
+        default_workers,
         max_workers,
+        physical_cores: phys_cores,
+        logical_cpus,
     });
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     rt.block_on(async move {

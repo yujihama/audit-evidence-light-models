@@ -6,6 +6,7 @@ use crate::imgproc::{
 };
 use crate::npz::load_npz;
 use crate::ort_api::Session;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -523,7 +524,7 @@ impl LineReader {
         let mut results: Vec<Option<LineOutput>> = (0..n_crops).map(|_| None).collect();
         let inv255 = 1.0f32 / 255.0f32;
 
-        for (ids, w) in buckets {
+        let run_bucket = |(ids, w): (Vec<usize>, usize)| -> Result<Vec<(usize, LineOutput)>, String> {
             let bs = ids.len();
             let mut x = vec![1.0f32; bs * 32 * w];
             for (k, &i) in ids.iter().enumerate() {
@@ -667,6 +668,7 @@ impl LineReader {
             };
 
             let raw_full = if self.head.is_none() { Some(&outs[0]) } else { None };
+            let mut b_out = Vec::with_capacity(ids.len());
             for (k, &i) in ids.iter().enumerate() {
                 let n = ((widths[i] * t_len + w - 1) / w + 1).min(t_len);
                 let row = &lg_all[k * t_len..k * t_len + n];
@@ -803,14 +805,29 @@ impl LineReader {
                     None
                 };
 
-                results[i] = Some(LineOutput {
-                    text,
-                    conf,
-                    raw_ids: row.to_vec(),
-                    raw_probs: p_row.to_vec(),
-                    margin,
-                    topk,
-                });
+                b_out.push((
+                    i,
+                    LineOutput {
+                        text,
+                        conf,
+                        raw_ids: row.to_vec(),
+                        raw_probs: p_row.to_vec(),
+                        margin,
+                        topk,
+                    },
+                ));
+            }
+            Ok(b_out)
+        };
+
+        let bucket_outs: Vec<Vec<(usize, LineOutput)>> = if buckets.len() >= 2 && rayon::current_num_threads() > 1 {
+            buckets.into_par_iter().map(run_bucket).collect::<Result<Vec<_>, _>>()?
+        } else {
+            buckets.into_iter().map(run_bucket).collect::<Result<Vec<_>, _>>()?
+        };
+        for b_vec in bucket_outs {
+            for (i, lo) in b_vec {
+                results[i] = Some(lo);
             }
         }
         Ok(results.into_iter().map(|o| o.unwrap()).collect())
@@ -833,6 +850,7 @@ impl LineChecker {
         let mut order_: Vec<usize> = (0..n).collect();
         order_.sort_by_key(|&i| widths[i]);
         let inv255 = 1.0f32 / 255.0f32;
+        let mut buckets: Vec<(Vec<usize>, usize)> = Vec::new();
         let mut idx = 0usize;
         while idx < n {
             let s = idx;
@@ -853,7 +871,9 @@ impl LineChecker {
                 w_cur = nw;
                 idx += 1;
             }
-            let ids = &order_[s..idx];
+            buckets.push((order_[s..idx].to_vec(), w_cur));
+        }
+        let run_chk_bucket = |(ids, w_cur): (Vec<usize>, usize)| -> Result<Vec<(usize, [f32; 3], Option<[f32; 4]>)>, String> {
             let bs = ids.len();
             let mut x = vec![1.0f32; bs * 32 * w_cur];
             for (k, &i) in ids.iter().enumerate() {
@@ -869,6 +889,7 @@ impl LineChecker {
             let lg = &self.sess.run_f32(&x, &[bs as i64, 1, 32, w_cur as i64])?[0];
             let ch = lg.shape[1] as usize;
             let t_len = lg.shape[2] as usize;
+            let mut b_res = Vec::with_capacity(ids.len());
             for (k, &i) in ids.iter().enumerate() {
                 let w_frames = ((widths[i] + 3) / 4).max(1).min(t_len);
                 let mut z = vec![0.0f32; ch];
@@ -883,7 +904,7 @@ impl LineChecker {
                     let e1 = (z[1] - mx).exp();
                     let e2 = (z[2] - mx).exp();
                     let se = e0 + e1 + e2;
-                    out[i] = [e0 / se, e1 / se, e2 / se];
+                    b_res.push((i, [e0 / se, e1 / se, e2 / se], None));
                 } else {
                     let softmax = |sl: &[f32]| -> Vec<f32> {
                         let mx = sl.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -894,8 +915,25 @@ impl LineChecker {
                     let kd = softmax(&z[0..3]);
                     let od = softmax(&z[3..5]);
                     let sc = softmax(&z[5..8]);
-                    out[i] = [(1.0 - kd[2]) * od[0], (1.0 - kd[2]) * od[1], kd[2]];
-                    ex[i] = [kd[1] / (1.0 - kd[2]).max(1e-6), sc[0], sc[1], sc[2]];
+                    b_res.push((
+                        i,
+                        [(1.0 - kd[2]) * od[0], (1.0 - kd[2]) * od[1], kd[2]],
+                        Some([kd[1] / (1.0 - kd[2]).max(1e-6), sc[0], sc[1], sc[2]]),
+                    ));
+                }
+            }
+            Ok(b_res)
+        };
+        let chk_outs = if buckets.len() >= 2 && rayon::current_num_threads() > 1 {
+            buckets.into_par_iter().map(run_chk_bucket).collect::<Result<Vec<_>, _>>()?
+        } else {
+            buckets.into_iter().map(run_chk_bucket).collect::<Result<Vec<_>, _>>()?
+        };
+        for b_vec in chk_outs {
+            for (i, o_val, ex_opt) in b_vec {
+                out[i] = o_val;
+                if let Some(ev) = ex_opt {
+                    ex[i] = ev;
                 }
             }
         }
