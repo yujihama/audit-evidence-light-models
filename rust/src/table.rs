@@ -5,7 +5,7 @@ use crate::imgproc::{
     resize_bilinear_u8, rot90_u8, GrayImage, RgbImage,
 };
 use crate::ort_api::Session;
-use crate::reader::{tidy, CodeSpecialist, LineReader};
+use crate::reader::{tidy, CTCRescorer, CodeSpecialist, LineReader};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -3282,6 +3282,7 @@ pub fn finish_tables(
     ys_scale: f32,
     color_or: Option<&RgbImage>,
     second: Option<&LineReader>,
+    rescore: Option<&CTCRescorer>,
 ) -> Result<(Vec<TableJson>, Vec<([[f32; 2]; 4], String, f32)>), String> {
     if tables.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -3510,9 +3511,11 @@ pub fn finish_tables(
         }
         if !cands.is_empty() {
             let crops: Vec<GrayImage> = cands.iter().map(|x| x.crop.clone()).collect();
-            let mut res = rd.run(&crops, false, 0)?;
+            let want_tk = if rescore.is_some() { 4 } else { 0 };
+            let mut res = rd.run(&crops, false, want_tk)?;
             let mut texts: Vec<String> = res.iter().map(|r| r.text.clone()).collect();
             let mut confs: Vec<f32> = res.iter().map(|r| r.conf).collect();
+            let mut used_sec = vec![false; res.len()];
             if let Some(sec_rd) = second {
                 let mut need_i = Vec::new();
                 let mut need_c = Vec::new();
@@ -3549,12 +3552,32 @@ pub fn finish_tables(
                             }
                         }
                         let mc_s = if any_s { min_s } else { 0.0 };
-                        if crate::reader::accept_fp32_second(&texts[i], confs[i], mcs_i[i], &so.text, so.conf, mc_s) {
+                        if crate::reader::accept_fp32_second(
+                            &texts[i],
+                            confs[i],
+                            mcs_i[i],
+                            &so.text,
+                            so.conf,
+                            mc_s,
+                            Some((&res[i].raw_ids, &res[i].raw_probs)),
+                        ) {
                             texts[i] = so.text.clone();
                             confs[i] = so.conf;
                             res[i] = so;
+                            used_sec[i] = true;
                         }
                     }
+                }
+            }
+            if let Some(rs) = rescore {
+                let tk_use: Vec<Option<Vec<crate::reader::TopKItem>>> = res
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| if used_sec[i] { None } else { r.topk.clone() })
+                    .collect();
+                texts = rs.rescore_lines(&texts, &tk_use)?;
+                for (r, t) in res.iter_mut().zip(texts.iter()) {
+                    r.text = t.clone();
                 }
             }
             if let Some(cspec) = code {

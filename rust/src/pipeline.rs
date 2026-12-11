@@ -826,7 +826,7 @@ impl OcrEngine {
                         }
                     }
                     let mc_sec = if any_s { min_s } else { 0.0 };
-                    if crate::reader::accept_fp32_second(&rd[j], cf[j], mc[j], &so.text, so.conf, mc_sec) {
+                    if crate::reader::accept_fp32_second(&rd[j], cf[j], mc[j], &so.text, so.conf, mc_sec, Some((&raw_ids_cur[j], &raw_probs_cur[j]))) {
                         rd[j] = so.text;
                         cf[j] = so.conf;
                         mc[j] = (mc_sec * 1000.0).round() / 1000.0;
@@ -1018,6 +1018,7 @@ impl OcrEngine {
                 cur_ys,
                 Some(&c_or),
                 b.second.as_deref(),
+                b.rescore.as_deref(),
             )?;
             for (q_back, txt, cval) in rec_tab {
                 all_lines.push(LineJson {
@@ -1213,6 +1214,7 @@ impl OcrEngine {
                                     ys_loc,
                                     None,
                                     b.second.as_deref(),
+                                    b.rescore.as_deref(),
                                 )?;
                                 if let Some(best_loc) = loc_tabs
                                     .into_iter()

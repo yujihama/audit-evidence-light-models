@@ -593,17 +593,58 @@ impl LineReader {
                 .unwrap_or_else(|| npz.get("tau").and_then(|t| t.data.first().copied()).unwrap_or(0.0));
             let nc = w_arr.shape[0];
             let emb = w_arr.shape[1];
+            let mut w_data = w_arr.data.clone();
+            let mut b_data = b_arr.data.clone();
+            let mut delta_path = dir.join("line_head_delta.json");
+            if !delta_path.is_file() && dir.file_name().and_then(|n| n.to_str()) == Some("g4_clean") {
+                if let Some(pdir) = dir.parent() {
+                    delta_path = pdir.join("g4_clean_qat_int8").join("line_head_delta.json");
+                }
+            }
+            if delta_path.is_file() {
+                use base64::Engine as _;
+                #[derive(serde::Deserialize)]
+                struct HeadDelta {
+                    dim: usize,
+                    rows: Vec<usize>,
+                    scales: Vec<f32>,
+                    db: Vec<f32>,
+                    #[serde(rename = "q_dW_b64")]
+                    q_dw_b64: String,
+                }
+                let d_str = std::fs::read_to_string(&delta_path)
+                    .map_err(|e| format!("Failed reading {}: {e}", delta_path.display()))?;
+                let hd: HeadDelta = serde_json::from_str(&d_str)
+                    .map_err(|e| format!("Invalid {}: {e}", delta_path.display()))?;
+                let raw_q = base64::engine::general_purpose::STANDARD
+                    .decode(hd.q_dw_b64.trim())
+                    .map_err(|e| format!("Invalid base64 in {}: {e}", delta_path.display()))?;
+                if hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
+                    for (ri, &row_idx) in hd.rows.iter().enumerate() {
+                        if row_idx < nc {
+                            let sc = hd.scales[ri];
+                            let base_w = row_idx * emb;
+                            let base_q = ri * emb;
+                            for c in 0..emb {
+                                let qi = raw_q[base_q + c] as i8;
+                                w_data[base_w + c] += (qi as f32) * sc;
+                            }
+                            b_data[row_idx] += hd.db[ri];
+                        }
+                    }
+                }
+            }
             let mut w_kn = vec![0.0f32; emb * nc];
             for r_c in 0..nc {
                 for k_e in 0..emb {
-                    w_kn[k_e * nc + r_c] = w_arr.data[r_c * emb + k_e];
+                    w_kn[k_e * nc + r_c] = w_data[r_c * emb + k_e];
                 }
             }
-            let gemm_bytes = make_gemm_onnx_bytes(&w_kn, &b_arr.data, emb, nc);
+            let gemm_bytes = make_gemm_onnx_bytes(&w_kn, &b_data, emb, nc);
             let gemm_sess = Session::from_bytes(sess.runtime(), &gemm_bytes, 1, true).ok().map(Arc::new);
             Some(SparseHead {
-                w_t: w_arr.data.clone(),
-                b: b_arr.data.clone(),
+                w_t: w_data,
+                b: b_data,
                 gemm_sess,
                 tau,
                 nc,
@@ -1485,7 +1526,11 @@ impl CTCRescorer {
                     let mut best_sc = c0_sc;
                     let mut best_ch = c0_ch;
                     let mut best_v = v_c0;
+                    let lp0_ctc = item.logps[0];
                     for (&ci, &lp_ctc) in item.ids.iter().zip(item.logps.iter()) {
+                        if lp_ctc < lp0_ctc - 1.20 {
+                            continue;
+                        }
                         if let Some(&ch) = self.rchars.get(ci - 1) {
                             if let Some(&lm_id) = self.c2i.get(&ch) {
                                 let vv = v[lm_id];
@@ -1597,6 +1642,34 @@ fn is_single_i_insertion(shorter: &[char], longer: &[char]) -> bool {
     left_up || right_up
 }
 
+fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
+    let mut out = Vec::with_capacity(n_chars);
+    let mut prev = 0usize;
+    let mut cur_p = 0.0f32;
+    for (&cid, &pr) in raw_ids.iter().zip(raw_probs.iter()) {
+        if cid > 0 {
+            if cid != prev {
+                if prev > 0 {
+                    out.push(cur_p);
+                }
+                cur_p = pr;
+            } else if pr > cur_p {
+                cur_p = pr;
+            }
+        } else {
+            if prev > 0 {
+                out.push(cur_p);
+            }
+            cur_p = 0.0;
+        }
+        prev = cid;
+    }
+    if prev > 0 {
+        out.push(cur_p);
+    }
+    if out.len() == n_chars { Some(out) } else { None }
+}
+
 pub fn accept_fp32_second(
     rd_txt: &str,
     cf_main: f32,
@@ -1604,35 +1677,56 @@ pub fn accept_fp32_second(
     sec_txt: &str,
     cf_sec: f32,
     mc_sec: f32,
+    raw_main: Option<(&[usize], &[f32])>,
 ) -> bool {
     if sec_txt.is_empty() || sec_txt == rd_txt {
         return false;
     }
+    if sec_txt.contains('□') && !rd_txt.contains('□') {
+        return false;
+    }
     let c_main: Vec<char> = rd_txt.chars().collect();
     let c_sec: Vec<char> = sec_txt.chars().collect();
+    let char_ps = if c_sec.len() == c_main.len() {
+        raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, c_main.len()))
+    } else {
+        None
+    };
     if cf_main < 0.84 && cf_sec >= 0.90 && cf_sec >= cf_main + 0.08 && c_sec.len().abs_diff(c_main.len()) <= 1 {
+        if c_sec.len() == c_main.len() {
+            let diff_pos: Vec<usize> = (0..c_main.len()).filter(|&i| c_main[i] != c_sec[i]).collect();
+            if diff_pos.len() == 1 && !is_labial_pair(c_main[diff_pos[0]], c_sec[diff_pos[0]]) {
+                if let Some(ref ps) = char_ps {
+                    if ps[diff_pos[0]] >= 0.84 {
+                        return false;
+                    }
+                }
+            }
+        }
         return true;
     }
     if c_sec.len() == c_main.len() {
-        let diffs: Vec<(char, char)> = c_main
+        let diff_idx: Vec<(usize, char, char)> = c_main
             .iter()
             .copied()
             .zip(c_sec.iter().copied())
-            .filter(|&(a, b)| a != b)
+            .enumerate()
+            .filter_map(|(idx, (a, b))| if a != b { Some((idx, a, b)) } else { None })
             .collect();
-        if !diffs.is_empty() && diffs.iter().all(|&(a, b)| is_labial_pair(a, b)) {
-            if cf_sec >= 0.92 && (cf_sec >= cf_main - 0.028 || mc_sec >= mc_main + 0.015) {
+        if !diff_idx.is_empty() && diff_idx.iter().all(|&(_, a, b)| is_labial_pair(a, b)) {
+            if cf_sec >= 0.92 && (cf_sec >= cf_main - 0.025 || mc_sec >= mc_main + 0.02) {
                 return true;
             }
         }
-        if diffs.len() == 1
+        if diff_idx.len() == 1
             && mc_main < 0.84
             && cf_sec >= 0.92
             && cf_sec >= cf_main + 0.025
             && mc_sec >= mc_main + 0.15
         {
-            let (a_ch, b_ch) = diffs[0];
-            if !(a_ch.is_ascii_digit() || b_ch.is_ascii_digit()) || mc_main < 0.55 {
+            let (pos0, a_ch, b_ch) = diff_idx[0];
+            let p_pos = char_ps.as_ref().map_or(mc_main, |ps| ps[pos0]);
+            if p_pos < 0.84 && (!(a_ch.is_ascii_digit() || b_ch.is_ascii_digit()) || p_pos < 0.55) {
                 return true;
             }
         }

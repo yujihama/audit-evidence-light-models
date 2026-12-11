@@ -178,6 +178,14 @@ KATA_WORDS = [
     "ハブ", "ブリッジ", "ゲートウェイ", "バランス", "エネルギー", "ロボット", "カロリー", "セミナー",
     "トータル", "タイミング", "タイムアウト", "パソコン", "オフィス", "ビジネス", "デジタル",
     "オンライン", "オフライン", "リアルタイム", "オートメーション", "プラットフォーム", "ソリューション",
+    "カテゴリ", "カテゴリー", "カタログ", "カレンダー", "カード", "カスタム", "リカバリ", "アーカイブ",
+    "リベート", "リピート", "ディベート", "プライベート", "イノベーション", "モチベーション", "アクティベート",
+    "ベンダ", "ベンダー", "ベンチマーク", "ベース", "ベネフィット", "ベクトル", "ペナルティ", "ペーパー",
+    "テーブル", "ケーブル", "トラブル", "ダブル", "バブル", "サブシステム", "ハイブリッド", "ライブラリ",
+    "パブリック", "テンプレート", "パイプライン", "ステップ", "スコープ", "グループ", "バックアップ",
+    "スタートアップ", "セットアップ", "ポップアップ", "ポータル", "サポート", "インポート", "エクスポート",
+    "ガバナンス", "フィードバック", "モバイル", "グローバル", "バッファ", "バジェット", "バリュー",
+    "パッケージ", "パラメータ", "パートナー", "パイロット", "キャパシティ", "オペレーション", "オプション",
 ]
 
 PHRASES_JA = [
@@ -202,6 +210,12 @@ PHRASES_JA = [
     "未処理", "承認済", "却下", "保留", "取消", "再提出", "要確認", "該当なし", "変更なし", "問題なし",
     "夕方以降", "午前中", "本日中", "来月末", "今期末", "翌営業日", "土日祝日", "営業時間",
     "個の力", "技術力", "競争力", "生産力", "販売力", "開発力", "営業力", "対応力", "組織力",
+    "分類カテゴリ", "リスクカテゴリ", "管理カテゴリ", "対象カテゴリ", "製品カテゴリ", "監査カテゴリ",
+    "開始予定日", "完了予定日", "実績完了日", "検収完了日", "基準日", "承認日", "提出日", "納品日", "支払期日",
+    "勘定科目", "監査項目", "点検項目", "確認項目", "評価項目", "管理項目",
+    "交換手配", "部材手配", "手配完了", "手配中", "手配済", "配送手配", "要員配置", "予算配賦",
+    "特記事項", "記載事項", "記録保管", "登記確認", "追記完了", "明記済",
+    "端末交換", "貸与端末", "期末残高", "月末締切", "年度末", "未完了", "未着手", "未承認", "未確定",
 ]
 
 EN_WORDS = [
@@ -419,10 +433,131 @@ _CONF_CODE = [
 _CIRCLED = list("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
 
 
+_THIN_I_ACRONYMS = [
+    "IT", "IF", "AI", "ID", "API", "UI", "BI", "CI", "SI", "KPI", "ROI", "IP", "ISO", "IAM",
+    "EDI", "VDI", "PKI", "CLI", "GUI", "URI", "VIP", "WIP", "JIS", "PCI", "PII", "I/F", "I/O",
+]
+_CJK_LEFT_FOR_I = [
+    "全社", "工場側", "拠点側", "現場側", "外部", "内部", "社内", "統合", "特権", "共通", "標準",
+    "銀行", "全銀", "会計", "営業", "製造", "物流", "購買", "人事", "監査", "統制", "次世代", "新規",
+    "履歴・", "管理・", "基盤・", "連携・", "審査・", "標準/", "旧", "新",
+]
+_CJK_RIGHT_FOR_I = [
+    "仕様", "検索", "管理", "統制", "証跡", "更改", "連携", "証明書",
+    "審査", "監査", "基盤", "権限", "設定", "接続", "部門", "施策", "案件",
+    "システム", "ポータル", "ツール", "インターフェース", "アドレス", "ポリシー", "チェック", "資産",
+]
+_VOICED_LABIAL_WORDS = [
+    "リベート", "アーカイブ", "サーバー", "サービス", "データベース", "ガバナンス", "モバイル",
+    "グローバル", "デバイス", "イベント", "テーブル", "ケーブル", "ラベル", "レベル", "バージョン",
+    "ベンダ", "ベンダー", "ベンチマーク", "ベース", "ベルト", "バルブ", "ドライブ", "サブシステム",
+    "ハイブリッド", "ライブラリ", "トラブル", "ダブル", "バッファ", "バジェット", "バッチ", "バリュー",
+    "ボーナス", "ボード", "ボタン", "ボリューム", "ロボット", "フィードバック", "カバー", "オーバー",
+]
+_SEMI_LABIAL_WORDS = [
+    "リピート", "パイプライン", "パイプ", "タイプ", "テープ", "ステップ", "ストップ", "マップ",
+    "トップ", "グループ", "スコープ", "ループ", "バックアップ", "スタートアップ", "セットアップ",
+    "ポップアップ", "アップデート", "アップロード", "アプリケーション", "オプション", "オープン",
+    "オペレーション", "レポート", "サポート", "インポート", "エクスポート", "ポータル", "ポート",
+    "ポリシー", "ポイント", "ページ", "ペース", "ペーパー", "ペナルティ", "スペック", "スペース",
+    "パスワード", "パッケージ", "パターン", "パラメータ", "パネル", "パートナー", "パイロット", "コピー",
+]
+_KATA_KA_WORDS = ["カテゴリ", "カード", "カバー", "カレンダー", "カタログ", "カメラ", "カスタム", "リカバリ", "ローカル"]
+_KANJI_RUI_WORDS = ["分類", "種類", "書類", "類似", "類型", "分類区分", "書類確認", "資産分類"]
+_KANJI_CHIKARA_WORDS = ["技術力", "営業力", "開発力", "対応力", "生産力", "組織力", "出力", "入力", "協力", "電力"]
+_KANJI_NICHI_WORDS = ["完了日", "予定日", "開始日", "基準日", "検収日", "承認日", "更新日", "営業日", "提出日", "実施日"]
+_KANJI_ME_WORDS = ["監査項目", "勘定科目", "点検項目", "確認項目", "評価項目", "管理項目", "品目", "目標", "目的", "1列目"]
+_KANJI_HAI_WORDS = ["手配", "交換手配", "部材手配", "配送", "配置", "配賦", "配布", "配慮", "勾配", "手配中"]
+_KANJI_KI_WORDS = ["記載", "記録", "記入", "特記", "登記", "追記", "明記", "記号", "注記", "記事"]
+_KANJI_MATSU_WORDS = ["端末", "貸与端末", "期末", "月末", "年末", "年度末", "末尾", "結末"]
+_KANJI_MI_WORDS = ["未済", "未定", "未着", "未完了", "未着手", "未承認", "未処理", "未満"]
+_NOTE_KOME_WORDS = [
+    "※注記:金額は税抜です", "※単位:千円(税抜)", "※合計および平均を表示", "※本書は検証用の参考資料です",
+    "※数値は四捨五入", "※対象期間:4月~3月", "※詳細は別紙参照", "※集計列は自動計算",
+]
+_STAR_SYM_WORDS = ["*1 参照", "*2 注記", "単価*数量", "A*B", "*対象外", "*暫定値"]
+_GOTHIC_FONT_SUBSTRS = (
+    "NotoSans", "BIZUDGothic", "BIZUDPGothic", "MPLUS1p", "ZenKakuGothicNew", "IBMPlexSansJP", "Kosugi", "SawarabiGothic",
+)
+
+
+def thin_i_compound_clean(rng, max_chars=44):
+    """Combinatorial CJK/Latin + sans-serif uppercase 'I' generator."""
+    acr = str(rng.choice(_THIN_I_ACRONYMS))
+    lft = str(rng.choice(_CJK_LEFT_FOR_I)) if rng.random() < 0.82 else ""
+    rgt = str(rng.choice(_CJK_RIGHT_FOR_I)) if rng.random() < 0.88 else ""
+    tail = str(rng.choice(["", "", "変更", "基盤", "刷新", "確認", "更新", "移行", "対応", "済", "中"]))
+    s = f"{lft}{acr}{rgt}{tail}"
+    if rng.random() < 0.28:
+        acr2 = str(rng.choice(_THIN_I_ACRONYMS))
+        s = f"{s}・{acr2}{str(rng.choice(_CJK_RIGHT_FOR_I[:12]))}"
+    return s[:max_chars]
+
+
+def labial_contrast_clean(rng, max_chars=44):
+    """Balanced voiced (バ..ボ) vs semi-voiced (パ..ポ) katakana loanword context generator."""
+    pool_v = _VOICED_LABIAL_WORDS
+    pool_p = _SEMI_LABIAL_WORDS
+    w1 = str(rng.choice(pool_v if rng.random() < 0.58 else pool_p))
+    pre = str(rng.choice(["", "", "全社", "外部", "標準", "自動", "共通", "月次", "年次", "新規", "既存", "取引先", "証跡", "販売"]))
+    suf = str(rng.choice(["", "", "計算", "改修", "管理", "構築", "連携", "検証", "設定", "更新", "集計", "自動化", "一覧", "運用"]))
+    s = f"{pre}{w1}{suf}"
+    if rng.random() < 0.42:
+        w2 = str(rng.choice(pool_p if w1 in pool_v else pool_v))
+        sep = str(rng.choice(["・", " / ", " ", "および"]))
+        s = f"{s}{sep}{w2}{str(rng.choice(['', '確認', '対応', '処理', '基盤']))}"
+    return s[:max_chars]
+
+
+def homoglyph_contrast_clean(rng, max_chars=44):
+    """Combinatorial general business phrases contrasting カ/力, 日/目, 配/記, 末/未, 分類, 列, and ※/*."""
+    fam = int(rng.integers(6))
+    if fam == 0:
+        pre_ka = str(rng.choice(["分類", "分類", "種類", "書類", "管理", "対象", "製品", "監査", "リスク", "業務"]))
+        a = pre_ka + str(rng.choice(_KATA_KA_WORDS))
+        b = str(rng.choice(_KANJI_CHIKARA_WORDS)) + str(rng.choice(["", "強化", "向上", "評価", "改善", "確認"]))
+    elif fam == 1:
+        pre_d = str(rng.choice(["", "実績", "計画", "初回", "最終", "次回", "検収"]))
+        a = pre_d + str(rng.choice(_KANJI_NICHI_WORDS))
+        b = (pre_d + str(rng.choice(_KANJI_NICHI_WORDS))) if rng.random() < 0.45 else str(rng.choice(_KANJI_ME_WORDS))
+    elif fam == 2:
+        a = str(rng.choice(_KANJI_HAI_WORDS)) + str(rng.choice(["", "完了", "超過", "遅延", "変更", "基準"]))
+        b = str(rng.choice(_KANJI_KI_WORDS)) + str(rng.choice(["", "事項", "内容", "保管", "確認", "履歴"]))
+    elif fam == 3:
+        a = str(rng.choice(["標準", "社内", "現行", "対象", ""])) + str(rng.choice(_KANJI_MATSU_WORDS)) + str(rng.choice(["", "管理", "交換", "更新", "残高"]))
+        b = str(rng.choice(_KANJI_MI_WORDS)) + str(rng.choice(["", "一覧", "案件", "伝票", "項目"]))
+    elif fam == 4:
+        a = str(rng.choice(_NOTE_KOME_WORDS))
+        b = str(rng.choice(_STAR_SYM_WORDS))
+    else:
+        c1 = str(rng.choice(["A", "B", "C", "D"]))
+        c2 = str(rng.choice(["F", "H", "M", "P", "Z", "AA", "AC", "AE", "AF", "AZ"]))
+        n_col = int(rng.integers(6, 48))
+        a = f"(全{n_col}列{c1}~{c2}列)"
+        b = f"分類区分:{c1}列~{c2}列"
+    k = rng.random()
+    if k < 0.45:
+        s = a
+    elif k < 0.75:
+        s = b
+    else:
+        sep = str(rng.choice([" ", "・", " / ", ":"]))
+        s = f"{a}{sep}{b}" if rng.random() < 0.5 else f"{b}{sep}{a}"
+    if fam != 4 and rng.random() < 0.22 and not s.startswith("※"):
+        s = "※" + s
+    return s[:max_chars]
+
+
 def hard_confusion_line(rng, max_chars=48):
     """Target top Audit C confusion pairs (閉/開/関, 遮/進, B/8, 0/O, =/-, _, 1/T/I, circled numbers, JIS-2)."""
     k = rng.random()
-    if k < 0.34:
+    if k < 0.14:
+        s = thin_i_compound_clean(rng, max_chars=max_chars)
+    elif k < 0.26:
+        s = labial_contrast_clean(rng, max_chars=max_chars)
+    elif k < 0.38:
+        s = homoglyph_contrast_clean(rng, max_chars=max_chars)
+    elif k < 0.56:
         s = str(rng.choice(_CONF_JP))
         if rng.random() < 0.4:
             s = s + " " + str(rng.choice(_CONF_CODE))
@@ -490,11 +625,20 @@ def rand_line_clean(rng, max_chars=38, p_code=0.42):
     return s or code_clean(rng)
 
 
-def lowres(rng, a, hi=20):
-    """Simulate small-point text cropped and upscaled to height 32."""
+def lowres(rng, a, hi=22):
+    """Simulate small-point text (9..21px) cropped and upscaled to height 32 (matching ocr_pipe._finish INTER_CUBIC)."""
     h2 = int(rng.integers(9, hi))
-    w2 = max(8, int(round(a.shape[1] * h2 / 32)))
-    return cv2.resize(cv2.resize(a, (w2, h2), interpolation=cv2.INTER_AREA), (a.shape[1], 32), interpolation=cv2.INTER_AREA)
+    asp_j = float(rng.uniform(0.90, 1.06)) if rng.random() < 0.45 else 1.0
+    w2 = max(8, int(round(a.shape[1] * (h2 / 32.0) * asp_j)))
+    small = cv2.resize(a, (w2, h2), interpolation=cv2.INTER_AREA)
+    if rng.random() < 0.30:
+        ok_j, enc = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(74, 95))])
+        if ok_j:
+            small = cv2.imdecode(enc, cv2.IMREAD_GRAYSCALE)
+    r_up = rng.random()
+    up_flag = cv2.INTER_CUBIC if r_up < 0.68 else (cv2.INTER_LINEAR if r_up < 0.86 else cv2.INTER_AREA)
+    out_w = max(16, int(round(w2 * 32.0 / max(h2, 1))))
+    return cv2.resize(small, (out_w, 32), interpolation=up_flag)
 
 
 def line_sample_clean(rng, H=32, max_w=640, text=None, p_code=0.42, p_lowres=0.18, p_o0_font=0.45, max_chars=38):

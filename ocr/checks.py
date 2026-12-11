@@ -430,20 +430,56 @@ def _is_single_i_insertion(shorter, longer):
     return left_up or right_up
 
 
-def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec):
+def _decoded_char_probs(raw_main, n_chars):
+    if raw_main is None or len(raw_main) < 2:
+        return None
+    ids, probs = raw_main[0], raw_main[1]
+    out = []
+    prev = 0
+    cur_p = 0.0
+    for cid, pr in zip(ids, probs):
+        ci = int(cid)
+        pf = float(pr)
+        if ci > 0:
+            if ci != prev:
+                if prev > 0:
+                    out.append(cur_p)
+                cur_p = pf
+            elif pf > cur_p:
+                cur_p = pf
+        else:
+            if prev > 0:
+                out.append(cur_p)
+            cur_p = 0.0
+        prev = ci
+    if prev > 0:
+        out.append(cur_p)
+    return out if len(out) == n_chars else None
+
+
+def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec, raw_main=None):
     """辞書・置換規則を一切使わず、INT8 主モデルと FP32 2段目モデルの純粋なニューラル出力・確信度のみで合議する。"""
     if not sec_txt or sec_txt == rd_txt:
         return False
+    if "□" in sec_txt and "□" not in rd_txt:
+        return False
+    char_ps = _decoded_char_probs(raw_main, len(rd_txt)) if len(sec_txt) == len(rd_txt) else None
     if cf_main < 0.84 and cf_sec >= 0.90 and cf_sec >= cf_main + 0.08 and abs(len(sec_txt) - len(rd_txt)) <= 1:
+        if len(sec_txt) == len(rd_txt):
+            diff_pos = [idx for idx, (a, b) in enumerate(zip(rd_txt, sec_txt)) if a != b]
+            if len(diff_pos) == 1 and (rd_txt[diff_pos[0]], sec_txt[diff_pos[0]]) not in _LABIAL_PAIRS:
+                if char_ps is not None and char_ps[diff_pos[0]] >= 0.84:
+                    return False
         return True
     if len(sec_txt) == len(rd_txt):
-        diffs = [(a, b) for a, b in zip(rd_txt, sec_txt) if a != b]
-        if diffs and all(pair in _LABIAL_PAIRS for pair in diffs):
-            if cf_sec >= 0.92 and (cf_sec >= cf_main - 0.028 or mc_sec >= mc_main + 0.015):
+        diff_idx = [(idx, a, b) for idx, (a, b) in enumerate(zip(rd_txt, sec_txt)) if a != b]
+        if diff_idx and all((a, b) in _LABIAL_PAIRS for _, a, b in diff_idx):
+            if cf_sec >= 0.92 and (cf_sec >= cf_main - 0.025 or mc_sec >= mc_main + 0.02):
                 return True
-        if len(diffs) == 1 and mc_main < 0.84 and cf_sec >= 0.92 and cf_sec >= cf_main + 0.025 and mc_sec >= mc_main + 0.15:
-            a_ch, b_ch = diffs[0]
-            if not (a_ch.isdigit() or b_ch.isdigit()) or mc_main < 0.55:
+        if len(diff_idx) == 1 and mc_main < 0.84 and cf_sec >= 0.92 and cf_sec >= cf_main + 0.025 and mc_sec >= mc_main + 0.15:
+            pos0, a_ch, b_ch = diff_idx[0]
+            p_pos = char_ps[pos0] if char_ps is not None else mc_main
+            if p_pos < 0.84 and (not (a_ch.isdigit() or b_ch.isdigit()) or p_pos < 0.55):
                 return True
     if _is_single_i_insertion(rd_txt, sec_txt) and cf_sec >= 0.90 and cf_sec >= cf_main - 0.028:
         return True
@@ -650,7 +686,10 @@ class CTCRescorer:
                     best_sc = c0_sc
                     best_ch = c0_ch
                     best_v = v_c0
+                    lp0_ctc = float(logp_k[0])
                     for ci, lp_ctc in zip(ids_k, logp_k):
+                        if float(lp_ctc) < lp0_ctc - 1.20:
+                            continue
                         ch = self.rchars[ci - 1]
                         lm_id = self.c2i.get(ch)
                         if lm_id is None:
@@ -800,7 +839,13 @@ class OcrPlus:
             G_rot = np.ascontiguousarray(np.rot90(g, 1))
             R_rot = np.stack([order(np.stack([q[:, 1], g.shape[1] - 1 - q[:, 0]], 1)) for q in Q])
             c_rot = [c for c in (crop(G_rot, q, self.pol, True) for q in R_rot[:8]) if c is not None]
-            c_upr = [c for c in (crop_restack(g, q, self.pol) or crop(g, q, self.pol, True) for q in Q[:8]) if c is not None]
+            c_upr = []
+            for q in Q[:8]:
+                cu = crop_restack(g, q, self.pol)
+                if cu is None:
+                    cu = crop(g, q, self.pol, True)
+                if cu is not None:
+                    c_upr.append(cu)
             if c_rot and c_upr:
                 _, cf_r = self.read(c_rot)
                 _, cf_u = self.read(c_upr)
@@ -1003,7 +1048,7 @@ class OcrPlus:
                     rw_s = sec[2][k]
                     nb_s = rw_s[0] > 0
                     mc_sec = float(rw_s[1][nb_s].min()) if nb_s.any() else 0.0
-                    if _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec):
+                    if _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec, raw_main=raw_cur[j]):
                         rd[j] = r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
                         mc[j] = round(mc_sec, 3)
         if self.rescore is not None and topks is not None and good:
