@@ -1066,12 +1066,17 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
     return out
 
 
-def _read_cell_crops(crops, reader, code=None, second=None):
+def _read_cell_crops(crops, reader, code=None, second=None, rescore=None):
     if not crops:
         return [], np.zeros(0, np.float32)
-    texts, confs, raw_r = reader.run(crops)
+    if rescore is not None:
+        texts, confs, raw_r, topks = reader.run(crops, return_topk=4)
+    else:
+        texts, confs, raw_r = reader.run(crops)
+        topks = None
     texts = list(texts)
     confs = np.array(confs, dtype=np.float32)
+    used_sec = [False] * len(texts)
     if second is not None and len(texts):
         from checks import _want_fp32_second, _accept_fp32_second
         need_s = []
@@ -1087,10 +1092,14 @@ def _read_cell_crops(crops, reader, code=None, second=None):
             for i, stxt, scf, srw in zip(need_s, s_txts, s_cfs, s_raws):
                 nb_s = srw[0] > 0
                 mc_s = float(srw[1][nb_s].min()) if nb_s.any() else 0.0
-                if _accept_fp32_second(texts[i], float(confs[i]), mcs[i], stxt, float(scf), mc_s):
+                if _accept_fp32_second(texts[i], float(confs[i]), mcs[i], stxt, float(scf), mc_s, raw_main=raw_r[i]):
                     texts[i] = stxt
                     confs[i] = float(scf)
                     raw_r[i] = srw
+                    used_sec[i] = True
+    if rescore is not None and topks is not None and len(texts):
+        tk_use = [None if used_sec[i] else topks[i] for i in range(len(texts))]
+        texts = rescore.rescore_lines(texts, tk_use)
     if code is not None and len(texts):
         elig = []
         for i, (txt, cf) in enumerate(zip(texts, confs)):
@@ -1114,7 +1123,7 @@ def _read_cell_crops(crops, reader, code=None, second=None):
     return texts, confs
 
 
-def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None):
+def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader=None, extra_lines=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None, rescore=None):
     """Cross-cell分割・罫線除去再読み取り・空白セル補完・印影のみ空欄幻覚防止・空方眼/単行印影枠除外を含む共通表セル構築。"""
     if not tables:
         return []
@@ -1269,7 +1278,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
 
         if cands:
-            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code, second=second)
+            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code, second=second, rescore=rescore)
             grouped = {}
             for (ti, r0, c0, mode, orig_cf, q_b, _), txt, cf in zip(cands, texts, confs):
                 txt = (txt or "").strip()

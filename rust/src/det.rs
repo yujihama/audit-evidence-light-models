@@ -836,7 +836,7 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
         return q.to_vec();
     }
     let mut order_i: Vec<usize> = (0..q.len()).collect();
-    order_i.sort_by(|&a, &c| b[a][1].total_cmp(&b[c][1]));
+    order_i.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]));
     let mut used = vec![false; q.len()];
     let mut out = Vec::with_capacity(q.len());
     for i in order_i {
@@ -872,7 +872,8 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
                 }
                 continue;
             }
-            if cx1.max(jx1) - cx0.min(jx0) > 48.0 * ch {
+            let max_span = if gap <= 0.25 * ch { 72.0 * ch } else { 48.0 * ch };
+            if cx1.max(jx1) - cx0.min(jx0) > max_span {
                 break;
             }
             let gx0 = (cx1.min(jx0).floor() as i32 - 2).max(0) as usize;

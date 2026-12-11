@@ -355,7 +355,7 @@ def coalesce_inline_boxes(g, Q):
     short_cnt = int(((bw < 3.2 * bh) & is_horiz).sum())
     if len(Q) < 90 and short_cnt < 18:
         return Q
-    order_i = np.argsort(B[:, 1], kind="stable")
+    order_i = np.argsort(B[:, 0], kind="stable")
     used = np.zeros(len(Q), bool)
     out = []
     for idx_a in order_i:
@@ -380,7 +380,8 @@ def coalesce_inline_boxes(g, Q):
                 if gap > 0.85 * ch:
                     break
                 continue
-            if (max(cx1, jx1) - min(cx0, jx0)) > 48.0 * ch:
+            max_span = 72.0 * ch if gap <= 0.25 * ch else 48.0 * ch
+            if (max(cx1, jx1) - min(cx0, jx0)) > max_span:
                 break
             # 間隙に表の縦罫線(淡色グレー細線を含む)またはセル背景塗りの段差があれば別セルなので結合しない
             gx0 = max(0, int(math.floor(min(cx1, jx0))) - 2)
@@ -1324,8 +1325,24 @@ class LineReader:
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
         self.head = None; self.head_sess = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:
-            md = self.sess.get_modelmeta().custom_metadata_map; h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), md.get("head", "line_head.npz")))
-            W_t = np.ascontiguousarray(h["W"].T, dtype=np.float32); b_v = np.ascontiguousarray(h["b"], dtype=np.float32)
+            md = self.sess.get_modelmeta().custom_metadata_map
+            mdir = os.path.dirname(os.path.abspath(onnx))
+            h = np.load(os.path.join(mdir, md.get("head", "line_head.npz")))
+            W_h = h["W"].astype(np.float32, copy=True)
+            b_h = h["b"].astype(np.float32, copy=True)
+            dp = os.path.join(mdir, "line_head_delta.json")
+            if not os.path.isfile(dp) and os.path.basename(mdir) == "g4_clean":
+                dp = os.path.join(os.path.dirname(mdir), "g4_clean_qat_int8", "line_head_delta.json")
+            if os.path.isfile(dp):
+                import base64, json as _json
+                d_obj = _json.load(open(dp, encoding="utf-8"))
+                rows_d = d_obj["rows"]
+                sc_d = np.asarray(d_obj["scales"], dtype=np.float32)[:, None]
+                q_d = np.frombuffer(base64.b64decode(d_obj["q_dW_b64"]), dtype=np.int8).reshape(len(rows_d), int(d_obj["dim"]))
+                W_h[rows_d] += q_d.astype(np.float32) * sc_d
+                b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
+            W_t = np.ascontiguousarray(W_h.T, dtype=np.float32)
+            b_v = np.ascontiguousarray(b_h, dtype=np.float32)
             self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
             self.head_sess = ort.InferenceSession(_make_gemm_onnx_bytes(W_t, b_v), ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
 

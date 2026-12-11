@@ -302,9 +302,9 @@ def rot_pts(pts, k, W, H):
     return pts
 
 
-def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None):
+def finish_tables(tables, g_tab, shape, lines, side, up, reader=None, pol="median", code=None, ys_scale=1.0, g_read=None, color_or=None, second=None, rescore=None):
     import table_pipe as TP
-    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read, color_or=color_or, second=second)
+    return TP.finish_tables_oriented(tables, g_tab, shape, lines, side, up, reader=reader, extra_lines=lines, pol=pol, code=code, ys_scale=ys_scale, g_read=g_read, color_or=color_or, second=second, rescore=rescore)
 
 
 def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=True):
@@ -332,6 +332,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
     pol = getattr(ocrp, "pol", "median")
     code = getattr(ocrp, "code", None)
     sec_rd = getattr(ocrp, "second", None)
+    resc_rd = getattr(ocrp, "rescore", None)
 
     tables, tinfo, t_tab = [], {}, 0.0
     tab_use_full = bool(view["is_active"] and abs(view["ys_scale"] - 1.0) < 1e-3 and view.get("up_s", 1.0) <= 1.12)
@@ -347,7 +348,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
             k_c = (1 if side else 0) + (2 if up else 0)
             c_or_w = (np.ascontiguousarray(np.rot90(full_src, k_c)) if k_c else full_src) if full_src.ndim == 3 else None
             tables = finish_tables(tables_raw, g_tab, full_src.shape[:2], lines_for_tab, side, up,
-                                   reader=ocrp.read, pol=pol, code=code, ys_scale=1.0, g_read=None, color_or=c_or_w, second=sec_rd)
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=1.0, g_read=None, color_or=c_or_w, second=sec_rd, rescore=resc_rd)
             lines = lines_for_tab
         else:
             tables_raw, g_tab = tf.oriented(work, side, up, long_side=view["tf_long"])
@@ -355,7 +356,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
             k_c = (1 if side else 0) + (2 if up else 0)
             c_or_w = (np.ascontiguousarray(np.rot90(work, k_c)) if k_c else work) if work.ndim == 3 else None
             tables = finish_tables(tables_raw, g_tab, work.shape[:2], lines, side, up,
-                                   reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached, color_or=c_or_w, second=sec_rd)
+                                   reader=ocrp.read, pol=pol, code=code, ys_scale=view["ys_scale"], g_read=g_or_cached, color_or=c_or_w, second=sec_rd, rescore=resc_rd)
 
         if not tab_use_full and abs(view["ys_scale"] - 1.0) < 1e-3 and tables_raw:
             k_rot = (1 if side else 0) + (2 if up else 0)
@@ -395,7 +396,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         if not loc_info.get("side") and not loc_info.get("up"):
                             loc_tabs = TP.finish_tables_oriented(
                                 loc_raw, sub_tab, sub_tab.shape[:2], loc_lines, False, False,
-                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc, second=sec_rd,
+                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc, second=sec_rd, rescore=resc_rd,
                             )
                             cands_loc = [lt for lt in loc_tabs if lt["n_cols"] >= rt["n_cols"] and lt["n_rows"] * lt["n_cols"] > rt["n_rows"] * rt["n_cols"]]
                             if cands_loc:
