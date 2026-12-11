@@ -102,8 +102,8 @@ class SealPipe:
         return out if out else [m_loc]
 
     def __call__(self, bgr):
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if bgr.ndim == 3 else cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
-        H, W = rgb.shape[:2]
+        H, W = bgr.shape[:2]
+        rgb = None
         asp = max(H, W) / max(1.0, float(min(H, W)))
         eff_long = self.long
         if asp >= 2.2:
@@ -113,15 +113,20 @@ class SealPipe:
         f = eff_long / max(H, W, 1)
         sw = max(16, int(round(W * f)))
         sh = max(16, int(round(H * f)))
-        small = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA if f <= 1.0 else cv2.INTER_CUBIC)
+        sm_bgr = cv2.resize(bgr, (sw, sh), interpolation=cv2.INTER_AREA if f <= 1.0 else cv2.INTER_CUBIC)
+        small = cv2.cvtColor(sm_bgr, cv2.COLOR_BGR2RGB) if sm_bgr.ndim == 3 else cv2.cvtColor(sm_bgr, cv2.COLOR_GRAY2RGB)
         # 完全2値(1-bit FAX)画像のみ、s1 入力テンソルに軽い平滑化をかけて黒文字格子の偽印影ピークを抑えつつ真の2値印影を保護
-        sm_gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+        sm_gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY) if sm_bgr.ndim == 3 else sm_bgr
         is_bilevel = float(((sm_gray > 24) & (sm_gray < 231)).mean()) <= 0.015
         s1_in = cv2.GaussianBlur(small, (3, 3), 0.85) if is_bilevel else small
 
         h, w = small.shape[:2]; hp, wp = (h + 31) // 32 * 32, (w + 31) // 32 * 32
-        x = np.full((1, 3, hp, wp), 1.0, np.float32); x[0, :, :h, :w] = s1_in.transpose(2, 0, 1).astype(np.float32) / 255.0
+        x = np.full((1, 3, hp, wp), 1.0, np.float32)
+        x[:, :, :h, :w] = cv2.dnn.blobFromImage(s1_in, 1.0 / 255.0)
         t = time.time(); p = self.s1.run(None, {"image": x})[0][0, 0][: (h + 3) // 4, : (w + 3) // 4]; self.t[0] += time.time() - t
+        if float(p.max()) < 0.055:
+            return []
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if bgr.ndim == 3 else cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
         mh, mw = p.shape
 
         out = []; cand = []

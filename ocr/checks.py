@@ -69,7 +69,10 @@ def find_residual(g, boxes, max_cand=250, max_side=1400):
     L = int(max(40, 2.5 * th)); lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, L), np.uint8)) | cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((L, 1), np.uint8)); ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
     if len(boxes):
         m = np.zeros((h, w), np.uint8); c = boxes.mean(1, keepdims=True); cv2.fillPoly(m, [np.round(c + (q - c) * 1.12).astype(np.int32) for q, c in zip(boxes, c)], 1); ink[m > 0] = 0
-    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8); small = np.where(st[:, 4] < 5)[0]; ink[np.isin(lab, small)] = 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    if n > 1:
+        lut = np.where(st[:, 4] >= 5, np.uint8(255), np.uint8(0)); lut[0] = 0
+        ink = lut[lab]
     if ink.mean() / 255 > 0.02: return np.zeros((0, 4, 2), np.float32)
     grp = cv2.dilate(ink, np.ones((3, max(3, int(0.9 * th))), np.uint8)); n, lab, st, _ = cv2.connectedComponentsWithStats(grp, connectivity=8); out = []
     for k in range(1, n):
@@ -391,7 +394,7 @@ def _want_fp32_second(txt, mc, skip_th, cf=None):
     """_accept_fp32_second が採択し得る行(低確信行・半濁点/濁点行・大文字隣接薄縦線 'I' 候補行)のみ選択的に FP32 2段目モデルへ送る。"""
     if not txt:
         return mc < skip_th
-    if txt.isascii() and len(txt) >= 20:
+    if (txt.isascii() and len(txt) >= 20) or (len(txt) >= 24 and sum(c.isascii() for c in txt) >= int(0.88 * len(txt))):
         return False
     if mc < skip_th:
         if cf is None or cf < 0.84:
@@ -400,7 +403,7 @@ def _want_fp32_second(txt, mc, skip_th, cf=None):
             return True
         if len(txt) <= 36 and any("A" <= c <= "Z" for c in txt):
             return True
-        return bool(mc < 0.84 and cf <= 0.975 and not (cf >= 0.95 and len(txt) > 40))
+        return bool(mc < 0.84 and cf <= 0.975 and (1.0 - mc) >= 0.018 * len(txt))
     if mc >= 0.995:
         return False
     if not _LABIAL_DIACRITICS.isdisjoint(txt):
@@ -1131,6 +1134,7 @@ class SealChecker:
     """切り出した押印の候補(SealPipe の出力)に、「本当に印影か」の確率 p_seal を付ける。"""
     def __init__(self, onnx, threads=4):
         self.more = [SealChecker(f, threads) for f in onnx[1:]] if isinstance(onnx, (list, tuple)) else []; onnx = onnx[0] if isinstance(onnx, (list, tuple)) else onnx
+        self._fsize = os.path.getsize(onnx) if os.path.exists(onnx) else 0
         so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); r = self.sess.get_inputs()[0].shape[2]; self.res = r if isinstance(r, int) else 128
 
     def _prep_batch(self, items, src_key="crop"):
@@ -1140,27 +1144,54 @@ class SealChecker:
             arr = np.stack([cv2.cvtColor(cv2.resize(o[src_key], (self.res, self.res), interpolation=cv2.INTER_AREA if o[src_key].shape[0] >= self.res else cv2.INTER_CUBIC), cv2.COLOR_BGR2RGB) for o in items])
         return arr.transpose(0, 3, 1, 2).astype(np.float32) * np.float32(1.0 / 255.0)
 
-    def score_crops(self, crops_bgr):
+    def _run_one_model(self, items, cache):
+        if self.res not in cache:
+            cache[self.res] = self._prep_batch(items)
+        return np.asarray(self.sess.run(None, {"image": cache[self.res]})[0], np.float32).reshape(-1)
+
+    def score_crops(self, crops_bgr, min_targets=None):
         if not crops_bgr:
             return np.zeros(0, np.float32)
         tmp = [{"crop": c} for c in crops_bgr]
-        self(tmp)
+        self(tmp, min_targets=min_targets)
         return np.array([o["p_seal"] for o in tmp], np.float32)
 
-    def __call__(self, items, _cache=None):
+    def __call__(self, items, _cache=None, min_targets=None):
         if not items: return items
-        cache = {} if _cache is None else _cache
-        if self.res not in cache:
-            cache[self.res] = self._prep_batch(items)
-        x = cache[self.res]
-        p = self.sess.run(None, {"image": x})[0]
-        if self.more:
-            ps = [np.asarray(p, np.float32).reshape(-1)]
-            for c in self.more:
-                c(items, _cache=cache)
-                ps.append(np.array([o["p_seal"] for o in items], np.float32))
-            p = np.mean(ps, 0)
-        for o, v in zip(items, p): o["p_seal"] = round(float(v), 3)
+        if not self.more:
+            cache = {} if _cache is None else _cache
+            p = self._run_one_model(items, cache)
+            for o, v in zip(items, p): o["p_seal"] = round(float(v), 3)
+            return items
+        models = sorted([self] + list(self.more), key=lambda m: (m._fsize, m.res))
+        M = len(models)
+        n = len(items)
+        cache0 = {}
+        p0 = models[0]._run_one_model(items, cache0)
+        acc = p0.copy()
+        alive = []
+        for i in range(n):
+            if not items[i].get("is_chroma") and float(p0[i]) < 0.015:
+                continue
+            if min_targets is not None and float(acc[i]) + (M - 1) * 1.0 <= M * float(min_targets[i]):
+                continue
+            alive.append(i)
+        for step, mdl in enumerate(models[1:], start=2):
+            if not alive:
+                break
+            if len(alive) == n and mdl.res in cache0:
+                pj = np.asarray(mdl.sess.run(None, {"image": cache0[mdl.res]})[0], np.float32).reshape(-1)
+                acc += pj
+            else:
+                sub_items = [items[i] for i in alive]
+                pj = mdl._run_one_model(sub_items, {})
+                for idx_a, val in zip(alive, pj):
+                    acc[idx_a] += val
+            if min_targets is not None and step < M:
+                rem = M - step
+                alive = [i for i in alive if float(acc[i]) + rem * 1.0 > M * float(min_targets[i])]
+        p_mean = acc / float(M)
+        for o, v in zip(items, p_mean): o["p_seal"] = round(float(v), 3)
         return items
 
 
@@ -1241,7 +1272,8 @@ class SealPlus:
                 bl = cv2.GaussianBlur(c128, (0, 0), 1.6)
                 recheck_idx.append(idx); recheck_crops.append(cv2.addWeighted(c128, 1.95, bl, -0.95, 0))
         if recheck_crops:
-            p_alt = self.chk.score_crops(recheck_crops)
+            min_t = [max(self.P_CAND, raw_items[idx]["p_seal"]) for idx in recheck_idx]
+            p_alt = self.chk.score_crops(recheck_crops, min_targets=min_t)
             for idx, pv in zip(recheck_idx, p_alt):
                 if float(pv) > raw_items[idx]["p_seal"]:
                     raw_items[idx]["p_seal"] = round(float(pv), 3)

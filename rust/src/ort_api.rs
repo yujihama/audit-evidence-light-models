@@ -69,6 +69,7 @@ const SLOT_GET_ERROR_MESSAGE: usize = 2;
 const SLOT_CREATE_ENV: usize = 3;
 const SLOT_DISABLE_TELEMETRY: usize = 6;
 const SLOT_CREATE_SESSION: usize = 7;
+const SLOT_CREATE_SESSION_FROM_ARRAY: usize = 8;
 const SLOT_RUN: usize = 9;
 const SLOT_CREATE_SESSION_OPTIONS: usize = 10;
 const SLOT_DISABLE_CPU_MEM_ARENA: usize = 19;
@@ -393,6 +394,93 @@ impl Session {
                 out_names,
             })
         }
+    }
+
+    pub fn from_bytes(rt: Arc<OrtRuntime>, model_bytes: &[u8], threads: i32, arena: bool) -> Result<Self, String> {
+        unsafe {
+            let create_opts: unsafe extern "C" fn(*mut *mut OrtSessionOptions) -> *mut OrtStatus =
+                rt.slot(SLOT_CREATE_SESSION_OPTIONS);
+            let mut opts: *mut OrtSessionOptions = ptr::null_mut();
+            rt.check(create_opts(&mut opts))?;
+
+            let set_threads: unsafe extern "C" fn(*mut OrtSessionOptions, i32) -> *mut OrtStatus =
+                rt.slot(SLOT_SET_INTRA_OP_NUM_THREADS);
+            rt.check(set_threads(opts, threads.max(1)))?;
+
+            let add_cfg: unsafe extern "C" fn(*mut OrtSessionOptions, *const c_char, *const c_char) -> *mut OrtStatus =
+                rt.slot(SLOT_ADD_SESSION_CONFIG_ENTRY);
+            if std::env::var("ORT_SPIN").unwrap_or_else(|_| "0".into()) != "1" {
+                for (k, v) in [
+                    ("session.intra_op.allow_spinning", "0"),
+                    ("session.inter_op.allow_spinning", "0"),
+                ] {
+                    let ck = CString::new(k).unwrap();
+                    let cv = CString::new(v).unwrap();
+                    rt.check(add_cfg(opts, ck.as_ptr(), cv.as_ptr()))?;
+                }
+            }
+            let lm = rt.lowmem_mode.as_str();
+            let use_arena = (lm == "0") || (arena && lm != "2" && lm != "strict");
+            if !use_arena {
+                let dis_arena: unsafe extern "C" fn(*mut OrtSessionOptions) -> *mut OrtStatus =
+                    rt.slot(SLOT_DISABLE_CPU_MEM_ARENA);
+                rt.check(dis_arena(opts))?;
+            } else if lm != "0" && rt.env_arena_registered {
+                let ck = CString::new("session.use_env_allocators").unwrap();
+                let cv = CString::new("1").unwrap();
+                rt.check(add_cfg(opts, ck.as_ptr(), cv.as_ptr()))?;
+            }
+
+            let create_mem: unsafe extern "C" fn(*const OrtEnv, *const c_void, usize, *const OrtSessionOptions, *mut *mut OrtSession) -> *mut OrtStatus =
+                rt.slot(SLOT_CREATE_SESSION_FROM_ARRAY);
+            let mut sess: *mut OrtSession = ptr::null_mut();
+            let res = rt.check(create_mem(rt.env, model_bytes.as_ptr() as *const c_void, model_bytes.len(), opts, &mut sess));
+            let rel_opts: unsafe extern "C" fn(*mut OrtSessionOptions) = rt.slot(SLOT_RELEASE_SESSION_OPTIONS);
+            rel_opts(opts);
+            res?;
+
+            let get_in_cnt: unsafe extern "C" fn(*const OrtSession, *mut usize) -> *mut OrtStatus =
+                rt.slot(SLOT_SESSION_GET_INPUT_COUNT);
+            let get_out_cnt: unsafe extern "C" fn(*const OrtSession, *mut usize) -> *mut OrtStatus =
+                rt.slot(SLOT_SESSION_GET_OUTPUT_COUNT);
+            let get_in_name: unsafe extern "C" fn(*const OrtSession, usize, *mut OrtAllocator, *mut *mut c_char) -> *mut OrtStatus =
+                rt.slot(SLOT_SESSION_GET_INPUT_NAME);
+            let get_out_name: unsafe extern "C" fn(*const OrtSession, usize, *mut OrtAllocator, *mut *mut c_char) -> *mut OrtStatus =
+                rt.slot(SLOT_SESSION_GET_OUTPUT_NAME);
+            let alloc_free: unsafe extern "C" fn(*mut OrtAllocator, *mut c_void) -> *mut OrtStatus =
+                rt.slot(SLOT_ALLOCATOR_FREE);
+
+            let mut nin = 0usize;
+            let mut nout = 0usize;
+            rt.check(get_in_cnt(sess, &mut nin))?;
+            rt.check(get_out_cnt(sess, &mut nout))?;
+            let mut in_names = Vec::with_capacity(nin);
+            for i in 0..nin {
+                let mut p: *mut c_char = ptr::null_mut();
+                rt.check(get_in_name(sess, i, rt.allocator, &mut p))?;
+                let s = CStr::from_ptr(p).to_owned();
+                alloc_free(rt.allocator, p as *mut c_void);
+                in_names.push(s);
+            }
+            let mut out_names = Vec::with_capacity(nout);
+            for i in 0..nout {
+                let mut p: *mut c_char = ptr::null_mut();
+                rt.check(get_out_name(sess, i, rt.allocator, &mut p))?;
+                let s = CStr::from_ptr(p).to_owned();
+                alloc_free(rt.allocator, p as *mut c_void);
+                out_names.push(s);
+            }
+            Ok(Self {
+                rt,
+                sess,
+                in_names,
+                out_names,
+            })
+        }
+    }
+
+    pub fn runtime(&self) -> Arc<OrtRuntime> {
+        self.rt.clone()
     }
 
     pub fn output_names(&self) -> Vec<&str> {

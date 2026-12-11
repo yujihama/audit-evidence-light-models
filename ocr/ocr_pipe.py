@@ -92,7 +92,9 @@ class LineDet:
         return out
 
     def _one(self, a):
-        o = self.sess.run(None, {"image": (a.astype(np.float32) / 255.0)[None, None]})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
+        x = np.empty((1, 1, a.shape[0], a.shape[1]), np.float32)
+        np.multiply(a, np.float32(1.0 / 255.0), out=x[0, 0], casting="unsafe")
+        o = self.sess.run(None, {"image": x})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
 
     def _bands(self, a, ov=256, limit=None):
         """大きい画像を、上下に重なり(ov 画素)のある横長の帯に分けて探す。"""
@@ -675,7 +677,8 @@ def preprocess_page_gray(g, bgr=None):
                     od_f = (bg_f - out.astype(np.float32)) / np.maximum(bg_f, 60.0)
                     keep_core = (od_f >= 0.34).astype(np.uint8)
                     if bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == out.shape[:2]:
-                        sat_f = bgr.max(axis=2).astype(np.int16) - bgr.min(axis=2).astype(np.int16)
+                        bb, bg_, br = cv2.split(bgr)
+                        sat_f = cv2.subtract(cv2.max(cv2.max(bb, bg_), br), cv2.min(cv2.min(bb, bg_), br))
                         keep_core |= (sat_f >= 32).astype(np.uint8)
                     halo = cv2.dilate(keep_core, np.ones((9, 9), np.uint8)) > 0
                     ghost = (od_f > 0.04) & (od_f < 0.31) & (~halo)
@@ -777,16 +780,18 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
     b = cv2.adaptiveThreshold(gb, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
     if src_img.ndim == 3:
         cs_s = cv2.resize(src_img, (gs.shape[1], gs.shape[0]), interpolation=cv2.INTER_AREA)
-        sat_s = cs_s.max(axis=2).astype(np.int16) - cs_s.min(axis=2).astype(np.int16)
+        cb, cg, cr = cv2.split(cs_s)
+        sat_s = cv2.subtract(cv2.max(cv2.max(cb, cg), cr), cv2.min(cv2.min(cb, cg), cr))
         b = b | (((sat_s >= 32) & (gs < 235)).astype(np.uint8) * 255)
     b_cl = (cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((2, 7), np.uint8))
             | cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((7, 2), np.uint8)))
     n_cc, lab, st, _ = cv2.connectedComponentsWithStats(b_cl, connectivity=8)
-    keep = np.zeros_like(b)
-    for i in range(1, n_cc):
-        _, _, w, h, area = st[i]
-        if area >= 10 and (w >= 5 or h >= 5):
-            keep[lab == i] = 255
+    if n_cc > 1:
+        lut = np.zeros(n_cc, np.uint8)
+        lut[1:][(st[1:, 4] >= 10) & ((st[1:, 2] >= 5) | (st[1:, 3] >= 5))] = 255
+        keep = lut[lab]
+    else:
+        keep = np.zeros_like(b)
     ys, xs = np.nonzero(keep)
 
     rx0, ry0, rx1, ry1 = 0, 0, W, H
@@ -1007,14 +1012,19 @@ def _polar(a, pol="median"):
     work = a.copy(); fill_v = int(round(B))
     bmask = (work > B + 24.0).astype(np.uint8)
     n_cc, labels, _, _ = cv2.connectedComponentsWithStats(bmask, connectivity=8)
-    for cid in range(1, n_cc):
-        m = labels == cid
-        tc, bc, lc, rc = int(m[0, :].sum()), int(m[h - 1, :].sum()), int(m[:, 0].sum()), int(m[:, w - 1].sum())
-        if not (tc or bc or lc or rc): continue
-        if (lc >= max(4, int(0.45 * h)) or rc >= max(4, int(0.45 * h))
-                or tc >= max(6, int(0.28 * w)) or bc >= max(6, int(0.28 * w))
-                or (tc + bc + lc + rc) >= max(8, int(0.60 * h))):
-            work[m] = fill_v
+    if n_cc > 1:
+        tc_a = np.bincount(labels[0, :], minlength=n_cc)
+        bc_a = np.bincount(labels[h - 1, :], minlength=n_cc)
+        lc_a = np.bincount(labels[:, 0], minlength=n_cc)
+        rc_a = np.bincount(labels[:, w - 1], minlength=n_cc)
+        erase_c = (
+            (lc_a >= max(4, int(0.45 * h))) | (rc_a >= max(4, int(0.45 * h)))
+            | (tc_a >= max(6, int(0.28 * w))) | (bc_a >= max(6, int(0.28 * w)))
+            | ((tc_a + bc_a + lc_a + rc_a) >= max(8, int(0.60 * h)))
+        )
+        erase_c[0] = False
+        if erase_c.any():
+            work[erase_c[labels]] = fill_v
     bright_px = core[core > B + 24.0]
     w_ink = max(float(np.percentile(bright_px, 90)) if bright_px.size else 255.0, B + 35.0)
     norm = np.clip((work.astype(np.float32) - B) / (w_ink - B), 0.0, 1.0)
@@ -1278,14 +1288,46 @@ def fix_words(s, table=None):
 FIXES = {"kana": fix_kana, "o0": fix_o0, "kana2": fix_kana2, "words": fix_words}
 
 
+def _pb_varint(v):
+    out = bytearray()
+    v = int(v)
+    if v < 0:
+        v += 1 << 64
+    while v >= 0x80:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v)
+    return bytes(out)
+
+
+def _pb_field(num, wire, payload):
+    tag = _pb_varint((num << 3) | wire)
+    return (tag + _pb_varint(payload)) if wire == 0 else (tag + _pb_varint(len(payload)) + payload)
+
+
+def _make_gemm_onnx_bytes(W, b):
+    """外部 onnx パッケージに依存せず、ORT MLAS のマルチスレッド AVX2/AVX-512 PackB Gemm セッション用 protobuf を生成する。"""
+    W = np.ascontiguousarray(W, dtype="<f4")
+    b = np.ascontiguousarray(b, dtype="<f4")
+    K, N = W.shape
+    mk_t = lambda nm, a: b"".join(_pb_field(1, 0, d) for d in a.shape) + _pb_field(2, 0, 1) + _pb_field(8, 2, nm) + _pb_field(9, 2, a.tobytes())
+    mk_vi = lambda nm, d0, d1: _pb_field(1, 2, nm) + _pb_field(2, 2, _pb_field(1, 2, _pb_field(1, 0, 1) + _pb_field(2, 2, _pb_field(1, 2, _pb_field(2, 2, d0)) + _pb_field(1, 2, _pb_field(1, 0, d1)))))
+    node = _pb_field(1, 2, b"x") + _pb_field(1, 2, b"W") + _pb_field(1, 2, b"b") + _pb_field(2, 2, b"y") + _pb_field(4, 2, b"Gemm")
+    graph = _pb_field(1, 2, node) + _pb_field(2, 2, b"head_gemm") + _pb_field(5, 2, mk_t(b"W", W)) + _pb_field(5, 2, mk_t(b"b", b)) + _pb_field(11, 2, mk_vi(b"x", b"M", K)) + _pb_field(12, 2, mk_vi(b"y", b"M", N))
+    return _pb_field(1, 0, 8) + _pb_field(7, 2, graph) + _pb_field(8, 2, _pb_field(2, 0, 13))
+
+
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。"""
     def __init__(self, onnx, threads=4, fix=False, pool=None, words=None):
         self.pool = pool; so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
-        self.head = None; self.nc = [0, 0]
+        self.head = None; self.head_sess = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:
-            md = self.sess.get_modelmeta().custom_metadata_map; h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), md.get("head", "line_head.npz"))); self.head = (np.ascontiguousarray(h["W"].T), h["b"], float(md.get("tau", h["tau"])))
+            md = self.sess.get_modelmeta().custom_metadata_map; h = np.load(os.path.join(os.path.dirname(os.path.abspath(onnx)), md.get("head", "line_head.npz")))
+            W_t = np.ascontiguousarray(h["W"].T, dtype=np.float32); b_v = np.ascontiguousarray(h["b"], dtype=np.float32)
+            self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
+            self.head_sess = ort.InferenceSession(_make_gemm_onnx_bytes(W_t, b_v), ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
 
     @property
     def frac(self): return self.nc[0] / max(self.nc[1], 1)
@@ -1331,7 +1373,8 @@ class LineReader:
                 for k, n in enumerate(ns): m[k, n:] = False
                 n_act = int(m.sum()); self.nc[0] += n_act; self.nc[1] += sum(ns)
                 if n_act:
-                    z = f.transpose(0, 2, 1)[m] @ W + b
+                    x_act = np.ascontiguousarray(f.transpose(0, 2, 1)[m], dtype=np.float32)
+                    z = self.head_sess.run(None, {"x": x_act})[0] if self.head_sess is not None else (x_act @ W + b)
                     if return_topk:
                         z_act = z.copy()
                         act_idx = np.full(zb.shape, -1, np.int32)

@@ -511,9 +511,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     if inputs.is_empty() {
         return Err("Usage: ocr-rs run <IMAGE...> [--ocr-dir DIR] [--profile NAME] [--workers N] [--seal] [--table]".into());
     }
+    let (phys_c, _) = detect_cpu_topology();
+    let ort_th = (phys_c / workers.max(1)).clamp(1, 4) as i32;
     let t_init = Instant::now();
     let ocr_dir = find_ocr_dir(ocr_dir_arg);
-    let eng = Arc::new(OcrEngine::new(&ocr_dir, &[prof.as_str()], do_table)?);
+    let eng = Arc::new(OcrEngine::new_with_threads(&ocr_dir, &[prof.as_str()], do_table, ort_th)?);
     let init_ms = t_init.elapsed().as_secs_f64() * 1000.0;
 
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().unwrap();
@@ -730,12 +732,14 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         None => logical_cpus.max(4).min(12).max(default_workers),
     };
 
+    let ort_th = if default_workers <= 1 { phys_cores.clamp(1, 4) } else if phys_cores >= 4 { 2 } else { 1 } as i32;
     let t0 = Instant::now();
     let ocr_dir = find_ocr_dir(ocr_dir_arg);
-    let eng = Arc::new(OcrEngine::new(
+    let eng = Arc::new(OcrEngine::new_with_threads(
         &ocr_dir,
         &["commercial", "commercial_lite", "commercial_lite_int8"],
         table_flag,
+        ort_th,
     )?);
     let init_pool = Arc::new(
         rayon::ThreadPoolBuilder::new()

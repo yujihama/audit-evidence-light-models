@@ -141,14 +141,19 @@ fn filter_seal_noise_lines(lines: Vec<LineJson>, seals: &[SealJson]) -> Vec<Line
 
 impl OcrEngine {
     pub fn new(ocr_dir: &Path, profile_names: &[&str], table_flag: bool) -> Result<Self, String> {
+        Self::new_with_threads(ocr_dir, profile_names, table_flag, 1)
+    }
+
+    pub fn new_with_threads(ocr_dir: &Path, profile_names: &[&str], table_flag: bool, ort_threads: i32) -> Result<Self, String> {
         let rt = OrtRuntime::new(None)?;
+        let th = ort_threads.max(1);
         let mut sess_cache: HashMap<(String, bool), Arc<Session>> = HashMap::new();
         let mut get_sess = |rel_or_abs: &Path, arena: bool| -> Result<Arc<Session>, String> {
             let key = (rel_or_abs.to_string_lossy().into_owned(), arena);
             if let Some(s) = sess_cache.get(&key) {
                 return Ok(s.clone());
             }
-            let s = Arc::new(Session::load(rt.clone(), rel_or_abs, 1, arena)?);
+            let s = Arc::new(Session::load(rt.clone(), rel_or_abs, th, arena)?);
             sess_cache.insert(key, s.clone());
             Ok(s)
         };
