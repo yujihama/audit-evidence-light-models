@@ -111,7 +111,19 @@ def _pick_supported_fonts(font_dir: str) -> List[str]:
             for k in ("NotoSansJP", "BIZUDGothic", "BIZUDPGothic", "NotoSerifJP", "BIZUDMincho", "IBMPlexSansJP", "MPLUS1p", "ZenKaku")
         )
     ]
-    return preferred or [p for p, _ in jp]
+    found = preferred or [p for p, _ in jp]
+    if found:
+        return found
+    for d in [font_dir, "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/noto"]:
+        if d and os.path.isdir(d):
+            cands = sorted(
+                os.path.join(d, f)
+                for f in os.listdir(d)
+                if f.lower().endswith((".ttf", ".otf", ".ttc")) and ("cjk" in f.lower() or "jp" in f.lower() or "noto" in f.lower())
+            )
+            if cands:
+                return cands
+    return []
 
 
 def _font_has_all(ft: ImageFont.FreeTypeFont, text: str) -> bool:

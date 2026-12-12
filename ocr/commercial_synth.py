@@ -506,7 +506,27 @@ _GOTHIC_FONT_SUBSTRS = (
 )
 
 
+_SKEW_BOLD_IF_PAIRS = [
+    ("外部IF", ["接続", "仕様", "検証", "監査", "設定", "疎通", "基盤", "制御"]),
+    ("会計IF", ["接続", "取込", "照合", "変換", "伝送", "監視", "検証"]),
+    ("拠点IF", ["連携", "集約", "同期", "通信", "監視", "切替"]),
+    ("特権ID", ["管理", "審査", "棚卸", "操作", "履歴", "監査", "統制", "申請"]),
+    ("共通ID", ["認証", "基盤", "連携", "統合", "発行", "失効"]),
+    ("社内AI", ["検索", "審査", "要約", "基盤", "統制", "規約"]),
+    ("全社IT", ["統制", "資産", "基盤", "方針", "計画", "監査"]),
+]
+
+
 def thin_i_compound_clean(rng, max_chars=44):
+    if rng.random() < 0.42:
+        (k1, s1), (k2, s2) = (
+            _SKEW_BOLD_IF_PAIRS[int(rng.integers(len(_SKEW_BOLD_IF_PAIRS)))],
+            _SKEW_BOLD_IF_PAIRS[int(rng.integers(len(_SKEW_BOLD_IF_PAIRS)))],
+        )
+        w1 = k1 + str(rng.choice(s1))
+        w2 = k2 + str(rng.choice(s2))
+        sep = str(rng.choice(["・", "および", "と", " / "]))
+        return f"{w1}{sep}{w2}"[:max_chars]
     """Combinatorial CJK/Latin + sans-serif uppercase 'I' generator."""
     acr = str(rng.choice(_THIN_I_ACRONYMS))
     lft = str(rng.choice(_CJK_LEFT_FOR_I)) if rng.random() < 0.82 else ""
@@ -606,7 +626,9 @@ def audit_oov_vocab_clean(rng, max_chars=44):
     k = rng.random()
     if k < 0.85:
         root, pres, sufs = _AUDIT_OOV_ROOTS[int(rng.integers(len(_AUDIT_OOV_ROOTS)))]
-        p1 = str(rng.choice(pres)) + root + str(rng.choice(sufs))
+        pre1 = "" if (root != "謳" and rng.random() < 0.42) else str(rng.choice(pres))
+        suf1 = str(rng.choice(sufs))
+        p1 = f"{pre1}{root}{suf1}"
         if rng.random() < 0.48:
             root2, pres2, sufs2 = _AUDIT_OOV_ROOTS[int(rng.integers(len(_AUDIT_OOV_ROOTS)))]
             p2 = str(rng.choice(pres2)) + root2 + str(rng.choice(sufs2))
@@ -626,12 +648,21 @@ def audit_oov_vocab_clean(rng, max_chars=44):
     return s[:max_chars]
 
 
+_NICHI_OP_GROUPS = [
+    ["完了日", "基準日", "承認日", "検収日", "実施日", "営業日", "項目", "品目", "細目", "目標", "目的"],
+    ["操作履歴", "操作証跡", "接続確認", "接続設定", "アーカイブ保管", "アーカイブ構築", "バックアップ保管", "パイプライン"],
+]
+
+
 def radical_confusion_clean(rng, max_chars=44):
-    """Contrastive stroke-dense radical generator targeting 績/続/統, 額/類, 日/目, ロ/口, and へ/ヘ/べ/ベ/ペ."""
-    fam = int(rng.integers(4))
+    """Contrastive stroke-dense radical generator targeting 績/続/統, 額/類, 日/目, 操/接, ブ/プ, ロ/口, and へ/ヘ/べ/ベ/ペ."""
+    fam = int(rng.integers(5))
     if fam == 0:
-        w1 = str(rng.choice(_ITO_HEN_GROUPS[0])) + str(rng.choice(["", "日", "書", "表", "済", "中", "案"]))
+        w1 = str(rng.choice(_ITO_HEN_GROUPS[0])) + str(rng.choice(["", "日", "書", "表", "済", "中", "案", "完了日"]))
         w2 = str(rng.choice(_ITO_HEN_GROUPS[1]))
+    elif fam == 4:
+        w1 = str(rng.choice(_NICHI_OP_GROUPS[0]))
+        w2 = str(rng.choice(_NICHI_OP_GROUPS[1]))
     elif fam == 1:
         w1 = str(rng.choice(_OGAI_GROUPS[0])) + str(rng.choice(["", "計", "表", "欄", "別", "確認"]))
         w2 = str(rng.choice(_OGAI_GROUPS[1]))
