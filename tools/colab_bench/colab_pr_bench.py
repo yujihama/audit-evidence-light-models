@@ -205,6 +205,7 @@ def allocate_colab_session(
     high_mem: bool,
 ) -> str:
     errors: List[str] = []
+    max_attempts = 3 if len(gpu_cascade) == 1 else 2
     for gpu in gpu_cascade:
         cmd = [*colab_base_cmd(colab_bin, auth_mode), "new", "-s", session_name]
         if gpu != "CPU":
@@ -212,15 +213,21 @@ def allocate_colab_session(
         if high_mem and gpu not in {"G4", "L4", "H100"}:
             cmd.append("--high-mem")
 
-        print(f"[colab] Requesting runtime session={session_name} tier={gpu} ...", flush=True)
-        proc = run_proc(cmd, check=False)
-        if proc.returncode == 0:
-            print(f"[colab] Allocated {gpu} session '{session_name}'.", flush=True)
-            return gpu
-        msg = (proc.stderr + b" " + proc.stdout).decode("utf-8", errors="replace").strip()
-        print(f"[colab] Tier {gpu} unavailable ({msg[:200]}). Trying next fallback ...", flush=True)
-        errors.append(f"{gpu}: {msg[:240]}")
-        run_proc([*colab_base_cmd(colab_bin, auth_mode), "stop", "-s", session_name], check=False)
+        for attempt in range(1, max_attempts + 1):
+            print(f"[colab] Requesting runtime session={session_name} tier={gpu} (attempt {attempt}/{max_attempts}) ...", flush=True)
+            proc = run_proc(cmd, check=False)
+            if proc.returncode == 0:
+                print(f"[colab] Allocated {gpu} session '{session_name}'.", flush=True)
+                return gpu
+            msg = (proc.stderr + b" " + proc.stdout).decode("utf-8", errors="replace").strip()
+            run_proc([*colab_base_cmd(colab_bin, auth_mode), "stop", "-s", session_name], check=False)
+            if attempt < max_attempts:
+                wait_s = 15.0 * attempt
+                print(f"[colab] Tier {gpu} busy ({msg[:160]}). Retrying {gpu} in {wait_s:.0f}s ...", flush=True)
+                time.sleep(wait_s)
+            else:
+                print(f"[colab] Tier {gpu} unavailable ({msg[:200]}). Trying next fallback ...", flush=True)
+                errors.append(f"{gpu}: {msg[:240]}")
 
     raise RuntimeError("All requested Colab accelerator tiers failed:\n  - " + "\n  - ".join(errors))
 
@@ -512,6 +519,16 @@ def main() -> int:
             repo_manifest = {}
     use_remote_git = bool(repo_manifest.get("remote_git_clone", False)) and commit_sha != "unknown"
     exclude_paths = list(repo_manifest.get("exclude_paths") or [])
+    manifest_cascade = repo_manifest.get("gpu_cascade")
+    if manifest_cascade and args.gpu_cascade == "L4,T4":
+        if isinstance(manifest_cascade, list):
+            gpu_cascade = parse_gpu_cascade(",".join(str(x) for x in manifest_cascade))
+        else:
+            gpu_cascade = parse_gpu_cascade(str(manifest_cascade))
+        print(f"[config] Overriding GPU cascade from .colab_bench.json -> {gpu_cascade}", flush=True)
+    manifest_timeout = repo_manifest.get("timeout_sec")
+    if isinstance(manifest_timeout, (int, float)) and args.timeout == 1800:
+        args.timeout = int(manifest_timeout)
 
     try:
         tar_path = tmp_dir / "repo_pr.tar.gz"

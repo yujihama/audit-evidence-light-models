@@ -140,6 +140,7 @@ def _load_teacher_head_with_delta(teacher_dir: str, delta_hint_dir: str = "model
         os.path.join(teacher_dir, "line_head_delta.json"),
         os.path.join(HERE, delta_hint_dir, "line_head_delta.json"),
     ]
+    folded = False
     for dp in cand_deltas:
         if os.path.isfile(dp):
             d_obj = json.load(open(dp, encoding="utf-8"))
@@ -150,7 +151,20 @@ def _load_teacher_head_with_delta(teacher_dir: str, delta_hint_dir: str = "model
                 W[rows_d] += q_d.astype(np.float32) * sc_d
                 b[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
                 print(f"[Init] Folded {len(rows_d)}-row subspace delta from {dp} into initial head.", flush=True)
+                folded = True
             break
+    if not folded:
+        hint_npz = os.path.join(HERE, delta_hint_dir, "line_head.npz")
+        if os.path.isfile(hint_npz):
+            hh = np.load(hint_npz)
+            Wh, bh = hh["W"].astype(np.float32), hh["b"].astype(np.float32)
+            if Wh.shape[1] == W.shape[1] and Wh.shape[0] >= W.shape[0]:
+                n_core = W.shape[0] - 1
+                W[:n_core] = Wh[:n_core]
+                b[:n_core] = bh[:n_core]
+                W[-1] = Wh[-1]
+                b[-1] = bh[-1]
+                print(f"[Init] Loaded folded {n_core}-row teacher head from {hint_npz}.", flush=True)
     return W, b, tau
 
 
@@ -184,28 +198,38 @@ def _render_regime_crop(
     gothic_paths: List[str],
 ) -> Tuple[np.ndarray, str, List[int]]:
     """Render a glyph-verified [32, W] line crop for one of the 6 target QAT v2 training regimes."""
+    use_bold_stroke = False
     if regime == "audit_oov":
         txt = CS.audit_oov_vocab_clean(rng, max_chars=30)
-        fs = int(rng.integers(13, 22))
-        pool = gothic_paths if rng.random() < 0.65 else jp_font_paths
+        if rng.random() < 0.40:
+            fs = int(rng.integers(22, 32))
+            use_bold_stroke = True
+        else:
+            fs = int(rng.integers(13, 22))
+        pool = gothic_paths if rng.random() < 0.72 else jp_font_paths
     elif regime == "radical_dense":
-        txt = CS.radical_confusion_clean(rng, max_chars=30)
-        fs = int(rng.integers(11, 20))
-        pool = gothic_paths if rng.random() < 0.70 else jp_font_paths
+        txt = CS.radical_confusion_clean(rng, max_chars=32)
+        fs = int(rng.integers(11, 21))
+        use_bold_stroke = rng.random() < 0.25
+        pool = gothic_paths if rng.random() < 0.72 else jp_font_paths
     elif regime == "labial_small":
-        txt = CS.labial_contrast_clean(rng, max_chars=28)
-        fs = int(rng.integers(11, 17))
+        txt = CS.labial_contrast_clean(rng, max_chars=30)
+        fs = int(rng.integers(11, 18))
         pool = gothic_paths if rng.random() < 0.80 else jp_font_paths
     elif regime == "skew_seal_long":
-        p1 = CS.thin_i_compound_clean(rng, max_chars=16)
-        p2 = CS.audit_oov_vocab_clean(rng, max_chars=14) if rng.random() < 0.5 else CS.radical_confusion_clean(rng, max_chars=14)
-        pre = str(rng.choice(["件名:", "項目:", "摘要:", "対象:", "範囲:", "方針:"]))
-        txt = f"{pre}{p1}・{p2}"[:38]
-        fs = int(rng.integers(14, 20))
+        p1 = CS.thin_i_compound_clean(rng, max_chars=18)
+        p2 = CS.radical_confusion_clean(rng, max_chars=18)
+        p3 = CS.labial_contrast_clean(rng, max_chars=14) if rng.random() < 0.5 else CS.audit_oov_vocab_clean(rng, max_chars=14)
+        pre = str(rng.choice(["件名:", "項目:", "摘要:", "議題:", "対象:", "範囲:", "方針:"]))
+        sep2 = str(rng.choice(["および", "・", "と"]))
+        txt = f"{pre}{p1}・{p2}{sep2}{p3}"[:42]
+        fs = int(rng.integers(15, 22))
+        use_bold_stroke = rng.random() < 0.48
         pool = gothic_paths
     elif regime == "faint_cjk_ascii":
-        txt = CS.thin_i_compound_clean(rng, max_chars=28)
-        fs = int(rng.integers(12, 19))
+        txt = CS.thin_i_compound_clean(rng, max_chars=34)
+        fs = int(rng.integers(13, 21))
+        use_bold_stroke = rng.random() < 0.45
         pool = gothic_paths
     else:  # border_neg_no_i
         starters = [
@@ -238,7 +262,7 @@ def _render_regime_crop(
     chosen_path = chosen_path or jp_font_paths[0]
     fo = _get_font(chosen_path, fs)
 
-    bg = int(rng.integers(238, 256))
+    bg = int(rng.integers(226, 246)) if (regime == "radical_dense" and rng.random() < 0.50) else int(rng.integers(238, 256))
     fg = int(rng.integers(72, 124)) if regime == "faint_cjk_ascii" else int(rng.integers(14, 62))
     pad_x = int(rng.integers(4, 11))
     pad_y = max(2, int(round(fs * rng.uniform(0.18, 0.34))))
@@ -247,22 +271,26 @@ def _render_regime_crop(
 
     im_rgb = Image.new("RGB", (w_est, h_est), (bg, bg, bg))
     dr = ImageDraw.Draw(im_rgb)
-    dr.text((pad_x, pad_y), clean, fill=(fg, fg, fg), font=fo)
+    dr.text((pad_x, pad_y), clean, fill=(fg, fg, fg), font=fo, stroke_width=(1 if use_bold_stroke and fs >= 17 else 0), stroke_fill=(fg, fg, fg))
 
-    if regime == "skew_seal_long" or (regime in ("audit_oov", "radical_dense") and rng.random() < 0.35):
-        if rng.random() < (0.85 if regime == "skew_seal_long" else 0.35):
+    if regime == "skew_seal_long" or (regime in ("audit_oov", "radical_dense", "faint_cjk_ascii") and rng.random() < 0.45):
+        if rng.random() < (0.88 if regime == "skew_seal_long" else (0.20 if regime == "faint_cjk_ascii" else 0.32)):
             ov = Image.new("RGBA", im_rgb.size, (0, 0, 0, 0))
             od = ImageDraw.Draw(ov)
-            r = max(12, int(h_est * rng.uniform(0.48, 0.72)))
-            cx = int(rng.integers(max(r + 4, w_est // 2), max(r + 5, w_est - 4)))
-            cy = h_est // 2 + int(rng.integers(-4, 5))
-            alpha = int(rng.integers(145, 215))
-            od.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(210, 42, 34, alpha), width=max(1, r // 10))
-            od.line([cx - r + 2, cy, cx + r - 2, cy], fill=(210, 42, 34, alpha - 20), width=1)
+            r = max(12, int(h_est * rng.uniform(0.50, 0.78)))
+            cx = int(rng.integers(max(r + 4, (w_est * 3) // 5), max(r + 5, w_est - 4)))
+            cy = h_est // 2 + int(rng.integers(-5, 6))
+            alpha = int(rng.integers(145, 220))
+            od.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(210, 42, 34, alpha), width=max(2, r // 9))
+            od.line([cx - r + 2, cy - r // 3, cx + r - 2, cy - r // 3], fill=(210, 42, 34, alpha - 15), width=1)
+            od.line([cx - r + 2, cy + r // 3, cx + r - 2, cy + r // 3], fill=(210, 42, 34, alpha - 15), width=1)
+            # Simulate red seal internal glyph strokes overlapping right-end characters (must be ignored by color->gray reader)
+            s_fo = _get_font(chosen_path, max(10, int(r * 0.65)))
+            od.text((cx - r // 2, cy - r // 2), str(rng.choice(["承認", "審査", "検収", "決裁"])), fill=(212, 44, 36, max(110, alpha - 30)), font=s_fo)
             im_rgb = Image.alpha_composite(im_rgb.convert("RGBA"), ov).convert("RGB")
-        ang = float(rng.uniform(-2.5, 2.5))
-        if abs(ang) < 0.7 and regime == "skew_seal_long":
-            ang = 1.9 if ang >= 0 else -1.9
+        ang = float(rng.uniform(-2.4, 2.4))
+        if abs(ang) < 0.9 and regime == "skew_seal_long":
+            ang = 2.05 if ang >= 0 else -2.05
         im_rgb = im_rgb.rotate(ang, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(bg, bg, bg))
 
     bgr = cv2.cvtColor(np.asarray(im_rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR)
@@ -277,7 +305,7 @@ def _render_regime_crop(
         gray = gray[y0:y1, x0:x1]
 
     sx = float(rng.uniform(0.90, 1.06)) if rng.random() < 0.4 else 1.0
-    max_w = 608 if regime == "skew_seal_long" else 496
+    max_w = 720 if regime == "skew_seal_long" else 512
     nw = max(24, min(max_w, int(round(gray.shape[1] * (32.0 / max(gray.shape[0], 1)) * sx))))
     interp = cv2.INTER_CUBIC if rng.random() < 0.78 else cv2.INTER_LINEAR
     crop32 = cv2.resize(gray, (nw, 32), interpolation=interp)
@@ -290,7 +318,7 @@ def _render_regime_crop(
         if rng.random() < 0.65:
             crop32[:, -bw:] = np.minimum(crop32[:, -bw:], gv)
 
-    if regime == "faint_cjk_ascii" and rng.random() < 0.7:
+    if (regime == "faint_cjk_ascii" and rng.random() < 0.7) or (regime == "radical_dense" and rng.random() < 0.45):
         gv_h = int(rng.integers(196, 232))
         crop32[0, :] = np.minimum(crop32[0, :], gv_h)
         crop32[-1, :] = np.minimum(crop32[-1, :], gv_h)
@@ -439,7 +467,7 @@ def train_qat_v2(
     lr_head_old: float = 1.2e-4,
     lr_head_new: float = 8.0e-4,
     freeze_body_frac: float = 0.50,
-    freeze_obs_frac: float = 0.65,
+    freeze_obs_frac: float = 0.35,
     seed: int = 20261212,
 ) -> Dict[str, object]:
     from onnxruntime.quantization import CalibrationDataReader, CalibrationMethod, QuantFormat, QuantType, quantize_static
@@ -580,6 +608,16 @@ def train_qat_v2(
     W_new0, b_new0 = _prototype_init_new_classes(
         T, net, new_only_chars, W_t0, b_t0, (val_real[:96] + val_syn[:96]), jp_font_paths, dev
     )
+    existing_int8_npz = os.path.join(HERE, "models/g4_clean_qat_int8/line_head.npz")
+    existing_int8_chars = os.path.join(HERE, "models/g4_clean_qat_int8/chars.txt")
+    if os.path.isfile(existing_int8_npz) and os.path.isfile(existing_int8_chars):
+        ex_c = open(existing_int8_chars, encoding="utf-8").read().rstrip("\n")
+        if ex_c == new_chars:
+            ex_h = np.load(existing_int8_npz)
+            if ex_h["W"].shape == (len(new_chars) + 1, W_t0.shape[1]):
+                W_new0 = (0.75 * ex_h["W"][n_old_core + 1 : -1].astype(np.float32) + 0.25 * W_new0).astype(np.float32)
+                b_new0 = (0.75 * ex_h["b"][n_old_core + 1 : -1].astype(np.float32) + 0.25 * b_new0).astype(np.float32)
+                print(f"[Init] Warm-started {k_new} audit OOV rows from {existing_int8_npz}.", flush=True)
 
     # Split head into (W_old_core [0..3425], W_new [33], W_other ['□']) for differential learning rates
     W_old_p = nn.Parameter(torch.from_numpy(W_t0[: n_old_core + 1].copy()).to(dev), requires_grad=True)
@@ -662,7 +700,7 @@ def train_qat_v2(
         ema_Wx = W_oth_p.detach().clone()
         ema_bx = b_oth_p.detach().clone()
 
-        regime_probs = np.array([0.26, 0.20, 0.16, 0.18, 0.10, 0.10], dtype=np.float64)
+        regime_probs = np.array([0.23, 0.20, 0.12, 0.20, 0.18, 0.07], dtype=np.float64)
         regime_probs /= regime_probs.sum()
 
         # Pre-seed replay buffers and refresh continuously for high GPU utilization on L4
@@ -681,6 +719,9 @@ def train_qat_v2(
         for step in range(1, steps + 1):
             if step == freeze_at:
                 net.freeze_observers()
+                if steps >= 200:
+                    # Reset best selection once activation ranges stabilize so exported ORT INT8 matches training ranges
+                    best_score = -1.0
 
             # Refresh synthetic buffers incrementally so CPU rendering never bottlenecks L4 GPU
             n_refresh = 4 if steps >= 200 else 2
@@ -730,19 +771,23 @@ def train_qat_v2(
             nv_d = torch.clamp((ws_d * Tn_d + x_d.shape[3] - 1) // x_d.shape[3] + 1, max=Tn_d)
             m_d = torch.arange(Tn_d, device=dev)[None] < nv_d[:, None]
 
+            other_idx_t = lgT.shape[-1] - 1
+            t_top = lgT[m_d].argmax(-1)
+            not_tofu = (t_top != other_idx_t).float()
+
             pT = F.softmax(lgT[m_d], dim=-1)
             lS_old = F.log_softmax(lgS_old_d[m_d], dim=-1)
             tok_kl = F.kl_div(lS_old, pT, reduction="none").sum(-1)
-            w_tok = torch.where(lgT[m_d].argmax(-1) > 0, 2.0, 1.0)
-            loss_kl = (tok_kl * w_tok).mean()
+            w_tok = torch.where(t_top > 0, 2.0, 1.0) * not_tofu
+            loss_kl = (tok_kl * w_tok).sum() / w_tok.sum().clamp(min=1.0)
 
             denom = (fT**2).mean(1)[m_d].mean().clamp(min=1e-6)
             loss_mse = ((fS_d - fT) ** 2).mean(1)[m_d].mean() / denom
 
-            # Keep new OOV logits safely below winning old logit on non-OOV distillation frames
-            max_old_d = lgS_old_d[m_d].detach().amax(dim=-1)
+            # Keep new OOV logits safely below winning old logit ONLY on verified non-tofu frames
+            max_old_d = lgS_old_d[m_d][:, :-1].detach().amax(dim=-1)
             max_new_d = lgS_new_d[m_d].amax(dim=-1)
-            loss_oov_quiet = (F.relu(max_new_d - (max_old_d - 2.8)) ** 2).mean()
+            loss_oov_quiet = ((F.relu(max_new_d - (max_old_d - 2.6)) ** 2) * not_tofu).sum() / not_tofu.sum().clamp(min=1.0)
 
             # 2. Hard-confusion & Audit-OOV Real-Label CTC forward
             h_batch = [hard_buffer[int(rng.integers(len(hard_buffer)))] for _ in range(bs_hard)]
@@ -758,9 +803,14 @@ def train_qat_v2(
             in_lens = torch.clamp((ws_h * Tn_h + x_h.shape[3] - 1) // x_h.shape[3] + 1, max=Tn_h)
             logp_ctc = F.log_softmax(lgS_h, dim=-1).transpose(0, 1)  # [T_h, B, V]
             loss_ctc = ctc_fn(logp_ctc, flat_t, in_lens, t_lens)
+            # Prevent '□' (S.OTHER, index -1) from outranking valid vocabulary characters (such as bold line-initial 稟)
+            m_h = torch.arange(Tn_h, device=dev)[None] < in_lens[:, None]
+            max_valid_h = lgS_h[m_h][:, :-1].detach().amax(dim=-1)
+            tofu_h = lgS_h[m_h][:, -1]
+            loss_no_tofu = (F.relu(tofu_h - (max_valid_h - 2.0)) ** 2).mean()
 
             loss_anchor = ((W_old_p - W_old_anchor) ** 2).mean() + 0.2 * ((b_old_p - b_old_anchor) ** 2).mean()
-            loss = 2.0 * loss_kl + 1.8 * loss_mse + 0.45 * loss_oov_quiet + 0.50 * loss_ctc + 1.5e-2 * loss_anchor
+            loss = 2.3 * loss_kl + 1.8 * loss_mse + 0.45 * loss_oov_quiet + 0.55 * loss_ctc + 0.35 * loss_no_tofu + 2.5e-2 * loss_anchor
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -804,18 +854,20 @@ def train_qat_v2(
                     f"raw: agree_real={rr:.4f} hard={rh:.4f} oov={ro:.4f}",
                     flush=True,
                 )
-                for cand_sc, cand_r, cand_net, cand_W, cand_b, tag in (
-                    (sc_e, er, ema_net, ema_W, ema_b, "ema"),
-                    (sc_r, rr, net, cur_W, cur_b, "raw"),
-                ):
-                    if cand_r >= max(0.940, a0_r - 0.025) and cand_sc >= best_score:
-                        best_score = cand_sc
-                        best_ckpt = {
-                            "net": copy.deepcopy(cand_net.state_dict()),
-                            "W": cand_W.detach().cpu(),
-                            "b": cand_b.detach().cpu(),
-                        }
-                        print(f"  -> new best ({tag}, score={best_score:.4f})", flush=True)
+                agree_floor = max(0.945, min(0.950, a0_r - 0.025))
+                if steps < 200 or step >= freeze_at:
+                    for cand_sc, cand_r, cand_net, cand_W, cand_b, tag in (
+                        (sc_e, er, ema_net, ema_W, ema_b, "ema"),
+                        (sc_r, rr, net, cur_W, cur_b, "raw"),
+                    ):
+                        if cand_r >= agree_floor and cand_sc >= best_score:
+                            best_score = cand_sc
+                            best_ckpt = {
+                                "net": copy.deepcopy(cand_net.state_dict()),
+                                "W": cand_W.detach().cpu(),
+                                "b": cand_b.detach().cpu(),
+                            }
+                            print(f"  -> new best ({tag}, score={best_score:.4f})", flush=True)
 
     net.load_state_dict(best_ckpt["net"])
     net.eval()
