@@ -105,6 +105,28 @@ CLEAN_V2_EXTRA = (
 _seen_v2 = set(CLEAN_CHARS)
 CLEAN_V2_CHARS = CLEAN_CHARS[:-1] + "".join(c for c in CLEAN_V2_EXTRA if not (c in _seen_v2 or _seen_v2.add(c))) + S.OTHER
 
+CLEAN_V3_AUDIT_EXTRA = (
+    "憑稟閾①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+    "捺遡毀瑕疵竄蔽賄捗貼剥罫齟齬忖汎謳捏乖"
+)
+
+
+def build_clean_v3_chars(base_chars=None):
+    """Extend g4_clean's exact 3,426-char vocabulary in-place before S.OTHER ('□') with verified audit/JIS-2 glyphs."""
+    if base_chars is None:
+        g4_p = os.path.join(HERE, "models", "g4_clean", "chars.txt")
+        if os.path.isfile(g4_p):
+            base_chars = open(g4_p, encoding="utf-8").read().rstrip("\n")
+        else:
+            base_chars = CLEAN_V2_CHARS
+    core = base_chars[:-1] if base_chars.endswith(S.OTHER) else base_chars
+    seen = set(core) | {S.OTHER}
+    extra = "".join(c for c in CLEAN_V3_AUDIT_EXTRA if not (c in seen or seen.add(c)))
+    return core + extra + S.OTHER
+
+
+CLEAN_V3_CHARS = build_clean_v3_chars()
+
 _seen_full = set(S.KEEP)
 CLEAN_FULL_CHARS = (
     S.KEEP
@@ -129,6 +151,9 @@ def set_clean_charset(mode="clean"):
     elif mode == "clean_v2":
         S.MODE = "v3"
         S.CHARS = CLEAN_V2_CHARS
+    elif mode == "clean_v3":
+        S.MODE = "v3"
+        S.CHARS = CLEAN_V3_CHARS
     elif mode == "full":
         S.MODE = "full"
         S.CHARS = CLEAN_FULL_CHARS
@@ -548,15 +573,93 @@ def homoglyph_contrast_clean(rng, max_chars=44):
     return s[:max_chars]
 
 
+_AUDIT_OOV_ROOTS = [
+    ("稟議", ["起案", "特別", "緊急", "年度", "設備", "購買", "契約", "変更"], ["番号", "承認", "申請", "決裁", "台帳", "手続", "記録", "完了"]),
+    ("証憑", ["原本", "監査", "会計", "外部", "支払", "納品", "取引", "添付"], ["照合", "保管", "番号", "確認", "突合", "一覧", "提出", "受領"]),
+    ("閾値", ["監視", "許容", "重要度", "判定", "検知", "警告", "上限", "基準"], ["設定", "超過", "変更", "検証", "未満", "以内", "管理", "一覧"]),
+    ("齟齬", ["記録", "計上", "認識", "数値", "期間", "残高", "明細", "仕様"], ["解消", "有無", "確認", "調査", "検出", "なし", "是正", "報告"]),
+    ("毀損", ["データ", "媒体", "資産", "価値", "原本", "記録", "バックアップ", "証跡"], ["防止", "有無", "リスク", "確認", "復旧", "対策", "点検", "評価"]),
+    ("瑕疵", ["手続", "契約", "承認", "法的", "重大", "形式", "検収", "担保"], ["有無", "確認", "該当なし", "検証", "治癒", "条項", "点検", "判定"]),
+    ("改竄", ["ログ", "履歴", "証跡", "帳簿", "データ", "時刻", "設定", "電文"], ["防止", "検知", "耐性", "有無", "監査", "保護", "検証", "対策"]),
+    ("乖離", ["予実", "残高", "在庫", "単価", "期間", "計画", "理論値", "帳簿"], ["分析", "理由", "率", "確認", "解消", "検証", "金額", "調査"]),
+    ("捏造", ["数値", "証跡", "実績", "記録", "報告", "データ", "伝票", "承認"], ["防止", "有無", "調査", "統制", "検知", "リスク", "監査", "点検"]),
+    ("忖度", ["現場", "部門", "評価", "審査", "判定", "取引先", "査定", "承認"], ["排除", "なし", "防止", "客観性", "牽制", "独立性", "確認", "検証"]),
+    ("謳", ["規程に", "契約に", "約款に", "条項に", "方針に", "手順に", "仕様に", "基準に"], ["う統制", "う義務", "う要件", "う手続", "う基準", "う期限", "う責任", "う範囲"]),
+]
+
+_ITO_HEN_GROUPS = [
+    ["実績", "手続", "継続", "系統", "統制", "統合", "統計", "接続", "連続", "成績", "業績", "功績"],
+    ["実績報告", "手続確認", "継続監査", "系統図", "内部統制", "統合基盤", "累積実績", "後続手続"],
+]
+_OGAI_GROUPS = [
+    ["金額", "総額", "差額", "残額", "定額", "減額", "増額", "分類", "種類", "書類", "類型", "類似"],
+    ["請求総額", "資産分類", "承認金額", "関連書類", "予算残額", "取引種類", "契約金額", "管理分類"],
+]
+_RO_KUCHI_GROUPS = [
+    ["ゼロ", "ログ", "ロット", "ローカル", "ロジック", "ロール"],
+    ["口座", "窓口", "大口", "小口", "出口", "入口", "振込口座", "担当窓口"],
+]
+
+
+def audit_oov_vocab_clean(rng, max_chars=44):
+    """Combinatorial audit/J-SOX/forensic JIS-2 & circled-number phrase generator (zero benchmark leakage)."""
+    k = rng.random()
+    if k < 0.85:
+        root, pres, sufs = _AUDIT_OOV_ROOTS[int(rng.integers(len(_AUDIT_OOV_ROOTS)))]
+        p1 = str(rng.choice(pres)) + root + str(rng.choice(sufs))
+        if rng.random() < 0.48:
+            root2, pres2, sufs2 = _AUDIT_OOV_ROOTS[int(rng.integers(len(_AUDIT_OOV_ROOTS)))]
+            p2 = str(rng.choice(pres2)) + root2 + str(rng.choice(sufs2))
+            sep = str(rng.choice(["・", "および", " / ", "、", ":"]))
+            s = f"{p1}{sep}{p2}"
+        else:
+            s = p1
+        if rng.random() < 0.12:
+            cn = str(rng.choice(_CIRCLED))
+            s = f"{cn}{s}"
+    else:
+        c1 = str(rng.choice(_CIRCLED))
+        c2 = str(rng.choice(_CIRCLED))
+        w1 = jp_word_clean(rng)
+        w2 = jp_word_clean(rng)
+        s = f"{c1}{w1}・{c2}{w2}"
+    return s[:max_chars]
+
+
+def radical_confusion_clean(rng, max_chars=44):
+    """Contrastive stroke-dense radical generator targeting 績/続/統, 額/類, 日/目, ロ/口, and へ/ヘ/べ/ベ/ペ."""
+    fam = int(rng.integers(4))
+    if fam == 0:
+        w1 = str(rng.choice(_ITO_HEN_GROUPS[0])) + str(rng.choice(["", "日", "書", "表", "済", "中", "案"]))
+        w2 = str(rng.choice(_ITO_HEN_GROUPS[1]))
+    elif fam == 1:
+        w1 = str(rng.choice(_OGAI_GROUPS[0])) + str(rng.choice(["", "計", "表", "欄", "別", "確認"]))
+        w2 = str(rng.choice(_OGAI_GROUPS[1]))
+    elif fam == 2:
+        w1 = str(rng.choice(_RO_KUCHI_GROUPS[0])) + str(rng.choice(["件", "値", "出力", "確認", "監視", ""]))
+        w2 = str(rng.choice(_RO_KUCHI_GROUPS[1])) + str(rng.choice(["番号", "照合", "確認", "明細", ""]))
+    else:
+        w1 = str(rng.choice(["すべて有効", "すべからく", "環境への移行", "本番へ反映", "ベースライン", "日次ベース"]))
+        w2 = str(rng.choice(["ペース配分", "スペース確保", "パラメータ設定", "バックアップ検証", "ベンダ評価", "ペナルティ条項"]))
+    sep = str(rng.choice(["・", "および", " / ", "の", ":"]))
+    s = f"{w1}{sep}{w2}" if rng.random() < 0.65 else (w1 if rng.random() < 0.5 else w2)
+    return s[:max_chars]
+
+
 def hard_confusion_line(rng, max_chars=48):
     """Target top Audit C confusion pairs (閉/開/関, 遮/進, B/8, 0/O, =/-, _, 1/T/I, circled numbers, JIS-2)."""
     k = rng.random()
-    if k < 0.14:
+    has_v3 = ("稟" in S.KEEPSET and "憑" in S.KEEPSET)
+    if k < 0.13:
         s = thin_i_compound_clean(rng, max_chars=max_chars)
-    elif k < 0.26:
+    elif k < 0.24:
         s = labial_contrast_clean(rng, max_chars=max_chars)
-    elif k < 0.38:
+    elif k < 0.35:
         s = homoglyph_contrast_clean(rng, max_chars=max_chars)
+    elif k < 0.46:
+        s = radical_confusion_clean(rng, max_chars=max_chars)
+    elif has_v3 and k < 0.56:
+        s = audit_oov_vocab_clean(rng, max_chars=max_chars)
     elif k < 0.56:
         s = str(rng.choice(_CONF_JP))
         if rng.random() < 0.4:

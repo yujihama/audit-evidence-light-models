@@ -515,6 +515,9 @@ def main():
 
     try:
         import domain
+        os.environ["OCR_PROFILE"] = args.profile
+        prof_cfg = domain.load(args.profile)
+
         _saved_argv = sys.argv[:]
         try:
             sys.argv = [sys.argv[0]]
@@ -522,8 +525,12 @@ def main():
         finally:
             sys.argv = _saved_argv
 
-        os.environ["OCR_PROFILE"] = args.profile
-        prof_cfg = domain.load(args.profile)
+        # Ensure custom evaluation profiles (e.g. _qat_v2_eval) are actually bound in DA._PIPES
+        if args.profile not in DA._PIPES:
+            custom_pipe = DA._mk(prof_cfg)
+            DA._PIPES[args.profile] = custom_pipe
+            DA._PIPES[DA.PNAME] = custom_pipe
+            DA.OCRP = custom_pipe
         fixes_cfg = prof_cfg.get("read", {}).get("fixes", [])
         rule_zero_ok = fixes_cfg == []
 
