@@ -1,0 +1,18 @@
+{
+  "remote_git_clone": true,
+  "bench_cmd": "python3 colab/run_qat_v2_bench.py /tmp/qat_v2_work --out-tar colab_artifacts/clean_qat_v2_models.tar.gz",
+  "requirements_file": "requirements.txt",
+  "pip_packages": [
+    "onnx",
+    "onnxscript",
+    "onnxruntime",
+    "rapidfuzz",
+    "pymupdf",
+    "pillow"
+  ],
+  "require_gpu": true,
+  "timeout_sec": 1800,
+  "artifact_paths": [
+    "colab_artifacts/clean_qat_v2_models.tar.gz"
+  ]
+}
