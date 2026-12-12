@@ -1,0 +1,139 @@
+name: Colab GPU PR Benchmark
+
+on:
+  pull_request:
+    types: [opened, synchronize, labeled, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Target PR number"
+        required: true
+        type: number
+      gpu_cascade:
+        description: "GPU preference cascade (H100, A100, G4, L4, T4)"
+        required: false
+        default: "L4,T4"
+        type: string
+      bench_cmd:
+        description: "Optional override benchmark command (defaults to .colab_bench.json)"
+        required: false
+        default: ""
+        type: string
+      iteration:
+        description: "Autonomous loop iteration index (1..3)"
+        required: false
+        default: 1
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: colab-gpu-bench-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  colab-gpu-benchmark:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'gpu-bench') ||
+      contains(github.event.pull_request.body, '[gpu-bench]') ||
+      startsWith(github.event.pull_request.head.ref, 'gpu/') ||
+      startsWith(github.event.pull_request.head.ref, 'feat/qat-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      PYTHON_KEYRING_BACKEND: keyrings.alt.file.PlaintextKeyring
+      REQUEST_TIMEOUT: "60"
+      COLAB_CLI_REQUEST_TIMEOUT: "60"
+
+    steps:
+      - name: Resolve PR metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            PR_NUM="${{ inputs.pr_number }}"
+            PR_JSON=$(gh pr view "$PR_NUM" -R "${{ github.repository }}" --json headRefName,headRefOid,labels)
+            HEAD_REF=$(echo "$PR_JSON" | jq -r '.headRefName')
+            HEAD_SHA=$(echo "$PR_JSON" | jq -r '.headRefOid')
+            ITER="${{ inputs.iteration || 1 }}"
+          else
+            PR_NUM="${{ github.event.pull_request.number }}"
+            HEAD_REF="${{ github.event.pull_request.head.ref }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            ITER=$(python3 -c 'import json, os, re; lbs=json.loads(os.environ.get("PR_LABELS_JSON") or "[]"); m=[int(re.sub(r"\D","",x)) for x in lbs if re.match(r"^iter-\d+$",x)]; print(max(m) if m else 1)')
+          fi
+          echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "iteration=$ITER" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.head_sha }}
+
+      - name: Install uv & Python 3.12
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+
+      - name: Install google-colab-cli (with headless file keyring) and restore OAuth token
+        env:
+          COLAB_CLI_TOKEN_JSON: ${{ secrets.COLAB_CLI_TOKEN_JSON }}
+        run: |
+          if [ -z "$COLAB_CLI_TOKEN_JSON" ]; then
+            echo "::error::Missing COLAB_CLI_TOKEN_JSON secret in repository."
+            exit 1
+          fi
+          uv tool install --python 3.12 --with keyrings.alt google-colab-cli
+          mkdir -p ~/.config/colab-cli ~/.local/share/python_keyring
+          chmod 700 ~/.config/colab-cli ~/.local/share/python_keyring
+          install -m 600 /dev/null ~/.config/colab-cli/token.json
+          printf '%s\n' "$COLAB_CLI_TOKEN_JSON" > ~/.config/colab-cli/token.json
+          colab sessions
+
+      - name: Execute Colab GPU benchmark & publish report + trained tar.gz to Google Drive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COLAB_BENCH_SINK_URL: ${{ secrets.COLAB_BENCH_SINK_URL }}
+          COLAB_BENCH_REPORT_TOKEN: ${{ secrets.COLAB_BENCH_REPORT_TOKEN }}
+        run: |
+          CASCADE="${{ inputs.gpu_cascade || 'L4,T4' }}"
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.bench_cmd }}" ]; then
+            EXTRA_ARGS+=(--bench-cmd "${{ inputs.bench_cmd }}")
+          fi
+          python3 tools/colab_bench/colab_pr_bench.py \
+            --repo "${{ github.repository }}" \
+            --pr-number "${{ steps.meta.outputs.pr_number }}" \
+            --head-branch "${{ steps.meta.outputs.head_ref }}" \
+            --commit-sha "${{ steps.meta.outputs.head_sha }}" \
+            --repo-dir "." \
+            --gpu-cascade "$CASCADE" \
+            --min-cu 150 \
+            --iteration "${{ steps.meta.outputs.iteration }}" \
+            --max-iterations 3 \
+            --out-report "./handoff_report.json" \
+            --out-artifacts-dir "./colab_artifacts" \
+            --comment-pr \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Scrub Colab OAuth token, file keyring & debug logs from runner disk
+        if: always()
+        run: |
+          rm -rf ~/.config/colab-cli ~/.local/share/python_keyring
+
+      - name: Upload handoff_report.json & trained artifacts to GitHub Actions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: colab-gpu-handoff-report-pr-${{ steps.meta.outputs.pr_number }}-iter-${{ steps.meta.outputs.iteration }}
+          path: |
+            handoff_report.json
+            colab_artifacts/
+          if-no-files-found: ignore
