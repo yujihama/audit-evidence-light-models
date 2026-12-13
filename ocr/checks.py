@@ -63,6 +63,24 @@ class LineChecker:
                         icon_p[i] = (1.0 / (1.0 + np.exp(-v8))).astype(np.float32)
         self.last = ex; self.icon_probs = icon_p; return out
 
+    @staticmethod
+    def filter(text, cf, p_text, has_unk=False, drop=0.9, drop_conf=0.7):
+        """低信頼非文字ノイズ・極端に潰れた境界ゴミ行を除外する(True=保持, False=除外)。"""
+        t = (text or "").strip()
+        n = len(t)
+        cf_f = float(cf)
+        pt_f = float(p_text)
+        p_bg = 1.0 - pt_f
+        if p_bg >= float(drop) and cf_f < float(drop_conf):
+            return False
+        if p_bg >= 0.62 and n <= 2 and cf_f < 0.85:
+            return False
+        if n <= 2 and (has_unk or ("□" in t) or ("■" in t)) and cf_f < 0.50 and pt_f < 0.72:
+            return False
+        if n <= 2 and cf_f < 0.28 and pt_f < 0.60:
+            return False
+        return True
+
     def icon_prob_single(self, crop_u8):
         """単一行クロップの 9ch アイコン確率配列 [W/4] をスレッドセーフに計算する。"""
         if crop_u8 is None or crop_u8.size == 0 or crop_u8.shape[0] != 32:
@@ -145,22 +163,11 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
     """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
     Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
     text = text or ""
-    if is_hand:
-        if "□" not in text:
-            return "line", text, False, [], 0.0
-        collapsed = []
-        for ch in text:
-            is_unk = (ch == "□")
-            if is_unk and collapsed and collapsed[-1][1]:
-                continue
-            collapsed.append(("■" if is_unk else ch, is_unk))
-        final_text = "".join(c for c, _ in collapsed)
-        unk_spans = [[idx, idx + 1] for idx, (_, u) in enumerate(collapsed) if u]
-        return "line", final_text, bool(unk_spans), unk_spans, 0.0
+    t_strip = text.strip()
 
     used_phase_shift = False
     raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
-    if (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
+    if (not is_hand) and (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
         mx0 = float(np.max(icon_prob))
         if 0.42 <= mx0 < 0.80:
             for sh in (2, 3, 1):
@@ -213,9 +220,18 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
 
     non_ws_cnt = sum(1 for ch in text if (not ch.isspace()) and ch != "□")
     ov_pad = 10.0 if (non_ws_cnt == 1 and W <= 68) else 3.0
+    real_cxs = [cxs[i] for i, ch in enumerate(text) if (not ch.isspace()) and ch != "□"]
+    if len(real_cxs) >= 2:
+        diffs = [real_cxs[i + 1] - real_cxs[i] for i in range(len(real_cxs) - 1) if real_cxs[i + 1] > real_cxs[i]]
+        med_cw = float(np.median(diffs)) if diffs else (float(W) / float(max(len(text), 1)))
+    else:
+        med_cw = float(W) / float(max(len(text), 1))
 
     spans = []
     for px0, px1, pk, mn in raw_spans:
+        # 長い手書き行(len >= 3)は高閾値(pk >= 0.97, mn >= 0.90)で保護しつつ、短い手書き判定アイコン誤認や明白なアイコン列を通す
+        if is_hand and len(t_strip) >= 3 and (pk < 0.97 or mn < 0.90):
+            continue
         w_sp = px1 - px0
         ov_idx = [
             i for i, (ch, cx) in enumerate(zip(text, cxs))
@@ -249,25 +265,45 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             if has_num_prefix and cprobs[i0] >= 0.55 and pk < 0.94:
                 all_ok = False
                 break
-            if cprobs[i0] < 0.86:
-                continue
-            if w_sp >= 16 and (ch0 in _ICON_SHAPE_ALIASES or ch0 == "0"):
-                if ch0 in _ICON_ENCLOSED_KANJI and has_num_prefix:
-                    all_ok = False
-                    break
-                req_pk, req_mn = (0.94, 0.84) if ch0 in _ICON_ENCLOSED_KANJI else (0.92, 0.82)
-                if pk >= req_pk and mn >= req_mn:
-                    if ch0 in ("O", "0"):
-                        adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
-                        adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
-                        if adj_l or adj_r:
-                            all_ok = False
-                            break
+            if ch0 in _ICON_SHAPE_ALIASES:
+                if cprobs[i0] < 0.84:
                     continue
-            if non_ws_cnt == 1 and ch0 == "0" and w_sp >= 16 and pk >= 0.88 and mn >= 0.78:
+                if w_sp >= 16:
+                    if ch0 in _ICON_ENCLOSED_KANJI and has_num_prefix:
+                        all_ok = False
+                        break
+                    req_pk, req_mn = (0.94, 0.84) if ch0 in _ICON_ENCLOSED_KANJI else (0.92, 0.82)
+                    if pk >= req_pk and mn >= req_mn:
+                        if ch0 == "O":
+                            adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
+                            adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
+                            if adj_l or adj_r:
+                                all_ok = False
+                                break
+                        continue
+                all_ok = False
+                break
+            if ch0 == "0":
+                if non_ws_cnt == 1 and cprobs[i0] < 0.78 and w_sp >= 16 and pk >= 0.88 and mn >= 0.78:
+                    continue
+                if cprobs[i0] < 0.84 and w_sp >= 16 and pk >= 0.92 and mn >= 0.82:
+                    adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
+                    adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
+                    if not (adj_l or adj_r):
+                        continue
+                all_ok = False
+                break
+            # _ICON_SHAPE_ALIASES 以外の既学習文字: 低信頼(< 0.84)のみ置換し、高信頼単一非ASCII文字(恒/※/÷/高/中/低等)は極強アイコン根拠時のみ例外置換
+            if cprobs[i0] < 0.84:
                 continue
-            if len(ov_idx) == 1 and w_sp >= 16 and (not ch0.isascii()) and (not has_num_prefix) and (
-                (pk >= 0.94 and mn >= 0.82) or (used_phase_shift and pk >= 0.88 and mn >= 0.75)
+            if (
+                len(ov_idx) == 1
+                and w_sp >= 16
+                and (not ch0.isascii())
+                and (not has_num_prefix)
+                and (float(w_sp) > 1.85 * med_cw)
+                and pk >= 0.985
+                and mn >= 0.93
             ):
                 continue
             all_ok = False
@@ -286,10 +322,11 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         if not uncovered_real:
             span_cov = sum(px1 - px0 for px0, px1, _ in spans) / float(max(W, 1))
             max_pk = max(pk for _, _, pk in spans)
-            t_str = text.strip()
-            is_rule_punct = bool(t_str) and all(c in "-ー―─━_=~〜・." for c in t_str)
-            is_ascii_alnum_tok = bool(t_str) and all(c.isascii() and (c.isalnum() or c in "+-.,") for c in t_str) and t_str not in ("0", "O")
-            if max_pk >= 0.84 and span_cov >= 0.32 and (not is_rule_punct) and (not is_ascii_alnum_tok):
+            is_rule_punct = bool(t_strip) and all(c in "-ー―─━_=~〜・." for c in t_strip)
+            is_ascii_alnum_tok = bool(t_strip) and all(c.isascii() and (c.isalnum() or c in "+-.,") for c in t_strip) and t_strip not in ("0", "O")
+            req_pk_only = 0.88 if is_hand else 0.84
+            req_cov_only = 0.38 if is_hand else 0.32
+            if (not (is_hand and len(t_strip) >= 3)) and max_pk >= req_pk_only and span_cov >= req_cov_only and (not is_rule_punct) and (not is_ascii_alnum_tok):
                 return "icon_only", "", False, [], max_pk
             if "□" not in text:
                 return "line", text, False, [], 0.0
@@ -470,7 +507,7 @@ def _detect_giant_and_spaced_headings(det, g, Q):
     return Q
 
 
-def _filter_dup_rec(det_lines, rec_lines, cov_th=0.75, min_det_conf=0.65):
+def _filter_dup_rec(det_lines, rec_lines, cov_th=0.68, min_det_conf=0.65):
     if not det_lines or not rec_lines:
         return rec_lines
     db = np.array([[min(p[0] for p in o["box"]), min(p[1] for p in o["box"]),
@@ -496,9 +533,19 @@ def _filter_dup_rec(det_lines, rec_lines, cov_th=0.75, min_det_conf=0.65):
         gy = np.linspace(ry0, ry1, 11)[:-1] + rh / 20.0
         GX, GY = np.meshgrid(gx, gy)
         cov = np.zeros(GX.shape, bool)
+        xcov = np.zeros(gx.shape, bool)
+        rcy = 0.5 * (ry0 + ry1)
+        band_y0, band_y1 = ry1, ry0
         for k in ov:
-            cov |= (GX >= db[k, 0]) & (GX <= db[k, 2]) & (GY >= db[k, 1]) & (GY <= db[k, 3])
-        if float(cov.mean()) >= cov_th:
+            dx0, dy0, dx1, dy1 = float(db[k, 0]), float(db[k, 1]), float(db[k, 2]), float(db[k, 3])
+            cov |= (GX >= dx0) & (GX <= dx1) & (GY >= dy0) & (GY <= dy1)
+            dh = dy1 - dy0
+            dcy = 0.5 * (dy0 + dy1)
+            if dh > 1e-3 and float(ih[k]) >= 0.75 * min(rh, dh) and abs(rcy - dcy) <= 0.35 * max(rh, dh):
+                xcov |= (gx >= dx0) & (gx <= dx1)
+                band_y0 = min(band_y0, max(ry0, dy0))
+                band_y1 = max(band_y1, min(ry1, dy1))
+        if float(cov.mean()) >= cov_th or (band_y1 > band_y0 and (band_y1 - band_y0) >= 0.35 * rh and float(xcov.mean()) >= cov_th):
             continue
         kept.append(r)
     return kept
@@ -1274,7 +1321,7 @@ class OcrPlus:
                             if kind_ic == "icon_only":
                                 rec_icons.append({"box": q_bk, "p_icon": round(float(p_ic), 3)})
                                 continue
-                            if txt_u and c >= 0.5:
+                            if txt_u and c >= 0.5 and self.chk.filter(txt_u, float(c), float(P2[k, 0]), has_unk=has_unk, drop=self.drop, drop_conf=self.drop_conf):
                                 res.append({"box": q_bk, "text": txt_u, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "has_unknown": has_unk, "unknown_spans": unk_sp, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None, "diff": None, "vert": False})
                     for k in range(len(cc)):
                         if k in sel_set or cc[k].shape[1] > 240 or not len(IC2[k]):
@@ -1408,8 +1455,20 @@ class OcrPlus:
                 ct, cc, craw = self.code.run_with_raw(all_crops)
                 n_full = len(code_idx)
                 for j, a, b, rw_c in zip(code_idx, ct[:n_full], cc[:n_full], craw[:n_full]):
+                    base_s = rd[j].strip()
+                    code_s = (a or "").strip()
+                    if not code_s:
+                        continue
+                    if len(base_s) <= 2 or len(code_s) <= 2:
+                        if float(b) < 0.82 or not any(c.isalnum() for c in code_s):
+                            continue
+                        if not all(
+                            c in self.code.char_set and ((c.isascii() and (c.isalnum() or c in "-_#./:%$+,")) or c in base_s)
+                            for c in code_s
+                        ):
+                            continue
                     has_a = any(c.isascii() and c.isalpha() for c in rd[j])
-                    if a and float(b) >= (cf[j] - 0.02 if has_a else cf[j] + 0.005):
+                    if float(b) >= (cf[j] - 0.02 if has_a else cf[j] + 0.005):
                         if "," in rd[j] and "." in a and rd[j].replace(",", ".") == a:
                             continue
                         if "¥" in rd[j] and "¥" not in a and len(a) == len(rd[j]):
@@ -1459,6 +1518,9 @@ class OcrPlus:
                 dropped_boxes.append(qb_line)
                 continue
             if not txt_u:
+                continue
+            if not self.chk.filter(txt_u, float(c), float(1.0 - P[k, 2]), has_unk=has_unk, drop=self.drop, drop_conf=self.drop_conf):
+                dropped_boxes.append(qb_line)
                 continue
             out.append({
                 "box": qb_line, "text": txt_u, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3),

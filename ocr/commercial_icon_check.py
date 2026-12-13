@@ -31,26 +31,45 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, ".."))
 os.environ.setdefault("FONT_DIR", os.path.abspath(os.path.join(REPO_ROOT, "data", "fonts_free")))
+os.environ.setdefault("OTHER_FONT_DIR", os.path.abspath(os.path.join(REPO_ROOT, "data", "fonts_other")))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import commercial_synth as CS
 import free_fonts
+from ocr_pipe import _finish as _pipe_finish, _polar as _pipe_polar, project_color_crop_u8
 
 S = CS.S
 SYM_NEG = list("○●◎□■◇◆△▲▽▼☆★※×÷±+-=¥〒%&@#【】「」『』（）()[]{}<>|/\\~〜・…〃")
 CIRCLED_NEG = list("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
-DENSE_AUDIT_KANJI = list("稟憑閾監査証憑請求金額承認印鑑欄履歴領収明細決裁統制改竄毀損瑕疵乖離捏造忖度謳締結検収振込口座図回田凹凸大太天個品島器皿鈴鍵箱枠冊枚台件ヶ月")
+DENSE_AUDIT_KANJI = list("恒池田松本盾高中学低済優良可要完未保留承認稟憑閾監査証憑請求金額印鑑欄履歴領収明細決裁統制改竄毀損瑕疵乖離捏造忖度謳締結検収振込口座図回田凹凸大太天個品島器皿鈴鍵箱枠冊枚台件ヶ月無有円")
+PILL_BADGE_TOKENS = [
+    "高", "中", "低", "済", "優", "良", "可", "要", "完", "未",
+    "OK", "NG", "A", "B", "1", "完了", "承認", "保留", "進行中", "未完了", "有", "無",
+]
+SINGLE_CELL_TOKENS = (
+    list("0000123456789OAB高高中低済優良可要完未無有本円恒盾※÷±")
+    + CIRCLED_NEG
+    + ["○", "●", "△", "□", "■", "OK", "NG"]
+)
+FOOTNOTE_PREFIXES = ["※", "÷", "±"] + CIRCLED_NEG
 HARD_NEG_TOKENS = [
     "8個", "12個", "5M", "6,300,000", "MEMO-01", "重要大優先", "図面確認", "凹凸検査",
     "回答済", "有効(不備0)", "¥12,600,000", "全銀API", "APP_01",
     "対象品目", "納品書", "備品管理", "12ヶ月", "4台", "1回", "2回", "3回", "第2回", "1式",
     "1. ○確認済 ●重要指標 △保留 ①承認済 ※備考欄",
     "status=OK", "sha256-6991A4", "elapsed=455.4s", "994,600",
+    "池田恒", "松本恒一", "恒例監査", "稟議証憑", "閾値齟齬", "矛盾確認",
+    "※月次・予算列は合計、進捗率は平均", "※本ファイルはダミーデータです",
+    "※軽減税率対象品目はありません", "累計額 ÷ 年間予算", "±0.5%",
+    "ゼロトラスト", "ゼロ", "ログ保管",
 ]
 
 CYRILLIC_UNLEARNED = list("ДЖИЙЛПФЦЧШЩЪЫЬЭЮЯбвгджийлмпфцчшщъыьэюя")
 GREEK_UNLEARNED = list("ΓΔΘΛΞΠΣΦΨΩγδζηθλξπσφψω")
+HANGUL_UNLEARNED = list("가각간갇갈감갑강개객거건걸검것게겨견결경계고곡곤골공과관광교구국군굳굴궁권귀규균그극근글금급긍기긴길김까깨꺼께꼬꽃꾸꿈끝나낙난남납낭내냥너넉널넓넘넣네녀년념녕노녹논놀농뇌누눈눌느늑늘늙능다단달닭담답당대댁더덕던덜덤덥덩데도독돈돌동돼되두둔둘둠둡둥뒤드득든듣들듬듭듯등라락란람랍랑래랭량러럭런럴럼럽렁레려력련렬렴렵령례로록론롤롬롭롱뢰료룡루룩룬룰룸룹룻류륙률륭르륵른를름릅흥리릭린림립링마막만말맑맘맙망맞매맥맨맹머먹먼멀멈멋멍메며면멸명몇모목몬몰몸몹못몽묘무묵문묻물뭄뭇뭐미민믿밀밉바박반받발밝밤밥방배백뱀뱃뱉버번벌범법벗베벼벽변별병보복본볼봄봅봉뵈부북분불붉붐붓붕붙브블비빅빈빌빔빗빙")
+THAI_UNLEARNED = list("กขคฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ")
+DEVA_UNLEARNED = list("अआइईउऊएऐओऔकखगघचछजझटठडढणतथदधनपफबभमयरलवशषसह")
 
 
 def _load_clean_chars():
@@ -69,6 +88,7 @@ CLEAN_VOCAB_POOL = [c for c in CLEAN_V3_VOCAB if c != "□" and not c.isspace()]
 
 def _discover_script_fonts():
     font_dir = os.environ["FONT_DIR"]
+    other_dir = os.path.abspath(os.environ.get("OTHER_FONT_DIR", os.path.join(REPO_ROOT, "data", "fonts_other")))
     jp, lat, hand_jp = free_fonts.listing(font_dir)
     all_fonts = [p for p, _ in jp] + list(lat)
     cyr_fonts = []
@@ -84,10 +104,20 @@ def _discover_script_fonts():
                 grk_fonts.append(fp)
         except Exception:
             pass
-    return jp, lat, hand_jp, cyr_fonts, grk_fonts
+    other_pools = []
+    if os.path.isdir(other_dir):
+        for fn, chars_list in (
+            ("NotoSansKR_wght.ttf", HANGUL_UNLEARNED),
+            ("NotoSansThai.ttf", THAI_UNLEARNED),
+            ("NotoSansDevanagari.ttf", DEVA_UNLEARNED),
+        ):
+            fp = os.path.join(other_dir, fn)
+            if os.path.isfile(fp) and os.path.abspath(fp).startswith(other_dir):
+                other_pools.append((fn, chars_list, [fp]))
+    return jp, lat, hand_jp, cyr_fonts, grk_fonts, other_pools
 
 
-JP_FONTS, LAT_FONTS, HAND_JP_FONTS, CYR_FONTS, GRK_FONTS = _discover_script_fonts()
+JP_FONTS, LAT_FONTS, HAND_JP_FONTS, CYR_FONTS, GRK_FONTS, OTHER_SCRIPT_POOLS = _discover_script_fonts()
 
 
 def _glyph_ok_any(font_path, s, idx=0):
@@ -202,14 +232,15 @@ _ICON_FAMILIES = [
 _CORE_UI_FAMILIES = [
     "badge_circle", "badge_rrect", "badge_tri", "checkbox_out", "envelope_out",
     "padlock_solid", "padlock_out", "bell_out", "bell_solid", "gear_solid",
-    "gear_out", "magnifier_out", "star_solid", "mini_qr",
+    "gear_out", "magnifier_out", "folder_solid", "user_solid", "user_out",
+    "pin_solid", "star_solid", "mini_qr", "proc_glyph",
 ]
 
 
 def draw_procedural_icon(rng, target_h, ink=0, bg=255, fam=None, keep_square_box=False):
     """Render a crisp supersampled 2D vector icon [target_h, w_out] on bg with stroke contrast ink."""
     if fam is None:
-        fam = str(rng.choice(_CORE_UI_FAMILIES)) if rng.random() < 0.65 else str(rng.choice(_ICON_FAMILIES))
+        fam = str(rng.choice(_CORE_UI_FAMILIES)) if rng.random() < 0.72 else str(rng.choice(_ICON_FAMILIES))
     S_CANVAS = 56
     c = S_CANVAS * 0.5
     pad = int(rng.integers(4, 8))
@@ -270,12 +301,16 @@ def draw_procedural_icon(rng, target_h, ink=0, bg=255, fam=None, keep_square_box
         d.polygon([(lo + sz * 0.18, c + sz * 0.08), (hi - sz * 0.18, c + sz * 0.08), (hi - sz * 0.06, hi - sz * 0.18), (lo + sz * 0.06, hi - sz * 0.18)], fill=in_c)
         d.ellipse([c - sz * 0.10, hi - sz * 0.18, c + sz * 0.10, hi], fill=in_c)
     elif fam == "bell_out":
-        if rng.random() < 0.65:
+        r_b = rng.random()
+        if r_b < 0.45:
             y_bot = hi - sz * float(rng.uniform(0.12, 0.25))
             d.arc([lo + sz * 0.14, lo + sz * 0.04, hi - sz * 0.14, c + sz * 0.12], start=180, end=360, fill=in_c, width=sw)
             d.polygon([(lo + sz * 0.14, c - sz * 0.10), (hi - sz * 0.14, c - sz * 0.10), (hi - sz * 0.05, y_bot), (lo + sz * 0.05, y_bot)], outline=in_c, width=sw)
             if rng.random() < 0.30:
                 d.arc([c - sz * 0.11, y_bot - sz * 0.04, c + sz * 0.11, min(hi, y_bot + sz * 0.14)], start=0, end=180, fill=in_c, width=sw_thin)
+        elif r_b < 0.72:
+            d.arc([lo + sz * 0.16, lo + sz * 0.02, hi - sz * 0.16, c + sz * 0.16], start=180, end=360, fill=in_c, width=sw)
+            d.polygon([(lo + sz * 0.16, c - sz * 0.10), (hi - sz * 0.16, c - sz * 0.10), (hi - sz * 0.05, hi - sz * 0.18), (lo + sz * 0.05, hi - sz * 0.18)], outline=in_c, width=sw)
         else:
             d.arc([lo + sz * 0.20, lo + sz * 0.10, hi - sz * 0.20, c + sz * 0.25], start=180, end=360, fill=in_c, width=sw)
             d.line([(lo + sz * 0.20, c + sz * 0.04), (lo + sz * 0.08, hi - sz * 0.18), (hi - sz * 0.08, hi - sz * 0.18), (hi - sz * 0.20, c + sz * 0.04)], fill=in_c, width=sw, joint="curve")
@@ -483,17 +518,18 @@ def draw_procedural_icon(rng, target_h, ink=0, bg=255, fam=None, keep_square_box
 
 
 def _draw_unlearned_script_patch(rng, target_h, bg=255):
-    """Render an unlearned Cyrillic/Greek word patch using open fonts in FONT_DIR."""
+    """Render an unlearned Cyrillic/Greek/Hangul/Thai/Devanagari patch using open fonts in FONT_DIR / OTHER_FONT_DIR."""
     pool = []
     if CYR_FONTS:
         pool.append(("cyr", CYRILLIC_UNLEARNED, CYR_FONTS))
     if GRK_FONTS:
         pool.append(("grk", GREEK_UNLEARNED, GRK_FONTS))
+    pool.extend(OTHER_SCRIPT_POOLS)
     if not pool:
         return draw_procedural_icon(rng, target_h, ink=int(rng.integers(0, 80)), bg=bg, fam="proc_glyph")
     _, chars_p, f_list = pool[int(rng.integers(len(pool)))]
     fp = str(rng.choice(f_list))
-    txt = "".join(rng.choice(chars_p, int(rng.integers(2, 7))))
+    txt = "".join(rng.choice(chars_p, int(rng.integers(1, 6))))
     fs = int(rng.integers(22, 36))
     ft = S.font(fp, 0, fs)
     im = Image.new("L", (int(fs * len(txt) * 1.6) + 20, fs * 2 + 12), int(bg))
@@ -508,35 +544,177 @@ def _draw_unlearned_script_patch(rng, target_h, bg=255):
     return cv2.resize(patch, (w_out, int(target_h)), interpolation=cv2.INTER_AREA)
 
 
-def _render_text_patch(rng, s, H=32):
+def _render_text_patch(rng, s, H=32, fs_range=(14, 38), pad_y_frac=None):
     jf = _pick_font_for(rng, s)
     lf = None
     if LAT_FONTS and rng.random() < 0.35:
         lf_c = str(rng.choice(LAT_FONTS))
         if _glyph_ok_any(lf_c, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-/", 0):
             lf = lf_c
-    fs = int(rng.integers(14, 38))
+    fs = int(rng.integers(fs_range[0], fs_range[1]))
     track = int(rng.choice([0, 0, 0, 1, 2]))
-    pad_l, pad_r = int(rng.integers(2, fs)), int(rng.integers(2, fs))
+    pad_l, pad_r = int(rng.integers(2, max(3, fs))), int(rng.integers(2, max(3, fs)))
     est = int(fs * (len(s) + 3) * 1.2) + pad_l + pad_r + track * len(s)
-    im = Image.new("L", (max(32, est), fs * 3), 255)
+    im = Image.new("L", (max(32, est), max(36, fs * 3)), 255)
     d = ImageDraw.Draw(im)
-    y0 = fs
+    y0 = max(6, fs)
     _, x1 = S.draw_line(rng, d, pad_l, y0, s, fs, jf, lf, 0, track)
     a = np.asarray(im, dtype=np.uint8)
     sub = a[:, :min(a.shape[1], int(x1) + pad_r)]
     ys, xs = np.where(sub < 220)
     if len(ys) < 4:
         return None
-    py = max(2, int(rng.uniform(0.06, 0.24) * fs))
+    py = max(2, int((pad_y_frac if pad_y_frac is not None else rng.uniform(0.06, 0.24)) * fs))
     ya, yb = max(0, int(ys.min()) - py), min(sub.shape[0], int(ys.max()) + 1 + py)
-    xa = max(0, int(xs.min()) - int(rng.integers(0, 3)))
-    xb = min(sub.shape[1], int(xs.max()) + 1 + int(rng.integers(0, 3)))
+    xa = max(0, int(xs.min()) - int(rng.integers(0, 8)))
+    xb = min(sub.shape[1], int(xs.max()) + 1 + int(rng.integers(0, 8)))
     cropped = sub[ya:yb, xa:xb]
     if cropped.shape[0] < 6 or cropped.shape[1] < 6:
         return None
     nw = max(12, int(round(cropped.shape[1] * float(H) / cropped.shape[0])))
     return cv2.resize(cropped, (nw, H), interpolation=cv2.INTER_AREA if cropped.shape[0] >= H else cv2.INTER_CUBIC)
+
+
+_PILL_PASTEL_PALETTES = [
+    # (fill_rgb, text_rgb, border_rgb)
+    ((254, 226, 226), (153, 27, 27), (235, 175, 175)),   # red/pink pastel (高)
+    ((254, 242, 199), (145, 64, 13), (235, 200, 145)),   # amber pastel (中)
+    ((223, 241, 254), (7, 88, 133), (160, 195, 225)),    # sky pastel (低)
+    ((220, 250, 232), (20, 108, 52), (165, 220, 175)),   # mint pastel (済/完)
+    ((242, 228, 254), (96, 36, 148), (205, 170, 228)),   # lavender pastel
+    ((235, 238, 244), (36, 44, 58), (185, 192, 204)),    # neutral gray pill
+]
+_PILL_SOLID_PALETTES = [
+    ((198, 38, 34), (252, 252, 252), (140, 24, 22)),
+    ((26, 138, 64), (252, 252, 252), (18, 98, 44)),
+    ((22, 46, 108), (252, 252, 252), (14, 30, 72)),
+    ((218, 108, 18), (252, 252, 252), (168, 76, 10)),
+    ((124, 46, 168), (252, 252, 252), (88, 30, 120)),
+    ((20, 40, 105), (248, 224, 38), (12, 24, 68)),
+]
+
+
+def _render_pill_badge_patch(rng, max_w=288):
+    """Render single/short kanji & ASCII inside colored/pastel rounded-rect or capsule pill + border,
+    processed through production project_color_crop_u8 / _polar(..., 'color') so IconSegNet learns
+    colored pill borders containing learned text are NOT icons (target=0.0)."""
+    tok = str(rng.choice(PILL_BADGE_TOKENS))
+    jf = _pick_font_for(rng, tok)
+    fs = int(rng.integers(12, 28))
+    ft = S.font(jf[0], jf[1], fs) if isinstance(jf, tuple) else S.font(jf, 0, fs)
+
+    if rng.random() < 0.72:
+        fill_rgb, txt_rgb, bd_rgb = _PILL_PASTEL_PALETTES[int(rng.integers(len(_PILL_PASTEL_PALETTES)))]
+        if rng.random() < 0.35:
+            # Random pastel variant
+            fill_rgb = tuple(int(v) for v in rng.integers(196, 255, 3))
+            txt_rgb = tuple(int(v) for v in rng.integers(10, 115, 3))
+            bd_rgb = tuple(max(0, c - int(rng.integers(25, 60))) for c in fill_rgb)
+    else:
+        fill_rgb, txt_rgb, bd_rgb = _PILL_SOLID_PALETTES[int(rng.integers(len(_PILL_SOLID_PALETTES)))]
+
+    page_bg = (250, 246, 244) if rng.random() < 0.6 else (234, 243, 254)
+    tmp = Image.new("RGB", (max(48, fs * (len(tok) + 3)), fs * 3), page_bg)
+    dt = ImageDraw.Draw(tmp)
+    bbox = dt.textbbox((10, fs), tok, font=ft)
+    tw = max(8, bbox[2] - bbox[0])
+    th = max(8, bbox[3] - bbox[1])
+
+    pad_px = int(rng.integers(4, max(6, int(0.55 * fs))))
+    pad_py = int(rng.integers(3, max(5, int(0.35 * fs))))
+    pw = max(tw + 2 * pad_px, int(th * (1.25 if len(tok) == 1 else 1.5)))
+    ph = th + 2 * pad_py
+    outer_m = int(rng.integers(4, 14))
+    cw, ch = pw + 2 * outer_m, ph + 2 * outer_m
+    im = Image.new("RGB", (cw, ch), page_bg)
+    d = ImageDraw.Draw(im)
+
+    is_capsule = bool(rng.random() < 0.50)
+    rad = max(3, ph // 2) if is_capsule else int(rng.choice([0, 3, 4, 6, 8, min(10, max(4, ph // 3))]))
+    bd_w = int(rng.choice([0, 1, 1, 2, 3]))
+    d.rounded_rectangle(
+        [outer_m, outer_m, outer_m + pw, outer_m + ph],
+        radius=rad,
+        fill=fill_rgb,
+        outline=(bd_rgb if bd_w > 0 else None),
+        width=bd_w,
+    )
+    tx = outer_m + (pw - tw) * 0.5 - (bbox[0] - 10)
+    ty = outer_m + (ph - th) * 0.5 - (bbox[1] - fs)
+    d.text((tx, ty), tok, font=ft, fill=txt_rgb)
+
+    rgb = np.asarray(im, dtype=np.uint8)
+    bgr = rgb[:, :, ::-1].copy()
+
+    # Vary crop framing: full pill with margin vs tight/slightly clipped pill border matching d4_clean
+    mode = rng.random()
+    if mode < 0.45:
+        c_bgr = bgr
+    elif mode < 0.80:
+        mx = max(0, outer_m - int(rng.integers(0, 4)))
+        my = max(0, outer_m - int(rng.integers(0, 4)))
+        c_bgr = bgr[my : ch - my, mx : cw - mx]
+    else:
+        # Tight text-centered crop touching/clipping pill top/bottom border
+        pad_c = int(rng.integers(1, 5))
+        y0 = max(0, outer_m + pad_py - pad_c)
+        y1 = min(ch, outer_m + ph - pad_py + pad_c)
+        x0 = max(0, outer_m + pad_px // 2 - pad_c)
+        x1 = min(cw, outer_m + pw - pad_px // 2 + pad_c)
+        c_bgr = bgr[y0:y1, x0:x1]
+
+    if c_bgr.shape[0] < 8 or c_bgr.shape[1] < 8:
+        c_bgr = bgr
+    g_crop = cv2.cvtColor(c_bgr, cv2.COLOR_BGR2GRAY)
+    if rng.random() < 0.20:
+        out = _pipe_finish(_pipe_polar(g_crop, "color"), trim_v=float(np.median(g_crop)) < 165.0)
+    else:
+        proj_u8, trim_v, skip = project_color_crop_u8(c_bgr, g_crop, pol="color")
+        if skip or proj_u8 is None:
+            out = _pipe_finish(_pipe_polar(g_crop, "color"), trim_v=float(np.median(g_crop)) < 165.0)
+        else:
+            out = _pipe_finish(proj_u8, trim_v=trim_v)
+    if out.shape[1] > max_w:
+        out = cv2.resize(out, (max_w, 32), interpolation=cv2.INTER_AREA)
+    return _apply_degradations(rng, out, allow_seal=False, allow_lowres=True)
+
+
+def _render_single_cell_patch(rng, max_w=288):
+    """Render single digits ('0','3','4','8',...), symbols ('※','÷','±','①..⑳'), or single kanji
+    centered in narrow/padded table cells (matching k=463 '0' in 26x32px) as target=0.0."""
+    tok = str(rng.choice(SINGLE_CELL_TOKENS))
+    jf = _pick_font_for(rng, tok)
+    fs = int(rng.integers(9, 28))
+    ft = S.font(jf[0], jf[1], fs) if isinstance(jf, tuple) else S.font(jf, 0, fs)
+    im = Image.new("L", (fs * 4, fs * 4), 255)
+    d = ImageDraw.Draw(im)
+    d.text((fs, fs), tok, font=ft, fill=0)
+    arr = np.asarray(im, dtype=np.uint8)
+    ys, xs = np.where(arr < 220)
+    if len(ys) < 4:
+        return None
+    gy0, gy1 = int(ys.min()), int(ys.max()) + 1
+    gx0, gx1 = int(xs.min()), int(xs.max()) + 1
+    gh, gw = gy1 - gy0, gx1 - gx0
+    # Cell-style padding (often taller vertical margin so small glyph sits centered in 24..36px)
+    py_t = int(rng.integers(max(2, int(0.15 * gh)), max(5, int(0.85 * gh))))
+    py_b = int(rng.integers(max(2, int(0.15 * gh)), max(5, int(0.85 * gh))))
+    px_l = int(rng.integers(max(2, int(0.20 * gw)), max(5, int(0.95 * gw))))
+    px_r = int(rng.integers(max(2, int(0.20 * gw)), max(5, int(0.95 * gw))))
+    sub = arr[max(0, gy0 - py_t):min(arr.shape[0], gy1 + py_b), max(0, gx0 - px_l):min(arr.shape[1], gx1 + px_r)].copy()
+    if sub.shape[0] < 6 or sub.shape[1] < 4:
+        return None
+    if rng.random() < 0.25:
+        bd = int(rng.integers(150, 218))
+        if rng.random() < 0.5:
+            sub[0, :] = bd
+            sub[-1, :] = bd
+        else:
+            sub[:, 0] = bd
+            sub[:, -1] = bd
+    nw = int(np.clip(round(sub.shape[1] * 32.0 / max(sub.shape[0], 1)), 16, max_w))
+    out = cv2.resize(sub, (nw, 32), interpolation=cv2.INTER_AREA if sub.shape[0] >= 32 else cv2.INTER_CUBIC)
+    return _apply_degradations(rng, out, allow_seal=False, allow_lowres=True)
 
 
 def _apply_degradations(rng, a, allow_seal=False, allow_lowres=True):
@@ -576,30 +754,34 @@ def _apply_degradations(rng, a, allow_seal=False, allow_lowres=True):
 
 def _hard_neg_text(rng):
     k = rng.random()
-    if k < 0.16:
+    if k < 0.18:
         return str(rng.choice(HARD_NEG_TOKENS))
-    if k < 0.34:
-        # Enclosed circled numerals & learned geometric symbols in natural audit contexts
-        c1 = str(rng.choice(CIRCLED_NEG + SYM_NEG))
-        if rng.random() < 0.45:
+    if k < 0.36:
+        # Leading footnote symbols ('※', '÷', '±', '①'..'⑳') and inline symbols
+        c1 = str(rng.choice(FOOTNOTE_PREFIXES if rng.random() < 0.65 else (CIRCLED_NEG + SYM_NEG)))
+        if rng.random() < 0.28:
             return c1
-        w = CS.jp_word_clean(rng)
-        return f"{c1} {w}" if rng.random() < 0.5 else f"{w} {c1}"
-    if k < 0.52:
-        # Dense Kanji & audit OOV phrases
+        w = CS.jp_word_clean(rng) if rng.random() < 0.6 else CS.rand_line_clean(rng, max_chars=20)
+        if c1 in ("÷", "±") and rng.random() < 0.55:
+            return f"{CS.jp_word_clean(rng)} {c1} {CS.jp_word_clean(rng)}"
+        return f"{c1}{w}" if rng.random() < 0.55 else f"{c1} {w}"
+    if k < 0.56:
+        # Dense Kanji & audit OOV phrases ('恒', '池田恒', '稟', '憑', '閾', '齟', '齬', '盾', etc.)
+        if rng.random() < 0.35:
+            return str(rng.choice(["池田恒", "松本恒一", "恒例点検", "池田 恒", "稟議閾値", "証憑齟齬", "矛盾解消", "ゼロトラスト", "ゼロ"]))
         n_k = int(rng.integers(1, 8))
         s = "".join(rng.choice(DENSE_AUDIT_KANJI, n_k))
         if rng.random() < 0.4:
             s = s + str(rng.choice(["書", "確認", "欄", "済", " 01", " ¥12,000"]))
         return s
-    if k < 0.68:
+    if k < 0.70:
         # Dense Kanji from full 3,459 CLEAN_V3_VOCAB
         return "".join(rng.choice(CLEAN_VOCAB_POOL, int(rng.integers(2, 10))))
-    if k < 0.84:
+    if k < 0.85:
         # Realistic audit codes / amounts / short tokens / symbols
         return CS.rand_line_clean(rng, max_chars=28)
     # Single or 2-3 symbol/kanji short tokens
-    s1 = str(rng.choice(SYM_NEG + CIRCLED_NEG + DENSE_AUDIT_KANJI[:29] + ["1", "0", "8", "A", "B", "済", "印", "有", "無"]))
+    s1 = str(rng.choice(SYM_NEG + CIRCLED_NEG + DENSE_AUDIT_KANJI[:32] + ["1", "0", "8", "A", "B", "済", "印", "有", "無", "高", "中", "低", "恒", "※", "÷"]))
     return s1 if rng.random() < 0.6 else f"{s1}{str(rng.choice(SYM_NEG[:18]))}"
 
 
@@ -644,10 +826,31 @@ def sample_icon_seg(rng, max_w=288):
     p = rng.random()
     boxes = []
 
-    if p < 0.38:
-        # Pure learned text (CS clean + hard negatives + condensed ITGC log lines + ruled totals)
+    if p < 0.46:
+        # Pure learned text (pill badges + single cells + footnotes/dense kanji 9-15px + condensed logs + CS clean)
+        img = None
         for _ in range(10):
-            if rng.random() < 0.24:
+            rk = rng.random()
+            if rk < 0.28:
+                a = _render_pill_badge_patch(rng, max_w=max_w)
+            elif rk < 0.50:
+                a = _render_single_cell_patch(rng, max_w=max_w)
+            elif rk < 0.68:
+                # Leading footnote symbol lines ('※', '÷', '±', '①'..'⑳') & dense kanji at 9-15px and normal sizes
+                r_fn = rng.random()
+                if r_fn < 0.45:
+                    pre = str(rng.choice(FOOTNOTE_PREFIXES))
+                    tail = CS.jp_word_clean(rng) if rng.random() < 0.55 else CS.rand_line_clean(rng, max_chars=18)
+                    txt = f"{pre}{tail}" if rng.random() < 0.65 else f"{pre} {tail}"
+                    if pre in ("÷", "±") and rng.random() < 0.5:
+                        txt = f"{CS.jp_word_clean(rng)} {pre} {CS.jp_word_clean(rng)}"
+                else:
+                    txt = str(rng.choice(["池田恒", "松本恒一", "恒例監査", "稟議証憑", "閾値齟齬", "盾確認", "ゼロトラスト"])) if rng.random() < 0.5 else "".join(rng.choice(DENSE_AUDIT_KANJI, int(rng.integers(2, 7))))
+                is_sm = bool(rng.random() < 0.50)
+                a = _render_text_patch(rng, txt, H=32, fs_range=(9, 16) if is_sm else (16, 36))
+                if a is not None:
+                    a = _apply_degradations(rng, a, allow_seal=False, allow_lowres=True)
+            elif rk < 0.80:
                 d_n = int(rng.integers(1, 29))
                 h_n = int(rng.integers(1, 9))
                 b_n = int(rng.integers(1000000, 99999999999))
@@ -662,36 +865,34 @@ def sample_icon_seg(rng, max_w=288):
                 s0 = int(rng.integers(0, max(1, len(full_log) - seg_len + 1)))
                 txt = full_log[s0 : s0 + seg_len].strip() or full_log[:seg_len]
                 a = _render_text_patch(rng, txt, H=32)
-                if a is None:
-                    continue
-                fx = float(rng.uniform(0.38, 0.76))
-                nw = min(max_w, max(24, int(round(a.shape[1] * fx))))
-                a = cv2.resize(a, (nw, 32), interpolation=cv2.INTER_AREA)
-                a = _apply_degradations(rng, a, allow_seal=False, allow_lowres=True)
-            elif rng.random() < 0.75:
+                if a is not None:
+                    fx = float(rng.uniform(0.38, 0.76))
+                    nw = min(max_w, max(24, int(round(a.shape[1] * fx))))
+                    a = cv2.resize(a, (nw, 32), interpolation=cv2.INTER_AREA)
+                    a = _apply_degradations(rng, a, allow_seal=False, allow_lowres=True)
+            elif rk < 0.92:
                 txt = _hard_neg_text(rng) if rng.random() < 0.72 else CS.rand_line_clean(rng, max_chars=22)
                 a = _render_text_patch(rng, txt, H=32)
-                if a is None:
-                    continue
-                if rng.random() < 0.14:
-                    a = a.copy()
-                    for yy in (int(rng.integers(0, 5)), int(rng.integers(27, 32))):
-                        if rng.random() < 0.65:
-                            cv2.line(a, (0, yy), (a.shape[1], yy), int(rng.integers(20, 120)), 1)
-                a = _apply_degradations(rng, a, allow_seal=True, allow_lowres=True)
+                if a is not None:
+                    if rng.random() < 0.14:
+                        a = a.copy()
+                        for yy in (int(rng.integers(0, 5)), int(rng.integers(27, 32))):
+                            if rng.random() < 0.65:
+                                cv2.line(a, (0, yy), (a.shape[1], yy), int(rng.integers(20, 120)), 1)
+                    a = _apply_degradations(rng, a, allow_seal=True, allow_lowres=True)
             else:
                 a, _ = CS.line_sample_clean(rng, max_w=min(384, max_w), max_chars=22)
-            if 12 <= a.shape[1] <= max_w:
+            if a is not None and 12 <= a.shape[1] <= max_w:
                 img = a
                 break
-        else:
+        if img is None:
             img, _ = CS.line_sample_clean(rng, max_w=min(384, max_w), max_chars=22)
         cls_kind = "neg_text"
-    elif p < 0.50:
+    elif p < 0.55:
         # Non-text structural noise / ruled lines / bleed-through (must also be target=0)
         img = _pure_neg_noise(rng)[:, :max_w]
         cls_kind = "neg_noise"
-    elif p < 0.85:
+    elif p < 0.83:
         # Mixed text + 1..3 inline icons (leading / middle / trailing / multi with tight kerning)
         t_left = CS.rand_line_clean(rng, max_chars=int(rng.integers(1, 6))) if rng.random() < 0.72 else ""
         t_right = CS.rand_line_clean(rng, max_chars=int(rng.integers(1, 7))) if rng.random() < 0.78 else ""
@@ -705,7 +906,7 @@ def sample_icon_seg(rng, max_w=288):
         n_ic = int(rng.choice([1, 1, 2, 2, 3]))
         for ii in range(n_ic):
             keep_sq = bool(rng.random() < 0.55)
-            ih = int(rng.integers(18, 28)) if keep_sq else int(rng.integers(14, 29))
+            ih = int(rng.integers(17, 28)) if keep_sq else int(rng.integers(14, 29))
             ic_ink = int(rng.integers(0, 105)) if rng.random() < 0.85 else int(rng.integers(105, 138))
             ic_p = _draw_unlearned_script_patch(rng, ih, bg=255) if rng.random() < 0.14 else draw_procedural_icon(rng, ih, ink=ic_ink, bg=255, keep_square_box=keep_sq)
             rem_h = max(1, 32 - ic_p.shape[0])
@@ -719,14 +920,14 @@ def sample_icon_seg(rng, max_w=288):
             pr = _render_text_patch(rng, t_right, H=32)
             if pr is not None:
                 if parts and parts[-1][0] == "ic":
-                    g_tr = int(rng.integers(1, 5)) if rng.random() < 0.50 else int(rng.integers(1, 9))
+                    g_tr = int(rng.integers(1, 5)) if rng.random() < 0.55 else int(rng.integers(1, 9))
                     parts.append(("gap", np.full((32, g_tr), 255, np.uint8)))
                 parts.append(("txt", pr))
         if not any(k == "ic" for k, _ in parts):
             ic_32 = cv2.copyMakeBorder(draw_procedural_icon(rng, 22, ink=0, bg=255), 5, 5, 2, 2, cv2.BORDER_CONSTANT, value=255)[:32]
             parts = [("ic", ic_32)]
         # Stitch left->right
-        pad_start = int(rng.integers(2, 10))
+        pad_start = int(rng.integers(1, 10))
         stitched = [np.full((32, pad_start), 255, np.uint8)]
         x_cur = pad_start
         for kind_p, patch in parts:
@@ -735,10 +936,10 @@ def sample_icon_seg(rng, max_w=288):
             stitched.append(patch)
             x_cur += patch.shape[1]
             if kind_p == "txt":
-                g_w = int(rng.integers(1, 5)) if rng.random() < 0.50 else int(rng.integers(1, 9))
+                g_w = int(rng.integers(1, 5)) if rng.random() < 0.55 else int(rng.integers(1, 9))
                 stitched.append(np.full((32, g_w), 255, np.uint8))
                 x_cur += g_w
-        stitched.append(np.full((32, int(rng.integers(2, 10))), 255, np.uint8))
+        stitched.append(np.full((32, int(rng.integers(1, 10))), 255, np.uint8))
         img = np.concatenate(stitched, axis=1)
         if img.shape[1] > max_w:
             ic_mid = (boxes[0][0] + boxes[0][1]) // 2 if boxes else (max_w // 2)
@@ -748,15 +949,15 @@ def sample_icon_seg(rng, max_w=288):
         img = _apply_degradations(rng, img, allow_seal=False, allow_lowres=True)
         cls_kind = "mixed"
     else:
-        # Standalone icon(s) crop [32, W]
+        # Standalone icon(s) crop [32, W] (including tight margins down to 1..4px)
         n_ic = int(rng.choice([1, 1, 1, 2, 3]))
-        pad_l = int(rng.integers(2, 16))
-        pad_r = int(rng.integers(2, 16))
+        pad_l = int(rng.integers(1, 15))
+        pad_r = int(rng.integers(1, 15))
         stitched = [np.full((32, pad_l), 255, np.uint8)]
         x_cur = pad_l
         for ii in range(n_ic):
             keep_sq = bool(rng.random() < 0.50)
-            ih = int(rng.integers(18, 33))
+            ih = int(rng.integers(16, 33))
             ic_ink = int(rng.integers(0, 105)) if rng.random() < 0.85 else int(rng.integers(105, 138))
             ic_p = _draw_unlearned_script_patch(rng, ih, bg=255) if rng.random() < 0.16 else draw_procedural_icon(rng, ih, ink=ic_ink, bg=255, keep_square_box=keep_sq)
             pad_t = 0 if ih >= 32 else int(rng.integers(0, max(1, 33 - ih)))
@@ -766,7 +967,7 @@ def sample_icon_seg(rng, max_w=288):
             stitched.append(ic_32)
             x_cur += ic_32.shape[1]
             if ii + 1 < n_ic:
-                gw = int(rng.integers(4, 20))
+                gw = int(rng.integers(3, 18))
                 stitched.append(np.full((32, gw), 255, np.uint8))
                 x_cur += gw
         stitched.append(np.full((32, pad_r), 255, np.uint8))
@@ -783,7 +984,7 @@ def sample_icon_seg(rng, max_w=288):
     W = img.shape[1]
     t4 = max(1, (W + 3) // 4)
     tgt = np.zeros(t4, dtype=np.float32)
-    base_w = 2.7 if cls_kind == "neg_text" else (2.0 if cls_kind == "neg_noise" else 1.2)
+    base_w = 2.8 if cls_kind == "neg_text" else (2.2 if cls_kind == "mixed" else (2.0 if cls_kind == "neg_noise" else 1.4))
     wgt = np.full(t4, base_w, dtype=np.float32)
     for x0, x1 in boxes:
         if x0 >= W or x1 <= 0:
@@ -794,7 +995,7 @@ def sample_icon_seg(rng, max_w=288):
         if f1 <= f0:
             f1 = min(t4, f0 + 1)
         tgt[f0:f1] = 1.0
-        wgt[f0:f1] = 1.85
+        wgt[f0:f1] = 2.0
         if 0 < f0 < t4:
             wgt[f0 - 1] = min(wgt[f0 - 1], 0.35)
         if f1 < t4:
@@ -1016,7 +1217,7 @@ def train_and_merge(out_dir, steps=6000, bs=96, width=0.75, workers=0):
     torch.set_num_threads(6 if workers > 0 else min(12, os.cpu_count() or 4))
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     net = IconSegNet(width).to(dev)
-    print(f"IconSegNet params: {sum(p.numel() for p in net.parameters()):,} | dev={dev} | CYR={len(CYR_FONTS)} GRK={len(GRK_FONTS)}", flush=True)
+    print(f"IconSegNet params: {sum(p.numel() for p in net.parameters()):,} | dev={dev} | CYR={len(CYR_FONTS)} GRK={len(GRK_FONTS)} OTHER={len(OTHER_SCRIPT_POOLS)}", flush=True)
 
     rng_v = np.random.default_rng(202612)
     val_items = [sample_icon_seg(rng_v) for _ in range(900)]
