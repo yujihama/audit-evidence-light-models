@@ -58,12 +58,24 @@ def _dark_band_lines(sm, p0_map, line_len):
         dh[max(0, by + bh - 2):by + bh, bx:bx + bw] = True
         dv[by:by + bh, bx:min(sw, bx + 2)] = True
         dv[by:by + bh, max(0, bx + bw - 2):bx + bw] = True
-        # 帯内部の白抜き縦区切り線
-        inv_b = (sub >= 145).astype(np.uint8) * 255
-        v_white = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 1), np.uint8)) > 0
-        # 文字ストロークと区別するため幅 <= 4px の細い縦線のみ採用
-        v_thick = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 5), np.uint8)) > 0
-        dv[by:by + bh, bx:bx + bw] |= (v_white & ~v_thick)
+        # 帯内部の白抜き縦区切り線(2x縮小では1px白線が中間輝度になるため帯内部の適応閾値＋高さ比で判定)
+        if bh >= 8:
+            sub_in = sub[2:-2, :]
+            bg_med = float(np.median(sub))
+            div_thr = min(145.0, max(98.0, bg_med + 34.0))
+            inv_in = (sub_in >= div_thr).astype(np.uint8) * 255
+            k_h = max(6, int(0.75 * max(1, bh - 4)))
+            v_white = cv2.morphologyEx(inv_in, cv2.MORPH_OPEN, np.ones((k_h, 1), np.uint8)) > 0
+            # 文字ストロークと区別するため幅 <= 4px の細い縦線のみ採用
+            v_thick = cv2.morphologyEx(inv_in, cv2.MORPH_OPEN, np.ones((k_h, 5), np.uint8)) > 0
+            v_div = (v_white & ~v_thick).any(0)
+            if v_div.any():
+                dv[by:by + bh, bx:bx + bw][:, v_div] = True
+        else:
+            inv_b = (sub >= 145).astype(np.uint8) * 255
+            v_white = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 1), np.uint8)) > 0
+            v_thick = cv2.morphologyEx(inv_b, cv2.MORPH_OPEN, np.ones((max(6, int(0.65 * bh)), 5), np.uint8)) > 0
+            dv[by:by + bh, bx:bx + bw] |= (v_white & ~v_thick)
     if not any_ok:
         return None, None, None
     return mask_interior, dh, dv
@@ -431,6 +443,75 @@ class TableFinder:
                 kept = sorted(set(kept + extra_x))
         return kept if len(kept) >= 3 else xs
 
+    def _dark_banner_vdiv(self, ya, yb, x_2x, xl0, xr1):
+        """濃色帯内部の列境界を判定する。True=白抜き区切り線あり(分割)、False=濃色帯内で区切り無し(結合)、None=濃色帯ではない。"""
+        if self._dark_int is None or yb <= ya:
+            return None
+        sh, sw = self._dark_int.shape
+        y0, y1 = max(0, ya), min(sh, yb)
+        x_l0, x_m, x_r1 = max(0, xl0), min(sw, max(0, x_2x)), min(sw, xr1)
+        if y1 <= y0 or x_m <= x_l0 or x_r1 <= x_m:
+            return None
+        if float(self._dark_int[y0:y1, x_l0:x_m].mean()) < 0.45 or float(self._dark_int[y0:y1, x_m:x_r1].mean()) < 0.45:
+            return None
+        mx0, mx1 = max(0, x_m - 4), min(sw, x_m + 5)
+        if self._dv_band is not None and float(self._dv_band[y0:y1, mx0:mx1].max(1).mean()) >= 0.45:
+            return True
+        bx0, bx1 = max(0, x_l0 + 2), min(sw, x_r1 - 2)
+        if bx1 > bx0 and mx1 - mx0 >= 3:
+            bg_d = float(np.median(self._small[y0:y1, bx0:bx1]))
+            if bg_d < 115.0:
+                strip = self._small[y0:y1, mx0:mx1]
+                col_white = (strip >= bg_d + 24.0).mean(0)
+                if float(col_white.max()) >= 0.72 and min(float(strip[:, 0].mean()), float(strip[:, -1].mean())) < bg_d + 20.0:
+                    return True
+        return False
+
+    def _has_faint_rule_or_step(self, axis, coord_2x, p_val, solid_frac, seg0, seg1):
+        """淡色グレー罫線や配色境界段差が物理的に存在するかを _small 輝度勾配と TableNet 確率から判定する。"""
+        if solid_frac < 0.45 or seg1 <= seg0:
+            return False
+        sm = self._small
+        if axis == 1:
+            s0, s1 = max(0, seg0), min(sm.shape[0], seg1)
+            b0, b1 = max(0, coord_2x - 6), min(sm.shape[1], coord_2x + 7)
+            if s1 <= s0 or b1 <= b0:
+                return False
+            strip = sm[s0:s1, b0:b1].astype(np.float32)
+        else:
+            s0, s1 = max(0, seg0), min(sm.shape[1], seg1)
+            b0, b1 = max(0, coord_2x - 6), min(sm.shape[0], coord_2x + 7)
+            if s1 <= s0 or b1 <= b0:
+                return False
+            strip = sm[b0:b1, s0:s1].T.astype(np.float32)
+        l_seg, w_st = strip.shape
+        ctr = min(w_st - 1, max(0, coord_2x - b0))
+        in0, in1 = max(0, ctr - 4), min(w_st, ctr + 5)
+        b_in = strip[:, in0:in1]
+        d_prof = b_in.max(1) - b_in.min(1)
+        if solid_frac >= 0.75 and p_val >= 0.68 and float((d_prof >= 1.8).mean()) >= 0.75:
+            return True
+        if l_seg < 6 or w_st < 5:
+            return False
+        k0, k1 = max(2, ctr - 3), min(w_st - 2, ctr + 4)
+        for k in range(k0, k1):
+            prof = strip[:, k]
+            if float(np.percentile(prof, 90) - np.percentile(prof, 10)) > 24.0:
+                continue
+            l_sh = strip[:, k - 2]
+            r_sh = strip[:, k + 2]
+            dip = np.minimum(l_sh, r_sh) - prof
+            if float((dip >= 4.5).mean()) >= 0.80:
+                return True
+            step = np.abs(l_sh - r_sh)
+            if float((step >= 12.0).mean()) >= 0.80 and float((dip >= 2.5).mean()) >= 0.65:
+                return True
+            if (float((step >= 14.0).mean()) >= 0.85
+                    and float(np.percentile(l_sh, 90) - np.percentile(l_sh, 10)) <= 20.0
+                    and float(np.percentile(r_sh, 90) - np.percentile(r_sh, 10)) <= 20.0):
+                return True
+        return False
+
     def _find(self, g, long_side=None):
         sc = getattr(self, "_scache", None)
         if sc is not None and sc[0] is g and sc[3]: self._scache = None; self._noisy = False; return []
@@ -442,10 +523,12 @@ class TableFinder:
             if pmax < self.th_reg and cv2.countNonZero(b) < 4 * self.line_len: self._noisy = False; return []
             b01 = (b > 0).astype(np.uint8); nb = cv2.filter2D(b01, cv2.CV_8U, _K3, borderType=cv2.BORDER_CONSTANT); self._noise = float(np.count_nonzero((b01 > 0) & (nb <= 2))) / b01.size
             self._noisy = self.soft and self._noise > self.noise_th; self._bin = (b01 > 0) & (nb >= self.speck)
+            self._dark_int = None; self._dv_band = None
             if self._noisy: self._hl, self._vl = self._soft(b); self._bin = (b01 > 0) & (nb >= 4)
             elif self.soft_all: self._hl, self._vl = self._soft(b, frac=self.soft_frac)
             else:
                 dark_int, dh_band, dv_band = _dark_band_lines(self._small, P[0], self.line_len)
+                self._dark_int = dark_int; self._dv_band = dv_band
                 bf_ = (b > 0).astype(np.float32)
                 b_clean = np.where(cv2.blur(bf_, (9, 9)) >= 0.65, 0, b).astype(np.uint8)
                 if dark_int is not None:
@@ -547,26 +630,39 @@ class TableFinder:
                 a0, a1 = ys[r], ys[r + 1]; s0 = int(a0 + 0.25 * (a1 - a0)); s1 = max(int(a1 - 0.25 * (a1 - a0)), s0 + 1)
                 for c in range(nc - 1):
                     x = xs[c + 1]
+                    db_state = self._dark_banner_vdiv(2 * s0, 2 * s1, 2 * x, 2 * xs[c], 2 * xs[c + 2])
+                    if db_state is False:
+                        par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
+                    if db_state is True:
+                        continue
                     if self.lines and self._vl[2 * s0:2 * s1, max(2 * x - 3, 0):2 * x + 4].max(1).mean() >= 0.5: continue
+                    p2 = float(P[2, s0:s1, max(x - 1, 0):x + 2].max(1).mean())
                     if cid and self.lines and y_all1 > y_all0:
                         col_solid = float(self._vl[y_all0:y_all1, max(2 * x - 3, 0):2 * x + 4].max(1).mean())
-                        col_bin = float(self._bin[y_all0:y_all1, max(2 * x - 2, 0):2 * x + 3].max(1).mean())
-                        seg_ink = float(self._bin[2 * s0:2 * s1, max(2 * x - 2, 0):2 * x + 3].max(1).mean()) if 2 * s1 > 2 * s0 else 1.0
-                        if col_solid >= 0.45 and col_bin >= 0.42 and seg_ink <= 0.08:
-                            par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
-                    if P[2, s0:s1, max(x - 1, 0):x + 2].max(1).mean() < tmc: par[fd(r * nc + c)] = fd(r * nc + c + 1)
+                        if col_solid >= 0.45:
+                            if self._has_faint_rule_or_step(1, 2 * x, p2, col_solid, 2 * s0, 2 * s1):
+                                continue
+                            col_bin = float(self._bin[y_all0:y_all1, max(2 * x - 2, 0):2 * x + 3].max(1).mean())
+                            seg_ink = float(self._bin[2 * s0:2 * s1, max(2 * x - 2, 0):2 * x + 3].max(1).mean()) if 2 * s1 > 2 * s0 else 1.0
+                            if col_bin >= 0.42 and seg_ink <= 0.08:
+                                par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
+                    if p2 < tmc: par[fd(r * nc + c)] = fd(r * nc + c + 1)
             for c in range(nc):
                 b0, b1 = xs[c], xs[c + 1]; s0 = int(b0 + 0.25 * (b1 - b0)); s1 = max(int(b1 - 0.25 * (b1 - b0)), s0 + 1)
                 for r in range(nr - 1):
                     y = ys[r + 1]
                     if self.lines and self._hl[max(2 * y - 3, 0):2 * y + 4, 2 * s0:2 * s1].max(0).mean() >= 0.5: continue
+                    p1 = float(P[1, max(y - 1, 0):y + 2, s0:s1].max(0).mean())
                     if cid and self.lines and x_all1 > x_all0:
                         row_solid = float(self._hl[max(2 * y - 3, 0):2 * y + 4, x_all0:x_all1].max(0).mean())
-                        row_bin = float(self._bin[max(2 * y - 2, 0):2 * y + 3, x_all0:x_all1].max(0).mean())
-                        seg_ink = float(self._bin[max(2 * y - 2, 0):2 * y + 3, 2 * s0:2 * s1].max(0).mean()) if 2 * s1 > 2 * s0 else 1.0
-                        if row_solid >= 0.45 and row_bin >= 0.42 and seg_ink <= 0.08:
-                            par[fd(r * nc + c)] = fd((r + 1) * nc + c); continue
-                    if P[1, max(y - 1, 0):y + 2, s0:s1].max(0).mean() < tmr: par[fd(r * nc + c)] = fd((r + 1) * nc + c)
+                        if row_solid >= 0.45:
+                            if self._has_faint_rule_or_step(0, 2 * y, p1, row_solid, 2 * s0, 2 * s1):
+                                continue
+                            row_bin = float(self._bin[max(2 * y - 2, 0):2 * y + 3, x_all0:x_all1].max(0).mean())
+                            seg_ink = float(self._bin[max(2 * y - 2, 0):2 * y + 3, 2 * s0:2 * s1].max(0).mean()) if 2 * s1 > 2 * s0 else 1.0
+                            if row_bin >= 0.42 and seg_ink <= 0.08:
+                                par[fd(r * nc + c)] = fd((r + 1) * nc + c); continue
+                    if p1 < tmr: par[fd(r * nc + c)] = fd((r + 1) * nc + c)
             grp = {}
             for r in range(nr):
                 for c in range(nc): grp.setdefault(fd(r * nc + c), []).append((r, c))
@@ -1176,6 +1272,30 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
         C = np.array([c[4:8] for c in cells], np.float32)
         cws = C[:, 2] - C[:, 0]
         tx0, ty0, tx1, ty1 = float(C[:, 0].min()), float(C[:, 1].min()), float(C[:, 2].max()), float(C[:, 3].max())
+        g_sep = g_tab if g_tab.ndim == 2 else None
+
+        def _has_phys_vrule(bx, cy0, cy1, ly0, ly1):
+            nonlocal g_sep
+            if g_sep is None:
+                g_sep = cv2.cvtColor(g_tab, cv2.COLOR_BGR2GRAY)
+            gh, gw = g_sep.shape[:2]
+            ys0 = max(0, int(round(cy0)) + 3)
+            ys1 = min(gh, int(round(cy1)) - 3)
+            if ys1 - ys0 < 6:
+                ys0 = max(0, int(round(ly0)))
+                ys1 = min(gh, int(round(ly1)))
+            if ys1 - ys0 < 4:
+                return False
+            ix = int(round(bx))
+            strip = g_sep[ys0:ys1, max(0, ix - 3):min(gw, ix + 4)]
+            ctx = g_sep[ys0:ys1, max(0, ix - 14):min(gw, ix + 15)]
+            if strip.size == 0 or ctx.size == 0:
+                return False
+            bg_med = float(np.median(ctx))
+            if bg_med < 115.0:
+                thr_w = min(155.0, max(100.0, bg_med + 28.0))
+                return float(((strip > thr_w).mean(0)).max()) >= 0.72
+            return float(((strip < bg_med - 18.0).mean(0)).max()) >= 0.72
 
         L = np.array([[o["x0"], o["y0"], o["x1"], o["y1"]] for o in L_or], np.float32)
         la = np.maximum((L[:, 2] - L[:, 0]) * (L[:, 3] - L[:, 1]), 1e-6)
@@ -1196,6 +1316,24 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
             if len(multi) >= 2:
                 distinct_rc = {(cells[int(ci)][0], cells[int(ci)][1]) for ci in multi}
                 if len(distinct_rc) >= 2:
+                    distinct_rows = {rc[0] for rc in distinct_rc}
+                    if len(distinct_rows) == 1:
+                        m_cells = sorted({(cells[int(ci)][0], cells[int(ci)][1]): cells[int(ci)] for ci in multi}.values(), key=lambda c: c[1])
+                        contig = all(m_cells[k][3] == m_cells[k + 1][1] for k in range(len(m_cells) - 1))
+                        if contig:
+                            cy0_u = min(mc[5] for mc in m_cells)
+                            cy1_u = max(mc[7] for mc in m_cells)
+                            has_sep = any(_has_phys_vrule(m_cells[k][6], cy0_u, cy1_u, y0, y1) for k in range(len(m_cells) - 1))
+                            if not has_sep:
+                                rc0 = (m_cells[0][0], m_cells[0][1])
+                                buckets.setdefault(rc0, []).append((0.5 * float(y0 + y1), lh, float(x0), L_or[li]["text"]))
+                                line_cnt[rc0] = line_cnt.get(rc0, 0) + 1
+                                cf = float(L_or[li].get("conf", 1.0))
+                                line_cf[rc0] = min(line_cf.get(rc0, 1.0), cf)
+                                cmeta.setdefault(rc0, {})["covered"] = True
+                                for mc in m_cells[1:]:
+                                    cmeta.setdefault((mc[0], mc[1]), {})["covered"] = True
+                                continue
                     for rc in distinct_rc:
                         cmeta.setdefault(rc, {})["force"] = True
                     continue
@@ -1257,7 +1395,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     continue
                 seen.add((ti, r0, c0))
                 meta = cmeta.get(rc, {})
-                if meta.get("stamp_only"):
+                if meta.get("stamp_only") or meta.get("covered"):
                     continue
                 cw, ch = float(x1 - x0), float(y1 - y0)
                 is_merged = (r1 - r0 > 1) or (c1 - c0 > 1)

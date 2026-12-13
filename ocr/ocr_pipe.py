@@ -2,8 +2,22 @@
   行の検出 = 自作の検出モデル(det.onnx)。読み取り = 自作の行モデル(line_fast.onnx と、同じ場所の chars.txt)。PP-OCRv5 などの外部の OCR 部品は使わない。
 usage(単体): python ocr_pipe.py LINE.onnx DET.onnx IMAGE [IMAGE ...]   → 読んだ行を表示し、IMAGE と同じ場所に *.ocr.json を書く
   DET.onnx の代わりに pp と書くと、検出だけ PP-OCRv5(rapidocr が必要)を使う(比較用)。"""
-import json, math, os, re, sys, time
+import json, math, os, re, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np, cv2, onnxruntime as ort
+
+
+_GRAY_POOL = None
+_GRAY_POOL_LOCK = threading.Lock()
+
+
+def _get_gray_pool():
+    global _GRAY_POOL
+    if _GRAY_POOL is None:
+        with _GRAY_POOL_LOCK:
+            if _GRAY_POOL is None:
+                _GRAY_POOL = ThreadPoolExecutor(max_workers=min(8, max(2, os.cpu_count() or 4)))
+    return _GRAY_POOL
 
 
 _ENV_ALLOC = False
@@ -45,24 +59,47 @@ def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, 
     """核の地図 → 行の四角形の一覧([N, 4, 2]、検出にかけた画像の画素)と、それぞれの確からしさ。"""
     m = (prob > th).astype(np.uint8); n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
     if n <= 1: return np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32)
-    cnt = np.bincount(lab.ravel(), minlength=n).astype(np.float64); hs = np.bincount(lab.ravel(), weights=hmap.ravel(), minlength=n) / np.maximum(cnt, 1) * 32.0; ps = np.bincount(lab.ravel(), weights=prob.ravel(), minlength=n) / np.maximum(cnt, 1); out = []; sc = []
+    cnt = stats[:, 4]; out = []; sc = []
     for k in range(1, n):
-        if cnt[k] < min_area: continue
-        x, y, w, h = stats[k, :4]; ys, xs = np.nonzero(lab[y:y + h, x:x + w] == k); pts = np.stack([xs + x, ys + y], 1).astype(np.float32)
-        if len(pts) >= 3 and min(w, h) > 1: (cx, cy), (a, b), ang = cv2.minAreaRect(pts)
-        else: (cx, cy), (a, b), ang = (x + (w - 1) / 2, y + (h - 1) / 2), (w - 1, h - 1), 0.0
-        a += 1; b += 1; t = np.deg2rad(ang); u = np.array([np.cos(t), np.sin(t)]); v = np.array([-u[1], u[0]])
-        if b > a: a, b = b, a; u, v = v, -u
-        a *= s; b *= s; H = float(np.clip(hs[k], 1.6 * b, 2.8 * b)); L = a + 0.5 * H if a + 0.5 * H >= 1.25 * H else a / 0.6
-        if not raw: L += 2 * pad_x * H; H *= 1 + 2 * pad_y
-        c = (np.array([cx, cy]) + 0.5) * s; out.append(order(np.array([c - L / 2 * u - H / 2 * v, c + L / 2 * u - H / 2 * v, c + L / 2 * u + H / 2 * v, c - L / 2 * u + H / 2 * v]))); sc.append(ps[k])
-    return np.array(out, np.float32).reshape(-1, 4, 2), np.array(sc, np.float32)
+        ck = int(cnt[k])
+        if ck < min_area: continue
+        x, y, w, h = int(stats[k, 0]), int(stats[k, 1]), int(stats[k, 2]), int(stats[k, 3])
+        mask = lab[y:y + h, x:x + w] == k
+        ys, xs = np.nonzero(mask)
+        hs_k = float(hmap[y:y + h, x:x + w][mask].sum(dtype=np.float64)) / ck * 32.0
+        ps_k = float(prob[y:y + h, x:x + w][mask].sum(dtype=np.float64)) / ck
+        if len(xs) >= 3 and min(w, h) > 1:
+            pts = np.stack([xs + x, ys + y], 1).astype(np.float32)
+            (cx, cy), (a, b), ang = cv2.minAreaRect(pts)
+        else:
+            (cx, cy), (a, b), ang = (x + (w - 1) / 2.0, y + (h - 1) / 2.0), (float(w - 1), float(h - 1)), 0.0
+        a += 1.0; b += 1.0; t = math.radians(ang); ux, uy = math.cos(t), math.sin(t); vx, vy = -uy, ux
+        if b > a: a, b = b, a; ux, uy, vx, vy = vx, vy, -ux, -uy
+        a *= s; b *= s
+        H = min(max(hs_k, 1.6 * b), 2.8 * b)
+        L = a + 0.5 * H if a + 0.5 * H >= 1.25 * H else a / 0.6
+        if not raw: L += 2.0 * pad_x * H; H *= 1.0 + 2.0 * pad_y
+        cxs = (cx + 0.5) * s; cys = (cy + 0.5) * s
+        hl, hh = 0.5 * L, 0.5 * H
+        dx_u, dy_u = hl * ux, hl * uy
+        dx_v, dy_v = hh * vx, hh * vy
+        p4 = [
+            (cxs - dx_u - dx_v, cys - dy_u - dy_v),
+            (cxs + dx_u - dx_v, cys + dy_u - dy_v),
+            (cxs + dx_u + dx_v, cys + dy_u + dy_v),
+            (cxs - dx_u + dx_v, cys - dy_u + dy_v),
+        ]
+        p4.sort(key=lambda p: p[0])
+        if p4[0][1] > p4[1][1]: p4[0], p4[1] = p4[1], p4[0]
+        if p4[2][1] > p4[3][1]: p4[2], p4[3] = p4[3], p4[2]
+        out.append([p4[0], p4[2], p4[3], p4[1]]); sc.append(ps_k)
+    return (np.array(out, np.float32) if out else np.zeros((0, 4, 2), np.float32)), np.array(sc, np.float32)
 
 
 class LineDet:
     """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
     def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):
-        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
+        so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
     def __call__(self, g, return_score=False, up=1.0, limit=None):
@@ -96,71 +133,156 @@ class LineDet:
         np.multiply(a, np.float32(1.0 / 255.0), out=x[0, 0], casting="unsafe")
         o = self.sess.run(None, {"image": x})[0][0]; return boxes_from_map(o[0], o[1], th=self.th, pad_x=self.pad_x, pad_y=self.pad_y)
 
+    def _bands_axis(self, a, tile_ax=1, cut_thr=20, ov=256, limit=None):
+        """大きい画像を重なり(ov 画素)のある帯に分けて検出し、重複抑制と境界跨ぎ結合をベクトル化して行う。"""
+        lim = self.limit if limit is None else int(limit)
+        nh, nw = a.shape
+        t_len, o_len = (nh, nw) if tile_ax == 1 else (nw, nh)
+        n = 2
+        while True:
+            b_len = int(np.ceil((t_len + (n - 1) * ov) / n / 32)) * 32
+            if b_len * o_len <= 1.15 * lim ** 2 or b_len <= 2 * ov: break
+            n += 1
+        if b_len >= t_len: return self._one(a)
+        starts = [int(round(k * (t_len - b_len) / (n - 1) / 32)) * 32 for k in range(n)]
+        q_chunks, sc_chunks, tid_chunks, top_chunks, bot_chunks, marg_chunks = [], [], [], [], [], []
+        for k, s0 in enumerate(starts):
+            Q, sc = self._one(a[s0:s0 + b_len] if tile_ax == 1 else a[:, s0:s0 + b_len])
+            if len(Q) == 0: continue
+            Q = Q.copy()
+            Q[:, :, tile_ax] += s0
+            qmin = Q[:, :, tile_ax].min(1)
+            qmax = Q[:, :, tile_ax].max(1)
+            mt = (qmin - s0) if k > 0 else np.full(len(Q), 1e9, np.float32)
+            mb = (s0 + b_len - qmax) if k < n - 1 else np.full(len(Q), 1e9, np.float32)
+            mm = np.minimum(mt, mb)
+            q_chunks.append(Q); sc_chunks.append(sc)
+            tid_chunks.append(np.full(len(Q), k, np.int32))
+            top_chunks.append(mt <= cut_thr); bot_chunks.append(mb <= cut_thr); marg_chunks.append(mm)
+        if not q_chunks:
+            return np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32)
+
+        Q_all = np.concatenate(q_chunks, 0).astype(np.float32)
+        sc_all = np.concatenate(sc_chunks, 0).astype(np.float32)
+        tile_ids = np.concatenate(tid_chunks, 0)
+        top_all = np.concatenate(top_chunks, 0)
+        bot_all = np.concatenate(bot_chunks, 0)
+        marg_all = np.concatenate(marg_chunks, 0)
+
+        bboxes = np.stack([Q_all[:, :, 0].min(1), Q_all[:, :, 1].min(1), Q_all[:, :, 0].max(1), Q_all[:, :, 1].max(1)], 1)
+        centers = np.stack([Q_all[:, :, 0].mean(1), Q_all[:, :, 1].mean(1)], 1)
+        areas = np.maximum(0.0, bboxes[:, 2] - bboxes[:, 0]) * np.maximum(0.0, bboxes[:, 3] - bboxes[:, 1])
+        is_cut = marg_all <= cut_thr
+
+        w_idx = np.flatnonzero(~is_cut)
+        out = []; S = []
+        acc_idx = np.zeros(0, np.int32)
+        if len(w_idx):
+            w_idx = w_idx[np.argsort(-marg_all[w_idx], kind="stable")]
+            wb = bboxes[w_idx]; wc = centers[w_idx]; wk = tile_ids[w_idx]; wa = areas[w_idx]
+            # 他タイル領域と重ならないボックスはO(1)で確定し、交差候補のみベクトル化衝突行列で処理する
+            tb_lo = np.full(n, 1e18, np.float32); tb_hi = np.full(n, -1e18, np.float32)
+            for k in range(n):
+                mk = (wk == k)
+                if mk.any():
+                    tb_lo[k] = float(wb[mk, tile_ax].min())
+                    tb_hi[k] = float(wb[mk, tile_ax + 2].max())
+            cand_ov = np.zeros(len(w_idx), bool)
+            for k in range(n):
+                mk = (wk != k)
+                if mk.any() and tb_lo[k] <= tb_hi[k]:
+                    cand_ov |= mk & (wb[:, tile_ax + 2] >= tb_lo[k]) & (wb[:, tile_ax] <= tb_hi[k])
+            keep_w = np.ones(len(w_idx), bool)
+            ov_pos = np.flatnonzero(cand_ov)
+            P = len(ov_pos)
+            if P > 1:
+                ob = wb[ov_pos]; oc = wc[ov_pos]; ok = wk[ov_pos]
+                if P <= 2048:
+                    c_in_b = (
+                        (oc[:, 0:1] >= ob[:, 0][None, :]) & (oc[:, 0:1] <= ob[:, 2][None, :]) &
+                        (oc[:, 1:2] >= ob[:, 1][None, :]) & (oc[:, 1:2] <= ob[:, 3][None, :])
+                    )
+                    conflict = (ok[:, None] != ok[None, :]) & (c_in_b | c_in_b.T)
+                    blocked = np.zeros(P, bool)
+                    for i in range(P):
+                        if blocked[i]:
+                            keep_w[ov_pos[i]] = False
+                        else:
+                            blocked |= conflict[i]
+                else:
+                    acc_b = np.empty((P, 4), np.float32); acc_c = np.empty((P, 2), np.float32); acc_k = np.empty(P, np.int32)
+                    na = 0
+                    for i in range(P):
+                        if na:
+                            hit_any = (
+                                (acc_k[:na] != ok[i]) & (
+                                    ((oc[i, 0] >= acc_b[:na, 0]) & (oc[i, 0] <= acc_b[:na, 2]) & (oc[i, 1] >= acc_b[:na, 1]) & (oc[i, 1] <= acc_b[:na, 3])) |
+                                    ((acc_c[:na, 0] >= ob[i, 0]) & (acc_c[:na, 0] <= ob[i, 2]) & (acc_c[:na, 1] >= ob[i, 1]) & (acc_c[:na, 1] <= ob[i, 3]))
+                                )
+                            ).any()
+                            if hit_any:
+                                keep_w[ov_pos[i]] = False; continue
+                        acc_b[na] = ob[i]; acc_c[na] = oc[i]; acc_k[na] = ok[i]; na += 1
+            acc_idx = w_idx[keep_w]
+            _ = wa  # areas precomputed alongside bboxes/centers
+            for idx in acc_idx.tolist():
+                out.append(Q_all[idx]); S.append(float(sc_all[idx]))
+
+        cut_idx = np.flatnonzero(is_cut)
+        if len(cut_idx) and len(acc_idx):
+            cb = bboxes[cut_idx]; cc = centers[cut_idx]
+            ab = bboxes[acc_idx]; ac = centers[acc_idx]
+            keep_c = np.ones(len(cut_idx), bool)
+            for s_i in range(0, len(cut_idx), 256):
+                e_i = min(len(cut_idx), s_i + 256)
+                cc_s = cc[s_i:e_i]; cb_s = cb[s_i:e_i]
+                hit_ca = (
+                    ((cc_s[:, 0:1] >= ab[:, 0][None, :]) & (cc_s[:, 0:1] <= ab[:, 2][None, :]) & (cc_s[:, 1:2] >= ab[:, 1][None, :]) & (cc_s[:, 1:2] <= ab[:, 3][None, :])) |
+                    ((ac[:, 0][None, :] >= cb_s[:, 0:1]) & (ac[:, 0][None, :] <= cb_s[:, 2:3]) & (ac[:, 1][None, :] >= cb_s[:, 1:2]) & (ac[:, 1][None, :] <= cb_s[:, 3:4]))
+                )
+                keep_c[s_i:e_i] = ~hit_ca.any(axis=1)
+            cut_idx = cut_idx[keep_c]
+
+        if len(cut_idx):
+            orth_lo = 0 if tile_ax == 1 else 1
+            orth_hi = orth_lo + 2
+            tile_lo = tile_ax
+            tile_hi = tile_ax + 2
+            by_tile = [[] for _ in range(n)]
+            for pos, gi in enumerate(cut_idx.tolist()):
+                by_tile[int(tile_ids[gi])].append(pos)
+            used = np.zeros(len(cut_idx), bool)
+            for i_pos, gi in enumerate(cut_idx.tolist()):
+                if used[i_pos]: continue
+                b0, b1, b2, b3 = float(bboxes[gi, 0]), float(bboxes[gi, 1]), float(bboxes[gi, 2]), float(bboxes[gi, 3])
+                b = [b0, b1, b2, b3]
+                k = int(tile_ids[gi]); k1 = k; bot = bool(bot_all[gi]); c = float(sc_all[gi])
+                while bot and k1 + 1 < n:
+                    matched = False
+                    for j_pos in by_tile[k1 + 1]:
+                        if used[j_pos]: continue
+                        gj = int(cut_idx[j_pos])
+                        if not top_all[gj]: continue
+                        b2_a = bboxes[gj]
+                        ov_o = min(b[orth_hi], float(b2_a[orth_hi])) - max(b[orth_lo], float(b2_a[orth_lo]))
+                        min_o = min(b[orth_hi] - b[orth_lo], float(b2_a[orth_hi] - b2_a[orth_lo]))
+                        if ov_o >= 0.5 * min_o:
+                            b = [min(b[0], float(b2_a[0])), min(b[1], float(b2_a[1])), max(b[2], float(b2_a[2])), max(b[3], float(b2_a[3]))]
+                            used[j_pos] = True; k1 = k1 + 1; bot = bool(bot_all[gj]); matched = True
+                            break
+                    if not matched: break
+                used[i_pos] = True
+                if k1 == k and b[tile_hi] - b[tile_lo] < ov - 16: continue
+                out.append(np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], np.float32)); S.append(c)
+        return (np.stack(out).astype(np.float32), np.array(S, np.float32)) if out else (np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32))
+
     def _bands(self, a, ov=256, limit=None):
         """大きい画像を、上下に重なり(ov 画素)のある横長の帯に分けて探す。"""
-        lim = self.limit if limit is None else int(limit)
-        nh, nw = a.shape; n = 2
-        while True:
-            bh = int(np.ceil((nh + (n - 1) * ov) / n / 32)) * 32
-            if bh * nw <= 1.15 * lim ** 2 or bh <= 2 * ov: break
-            n += 1
-        if bh >= nh: return self._one(a)
-        y0s = [int(round(k * (nh - bh) / (n - 1) / 32)) * 32 for k in range(n)]; whole = []; cut = []; S = []
-        for k, y0 in enumerate(y0s):
-            Q, sc = self._one(a[y0:y0 + bh])
-            for q, c in zip(Q, sc):
-                q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9
-                (cut if min(mt, mb) <= 20 else whole).append((q, float(c), k, mt <= 20, mb <= 20, min(mt, mb)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
-        for i, (q, c, k, top, bot, _) in enumerate(cut):
-            if i in used: continue
-            b = list(bb(q)); k1 = k
-            for j, (q2, c2, k2, top2, bot2, _) in enumerate(cut):
-                if j in used or j == i or k2 != k1 + 1 or not (bot and top2): continue
-                b2 = bb(q2)
-                if min(b[2], b2[2]) - max(b[0], b2[0]) >= 0.5 * min(b[2] - b[0], b2[2] - b2[0]): b = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]; used.add(j); k1 = k2; bot = bot2
-            used.add(i)
-            if k1 == k and b[3] - b[1] < ov - 16: continue
-            out.append(np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], np.float32)); S.append(c)
-        return (np.stack(out).astype(np.float32), np.array(S, np.float32)) if out else (np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32))
+        return self._bands_axis(a, tile_ax=1, cut_thr=20, ov=ov, limit=limit)
 
     def _bands_x(self, a, ov=256, limit=None):
         """極端な横長画像を、左右に重なり(ov 画素)のある帯に分けて探し、帯境界で切れた横長行を結合する。"""
-        lim = self.limit if limit is None else int(limit)
-        nh, nw = a.shape; n = 2
-        while True:
-            bw = int(np.ceil((nw + (n - 1) * ov) / n / 32)) * 32
-            if bw * nh <= 1.15 * lim ** 2 or bw <= 2 * ov: break
-            n += 1
-        if bw >= nw: return self._one(a)
-        x0s = [int(round(k * (nw - bw) / (n - 1) / 32)) * 32 for k in range(n)]; whole = []; cut = []; S = []
-        for k, x0 in enumerate(x0s):
-            Q, sc = self._one(a[:, x0:x0 + bw])
-            for q, c in zip(Q, sc):
-                q = q + np.array([x0, 0], np.float32); ml = q[:, 0].min() - x0 if k > 0 else 1e9; mr = x0 + bw - q[:, 0].max() if k < n - 1 else 1e9
-                (cut if min(ml, mr) <= 24 else whole).append((q, float(c), k, ml <= 24, mr <= 24, min(ml, mr)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
-        for i, (q, c, k, lft, rgt, _) in enumerate(cut):
-            if i in used: continue
-            b = list(bb(q)); k1 = k
-            for j, (q2, c2, k2, lft2, rgt2, _) in enumerate(cut):
-                if j in used or j == i or k2 != k1 + 1 or not (rgt and lft2): continue
-                b2 = bb(q2)
-                if min(b[3], b2[3]) - max(b[1], b2[1]) >= 0.5 * min(b[3] - b[1], b2[3] - b2[1]): b = [min(b[0], b2[0]), min(b[1], b2[1]), max(b[2], b2[2]), max(b[3], b2[3])]; used.add(j); k1 = k2; rgt = rgt2
-            used.add(i)
-            if k1 == k and b[2] - b[0] < ov - 16: continue
-            out.append(np.array([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]], np.float32)); S.append(c)
-        return (np.stack(out).astype(np.float32), np.array(S, np.float32)) if out else (np.zeros((0, 4, 2), np.float32), np.zeros(0, np.float32))
+        return self._bands_axis(a, tile_ax=0, cut_thr=24, ov=ov, limit=limit)
 
 
 def merge_scales(Q1, Q2):
@@ -343,11 +465,24 @@ def split_stuck(det, g, Q1, limit=None):
     return np.concatenate([base_q, new_q], 0).astype(np.float32)
 
 
+def _u8_pct(arr, q):
+    """uint8 小配列の線形補間パーセンタイルを高速算出する。"""
+    v = np.sort(arr.ravel())
+    n = v.size
+    if n == 0:
+        return 0.0
+    idx = (q * 0.01) * (n - 1)
+    lo = int(idx)
+    hi = lo + 1 if lo + 1 < n else lo
+    f = idx - lo
+    return float(v[lo]) * (1.0 - f) + float(v[hi]) * f
+
+
 def _has_vline_sep(g, gx0, gx1, gy0, gy1, ch):
     H, W = g.shape[:2]
     if gx1 > gx0 and gy1 - gy0 >= 8:
         strip = g[gy0:gy1, gx0:gx1]
-        bg_s = float(np.percentile(strip, 85))
+        bg_s = _u8_pct(strip, 85)
         if float(((strip < bg_s - 26.0).mean(0)).max()) >= 0.78:
             return True
         ext_y = max(4, int(round(0.35 * ch)))
@@ -355,7 +490,7 @@ def _has_vline_sep(g, gx0, gx1, gy0, gy1, ch):
         ey1 = min(H, gy1 + ext_y)
         if ey1 - ey0 >= gy1 - gy0 + 4:
             strip_ext = g[ey0:ey1, gx0:gx1]
-            bg_ext = float(np.percentile(strip_ext, 85))
+            bg_ext = _u8_pct(strip_ext, 85)
             if float(((strip_ext < bg_ext - 10.0).mean(0)).max()) >= 0.76:
                 return True
     return False
@@ -392,30 +527,35 @@ def coalesce_inline_boxes(g, Q):
     if is_sq.any() and is_hl.any():
         Q = Q.copy()
         absorbed = np.zeros(len(Q), bool)
-        hl_idxs = np.where(is_hl)[0].tolist()
+        hl_idxs = np.where(is_hl)[0]
+        B_hl = B[hl_idxs].copy()
+        hh_hl = (B_hl[:, 3] - B_hl[:, 1]).copy()
+        hcy_hl = (0.5 * (B_hl[:, 1] + B_hl[:, 3])).copy()
         for s in np.where(is_sq)[0]:
             s = int(s)
             sx0, sy0, sx1, sy1 = float(B[s, 0]), float(B[s, 1]), float(B[s, 2]), float(B[s, 3])
             sh = sy1 - sy0; scy = 0.5 * (sy0 + sy1)
-            best_h = None; best_ag = 1e9
-            for h in hl_idxs:
-                hx0, hy0, hx1, hy1 = float(B[h, 0]), float(B[h, 1]), float(B[h, 2]), float(B[h, 3])
-                hh = hy1 - hy0; hcy = 0.5 * (hy0 + hy1)
-                hr = sh / max(hh, 1.0)
-                if hr < 0.62 or hr > 1.55:
-                    continue
-                mh = min(sh, hh)
-                if abs(scy - hcy) > 0.30 * mh:
-                    continue
-                g_lead = hx0 - sx1
-                g_trail = sx0 - hx1
-                cands_g = [gp for gp in (g_lead, g_trail) if -0.65 * mh <= gp <= 0.58 * mh]
-                if not cands_g:
-                    continue
-                gap = min(cands_g, key=abs)
-                if abs(gap) >= best_ag:
-                    continue
-                is_lead = (gap == g_lead)
+            hr = sh / np.maximum(hh_hl, 1.0)
+            mh = np.minimum(sh, hh_hl)
+            g_lead = B_hl[:, 0] - sx1
+            g_trail = sx0 - B_hl[:, 2]
+            ok_lead = (g_lead >= -0.65 * mh) & (g_lead <= 0.58 * mh)
+            ok_trail = (g_trail >= -0.65 * mh) & (g_trail <= 0.58 * mh)
+            cand_pos = np.flatnonzero((hr >= 0.62) & (hr <= 1.55) & (np.abs(scy - hcy_hl) <= 0.30 * mh) & (ok_lead | ok_trail))
+            if not len(cand_pos):
+                continue
+            cand_list = []
+            for p_i in cand_pos.tolist():
+                c_g = []
+                if ok_lead[p_i]: c_g.append(float(g_lead[p_i]))
+                if ok_trail[p_i]: c_g.append(float(g_trail[p_i]))
+                gap = min(c_g, key=abs)
+                cand_list.append((abs(gap), p_i, gap, gap == g_lead[p_i]))
+            cand_list.sort(key=lambda z: (z[0], z[1]))
+            best_pos = None
+            for _, p_i, gap, is_lead in cand_list:
+                hx0, hy0, hx1, hy1 = float(B_hl[p_i, 0]), float(B_hl[p_i, 1]), float(B_hl[p_i, 2]), float(B_hl[p_i, 3])
+                hh = float(hh_hl[p_i])
                 e0 = min(sx1, hx0) if is_lead else min(hx1, sx0)
                 e1 = max(sx1, hx0) if is_lead else max(hx1, sx0)
                 gx0 = max(0, int(math.floor(e0)) - 2)
@@ -428,15 +568,19 @@ def coalesce_inline_boxes(g, Q):
                     ax0, ay0, ax1, ay1 = max(0, int(sx0)), max(0, int(sy0)), min(W, int(math.ceil(sx1))), min(H, int(math.ceil(sy1)))
                     bx0, by0, bx1, by1 = max(0, int(hx0)), max(0, int(hy0)), min(W, int(math.ceil(hx1))), min(H, int(math.ceil(hy1)))
                     if ax1 - ax0 >= 4 and ay1 - ay0 >= 4 and bx1 - bx0 >= 4 and by1 - by0 >= 4:
-                        bga = float(np.percentile(g[ay0:ay1, ax0:ax1], 78))
-                        bgb = float(np.percentile(g[by0:by1, bx0:bx1], 78))
+                        bga = _u8_pct(g[ay0:ay1, ax0:ax1], 78)
+                        bgb = _u8_pct(g[by0:by1, bx0:bx1], 78)
                         if abs(bga - bgb) >= 10.0:
                             continue
-                best_ag = abs(gap); best_h = h
-            if best_h is not None:
+                best_pos = p_i; break
+            if best_pos is not None:
+                best_h = int(hl_idxs[best_pos])
                 merged_q = _merge_quad_along_axis(Q[best_h], Q[s])
                 Q[best_h] = merged_q
-                B[best_h] = [float(merged_q[:, 0].min()), float(merged_q[:, 1].min()), float(merged_q[:, 0].max()), float(merged_q[:, 1].max())]
+                nb = [float(merged_q[:, 0].min()), float(merged_q[:, 1].min()), float(merged_q[:, 0].max()), float(merged_q[:, 1].max())]
+                B[best_h] = nb; B_hl[best_pos] = nb
+                hh_hl[best_pos] = nb[3] - nb[1]
+                hcy_hl[best_pos] = 0.5 * (nb[1] + nb[3])
                 absorbed[s] = True
         if absorbed.any():
             Q = Q[~absorbed]
@@ -450,7 +594,15 @@ def coalesce_inline_boxes(g, Q):
     short_cnt = int(((bw < 3.2 * bh) & is_horiz).sum())
     if len(Q) < 90 and short_cnt < 18:
         return Q
-    order_i = np.argsort(B[:, 0], kind="stable")
+    bx0_a = B[:, 0]; by0_a = B[:, 1]; bx1_a = B[:, 2]; by1_a = B[:, 3]
+    cy_a = 0.5 * (by0_a + by1_a)
+    horiz_idxs = np.flatnonzero(is_horiz)
+    h_ord = np.argsort(cy_a[horiz_idxs], kind="stable")
+    h_sorted = horiz_idxs[h_ord]
+    h_cy_vals = cy_a[h_sorted]
+    lo_all = np.searchsorted(h_cy_vals, cy_a - 0.32 * bh - 1e-5, side="left")
+    hi_all = np.searchsorted(h_cy_vals, cy_a + 0.32 * bh + 1e-5, side="right")
+    order_i = np.argsort(bx0_a, kind="stable")
     used = np.zeros(len(Q), bool)
     out = []
     for idx_a in order_i:
@@ -460,16 +612,27 @@ def coalesce_inline_boxes(g, Q):
         if not is_horiz[i]:
             used[i] = True; out.append(Q[i]); continue
         used[i] = True
-        cx0, cy0, cx1, cy1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
-        ch = cy1 - cy0
-        # 同じ Y 帯にある右側隣接候補を探す
-        cands = [int(j) for j in range(len(Q)) if not used[j] and is_horiz[j]
-                 and abs(0.5 * (cy0 + cy1) - 0.5 * (B[j, 1] + B[j, 3])) <= 0.32 * min(ch, float(B[j, 3] - B[j, 1]))
-                 and 0.68 <= (float(B[j, 3] - B[j, 1]) / max(ch, 1.0)) <= 1.45]
-        cands.sort(key=lambda j: float(B[j, 0]))
+        cx0, cy0, cx1, cy1 = float(bx0_a[i]), float(by0_a[i]), float(bx1_a[i]), float(by1_a[i])
+        ch = cy1 - cy0; cy_i = 0.5 * (cy0 + cy1)
+        # Y帯インデックスから同じ行の右側隣接候補のみを抽出
+        sl = h_sorted[int(lo_all[i]):int(hi_all[i])]
+        cands = []
+        if len(sl):
+            bh_sl = bh[sl]
+            m_ok = (~used[sl]) & (np.abs(cy_i - cy_a[sl]) <= 0.32 * np.minimum(ch, bh_sl)) & (bh_sl >= 0.68 * max(ch, 1.0)) & (bh_sl <= 1.45 * max(ch, 1.0))
+            if m_ok.any():
+                sl_ok = sl[m_ok]
+                gaps0 = bx0_a[sl_ok] - cx1
+                if ((gaps0 >= -0.65 * ch) & (gaps0 <= 0.85 * ch)).any():
+                    if len(sl_ok) > 1:
+                        sl_ok = np.sort(sl_ok)
+                        cands = sl_ok[np.argsort(bx0_a[sl_ok], kind="stable")].tolist()
+                    else:
+                        cands = sl_ok.tolist()
         merged = False
+        bga_cache = None
         for j in cands:
-            jx0, jy0, jx1, jy1 = float(B[j, 0]), float(B[j, 1]), float(B[j, 2]), float(B[j, 3])
+            jx0, jy0, jx1, jy1 = float(bx0_a[j]), float(by0_a[j]), float(bx1_a[j]), float(by1_a[j])
             gap = jx0 - cx1
             if gap < -0.65 * ch or gap > 0.85 * ch:
                 if gap > 0.85 * ch:
@@ -483,30 +646,21 @@ def coalesce_inline_boxes(g, Q):
             gx1 = min(W, int(math.ceil(max(cx1, jx0))) + 2)
             gy0 = max(0, int(math.floor(min(cy0, jy0))))
             gy1 = min(H, int(math.ceil(max(cy1, jy1))))
-            if gx1 > gx0 and gy1 - gy0 >= 8:
-                strip = g[gy0:gy1, gx0:gx1]
-                bg_s = float(np.percentile(strip, 85))
-                if float(((strip < bg_s - 26.0).mean(0)).max()) >= 0.78:
-                    continue
-                ext_y = max(4, int(round(0.35 * ch)))
-                ey0 = max(0, gy0 - ext_y)
-                ey1 = min(H, gy1 + ext_y)
-                if ey1 - ey0 >= gy1 - gy0 + 4:
-                    strip_ext = g[ey0:ey1, gx0:gx1]
-                    bg_ext = float(np.percentile(strip_ext, 85))
-                    if float(((strip_ext < bg_ext - 10.0).mean(0)).max()) >= 0.76:
-                        continue
+            if _has_vline_sep(g, gx0, gx1, gy0, gy1, ch):
+                continue
             if gap >= -2.0:
                 ax0, ay0, ax1, ay1 = max(0, int(cx0)), max(0, int(cy0)), min(W, int(math.ceil(cx1))), min(H, int(math.ceil(cy1)))
                 bx0, by0, bx1, by1 = max(0, int(jx0)), max(0, int(jy0)), min(W, int(math.ceil(jx1))), min(H, int(math.ceil(jy1)))
                 if ax1 - ax0 >= 4 and ay1 - ay0 >= 4 and bx1 - bx0 >= 4 and by1 - by0 >= 4:
-                    bga = float(np.percentile(g[ay0:ay1, ax0:ax1], 78))
-                    bgb = float(np.percentile(g[by0:by1, bx0:bx1], 78))
-                    if abs(bga - bgb) >= 10.0:
+                    if bga_cache is None:
+                        bga_cache = _u8_pct(g[ay0:ay1, ax0:ax1], 78)
+                    bgb = _u8_pct(g[by0:by1, bx0:bx1], 78)
+                    if abs(bga_cache - bgb) >= 10.0:
                         continue
             cx0, cy0 = min(cx0, jx0), min(cy0, jy0)
             cx1, cy1 = max(cx1, jx1), max(cy1, jy1)
             ch = cy1 - cy0
+            bga_cache = None
             used[j] = True; merged = True
         if merged:
             out.append(np.array([[cx0, cy0], [cx1, cy0], [cx1, cy1], [cx0, cy1]], np.float32))
@@ -530,25 +684,39 @@ def merge_vertical_fragments(g, Q):
     cys = 0.5 * (B[:, 1] + B[:, 3])
     is_hcell = bw >= 1.15 * bh
     is_hline = bw >= 2.0 * bh
+    hcell_idxs = np.flatnonzero(is_hcell)
+    hline_idxs = np.flatnonzero(is_hline)
     row_flanked = np.zeros(len(Q), bool)
-    for idx_e in np.where(elig)[0]:
-        ie = int(idx_e)
-        he = max(float(bh[ie]), 8.0)
-        same_r = is_hcell & (np.abs(cys - cys[ie]) <= 0.45 * he)
-        same_r[ie] = False
-        if int(same_r.sum()) >= 2:
-            has_l = bool(((B[same_r, 2] <= B[ie, 0] + 0.5 * he) & (B[ie, 0] - B[same_r, 2] <= 8.5 * he)).any())
-            has_r = bool(((B[same_r, 0] >= B[ie, 2] - 0.5 * he) & (B[same_r, 0] - B[ie, 2] <= 8.5 * he)).any())
-            if has_l and has_r:
-                row_flanked[ie] = True
-                continue
-        adj_h = is_hline & (np.abs(cys - cys[ie]) <= 0.38 * he)
-        adj_h[ie] = False
-        if adj_h.any():
-            gl = B[ie, 0] - B[adj_h, 2]
-            gr = B[adj_h, 0] - B[ie, 2]
-            if bool((((gl >= -0.65 * he) & (gl <= 0.75 * he)) | ((gr >= -0.65 * he) & (gr <= 0.75 * he))).any()):
-                row_flanked[ie] = True
+    if len(hcell_idxs) or len(hline_idxs):
+        hc_ord = np.argsort(cys[hcell_idxs], kind="stable")
+        hc_sorted = hcell_idxs[hc_ord]; hc_cy = cys[hc_sorted]
+        hl_ord = np.argsort(cys[hline_idxs], kind="stable")
+        hl_sorted = hline_idxs[hl_ord]; hl_cy = cys[hl_sorted]
+        for idx_e in np.where(elig)[0]:
+            ie = int(idx_e)
+            he = max(float(bh[ie]), 8.0)
+            cy_e = float(cys[ie])
+            if len(hc_sorted):
+                l0 = int(np.searchsorted(hc_cy, cy_e - 0.45 * he - 1e-5, side="left"))
+                l1 = int(np.searchsorted(hc_cy, cy_e + 0.45 * he + 1e-5, side="right"))
+                sub_hc = hc_sorted[l0:l1]
+                sub_hc = sub_hc[sub_hc != ie]
+                if len(sub_hc) >= 2:
+                    has_l = bool(((B[sub_hc, 2] <= B[ie, 0] + 0.5 * he) & (B[ie, 0] - B[sub_hc, 2] <= 8.5 * he)).any())
+                    has_r = bool(((B[sub_hc, 0] >= B[ie, 2] - 0.5 * he) & (B[sub_hc, 0] - B[ie, 2] <= 8.5 * he)).any())
+                    if has_l and has_r:
+                        row_flanked[ie] = True
+                        continue
+            if len(hl_sorted):
+                l0 = int(np.searchsorted(hl_cy, cy_e - 0.38 * he - 1e-5, side="left"))
+                l1 = int(np.searchsorted(hl_cy, cy_e + 0.38 * he + 1e-5, side="right"))
+                sub_hl = hl_sorted[l0:l1]
+                sub_hl = sub_hl[sub_hl != ie]
+                if len(sub_hl):
+                    gl = B[ie, 0] - B[sub_hl, 2]
+                    gr = B[sub_hl, 0] - B[ie, 2]
+                    if bool((((gl >= -0.65 * he) & (gl <= 0.75 * he)) | ((gr >= -0.65 * he) & (gr <= 0.75 * he))).any()):
+                        row_flanked[ie] = True
     elig = elig & (~row_flanked)
     if int(elig.sum()) < 2:
         return Q
@@ -563,15 +731,18 @@ def merge_vertical_fragments(g, Q):
         grp = [i]
         gx0, gy0, gx1, gy1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
         gw = gx1 - gx0
+        max_w_cap = max(gw, 76.0) * 1.35 * 1.65
         for j in idxs[pos_a + 1:]:
             if j in used:
                 continue
             jx0, jy0, jx1, jy1 = float(B[j, 0]), float(B[j, 1]), float(B[j, 2]), float(B[j, 3])
+            v_gap = jy0 - gy1
+            if v_gap > max_w_cap:
+                break
             jw = jx1 - jx0
             ov_x = min(gx1, jx1) - max(gx0, jx0)
             if ov_x < 0.65 * min(gw, jw) or max(gw, jw) > 1.65 * min(gw, jw):
                 continue
-            v_gap = jy0 - gy1
             gh_cur = gy1 - gy0
             jh_cur = jy1 - jy0
             max_v_gap = (0.55 if (gh_cur < 1.25 * gw and jh_cur < 1.25 * jw) else 1.35) * max(gw, jw)
@@ -1057,7 +1228,8 @@ def ocr_to_gray(bgr, pol="median"):
     h, w = Y.shape
     if pol != "color": return Y
 
-    sm = cv2.resize(bgr, (max(16, w // 8), max(16, h // 8)), interpolation=cv2.INTER_AREA)
+    sw, sh_d = max(16, w // 8), max(16, h // 8)
+    sm = cv2.resize(bgr[:sh_d * 8, :sw * 8], (sw, sh_d), interpolation=cv2.INTER_AREA) if (w >= sw * 8 and h >= sh_d * 8 and max(w, h) >= 3200) else cv2.resize(bgr, (sw, sh_d), interpolation=cv2.INTER_AREA)
     sb, sg, sr = cv2.split(sm)
     sm_max = cv2.max(cv2.max(sb, sg), sr)
     sm_min = cv2.min(cv2.min(sb, sg), sr)
@@ -1085,7 +1257,7 @@ def ocr_to_gray(bgr, pol="median"):
             sh_s, sw_s = dil_hl.shape
             fx0 = max(0, int(bx * w // sw_s)); fy0 = max(0, int(by * h // sh_s))
             fx1 = min(w, int(((bx + bw_h) * w + sw_s - 1) // sw_s)); fy1 = min(h, int(((by + bh_h) * h + sh_s - 1) // sh_s))
-            hl_full = cv2.resize(dil_hl, (w, h), interpolation=cv2.INTER_NEAREST)[fy0:fy1, fx0:fx1] > 0
+            hl_full = cv2.resize(dil_hl[by:by + bh_h, bx:bx + bw_h], (max(1, fx1 - fx0), max(1, fy1 - fy0)), interpolation=cv2.INTER_NEAREST) > 0
             roi = bgr[fy0:fy1, fx0:fx1]
             rb, rg, rr = cv2.split(roi)
             mx_r = cv2.max(cv2.max(rb, rg), rr)
@@ -1102,7 +1274,8 @@ def ocr_to_gray(bgr, pol="median"):
     # (2) ステップ境界に不感な 3x3 色包絡線 [bg_lo, bg_hi] による色文字・等輝度文字コントラスト復元
     f_bg = min(0.22, 320.0 / max(h, w, 1))
     bw_s, bh_s = max(16, int(round(w * f_bg))), max(16, int(round(h * f_bg)))
-    bg_s = cv2.medianBlur(cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA), 7)
+    bg_src = cv2.resize(sm, (bw_s, bh_s), interpolation=cv2.INTER_AREA) if (sm.shape[1] >= bw_s and sm.shape[0] >= bh_s) else cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA)
+    bg_s = cv2.medianBlur(bg_src, 7)
     k3 = np.ones((3, 3), np.uint8)
     bg_lo_s = cv2.erode(bg_s, k3)
     bg_hi_s = cv2.dilate(bg_s, k3)
@@ -1119,36 +1292,144 @@ def ocr_to_gray(bgr, pol="median"):
     bx1 = min(bw_s, bx + bw_d + 2); by1 = min(bh_s, by + bh_d + 2)
     fx0 = max(0, int(bx0 * w // bw_s)); fy0 = max(0, int(by0 * h // bh_s))
     fx1 = min(w, int((bx1 * w + bw_s - 1) // bw_s)); fy1 = min(h, int((by1 * h + bh_s - 1) // bh_s))
-    bg_roi = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-    lo_roi = cv2.resize(bg_lo_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-    hi_roi = cv2.resize(bg_hi_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-    bg_y = cv2.cvtColor(bg_roi, cv2.COLOR_BGR2GRAY)
-    y_roi = Y[fy0:fy1, fx0:fx1]
-    bgr_roi = bgr[fy0:fy1, fx0:fx1]
-    dy = cv2.absdiff(y_roi, bg_y)
-    d_env = cv2.max(cv2.subtract(bgr_roi, hi_roi), cv2.subtract(lo_roi, bgr_roi))
-    db, dg, dr = cv2.split(d_env)
-    d_chr = cv2.max(cv2.max(db, dg), dr)
-    d_chr_min = cv2.min(cv2.min(db, dg), dr)
-    b_c, g_c, r_c = cv2.split(bgr_roi)
-    mx_c = cv2.max(cv2.max(b_c, g_c), r_c)
-    mn_c = cv2.min(cv2.min(b_c, g_c), r_c)
-    sat_px = cv2.subtract(mx_c, mn_c)
-    bb_c, bg_c, br_c = cv2.split(bg_roi)
-    sat_bg = cv2.subtract(cv2.max(cv2.max(bb_c, bg_c), br_c), cv2.min(cv2.min(bb_c, bg_c), br_c))
-    is_chroma = (cv2.max(sat_px, sat_bg) >= 22) & ((d_chr.astype(np.int16) - d_chr_min.astype(np.int16)) >= 14)
-    dark_ink = ((mx_c < 105) & (sat_px < 42)).astype(np.uint8)
-    near_dark = cv2.dilate(dark_ink, np.ones((33, 55), np.uint8)) > 0
-    seal_guard = near_dark & (bg_y >= 195) & (cv2.subtract(r_c, g_c) >= 18)
-    cond_iso = (dy < 52) & (d_chr >= 32) & ((d_chr.astype(np.int16) + 8) > dy.astype(np.int16))
-    cond_warm_cyan = (bg_y >= 190) & (y_roi < bg_y) & (cv2.subtract(g_c, mn_c) >= 40) & (dy < 145) & (d_chr >= 90) & (d_chr.astype(np.int16) >= dy.astype(np.int16) + 32)
-    cond = (cond_iso | cond_warm_cyan) & is_chroma & (~seal_guard)
-    if not cond.any():
+    rw = max(1, fx1 - fx0); rh = max(1, fy1 - fy0)
+    bb_s, bg_c_s, br_s = cv2.split(bg_s)
+    sat_bg_s = cv2.subtract(cv2.max(cv2.max(bb_s, bg_c_s), br_s), cv2.min(cv2.min(bb_s, bg_c_s), br_s))
+    lo_sub = bg_lo_s[by0:by1, bx0:bx1]
+    hi_sub = bg_hi_s[by0:by1, bx0:bx1]
+    bgy_sub = bg_sy[by0:by1, bx0:bx1]
+    sbg_sub = sat_bg_s[by0:by1, bx0:bx1]
+    if rw * rh >= 0.65 * w * h:
+        lo_roi = cv2.resize(bg_lo_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+        hi_roi = cv2.resize(bg_hi_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+        bg_y_roi = cv2.resize(bg_sy, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+        sat_bg_roi = cv2.resize(sat_bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+    else:
+        sx_r = bw_s / float(w); sy_r = bh_s / float(h)
+        M_roi = np.array([[sx_r, 0.0, (fx0 + 0.5) * sx_r - 0.5 - bx0], [0.0, sy_r, (fy0 + 0.5) * sy_r - 0.5 - by0]], dtype=np.float64)
+        w_flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+        lo_roi = cv2.warpAffine(lo_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+        hi_roi = cv2.warpAffine(hi_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+        bg_y_roi = cv2.warpAffine(bgy_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+        sat_bg_roi = cv2.warpAffine(sbg_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+    y_roi_full = Y[fy0:fy1, fx0:fx1]
+    bgr_roi_full = bgr[fy0:fy1, fx0:fx1]
+
+    def _proc_range(r0, r1):
+        sh = min(32, max(1, r1 - r0))
+        a3 = np.empty((sh, rw, 3), np.uint8); b3 = np.empty((sh, rw, 3), np.uint8)
+        u1 = np.empty((sh, rw), np.uint8); u2 = np.empty((sh, rw), np.uint8)
+        u3 = np.empty((sh, rw), np.uint8); u4 = np.empty((sh, rw), np.uint8)
+        u5 = np.empty((sh, rw), np.uint8); u6 = np.empty((sh, rw), np.uint8)
+        mnc = np.empty((sh, rw), np.uint8)
+        db = np.empty((sh, rw), np.uint8); dg = np.empty((sh, rw), np.uint8); dr = np.empty((sh, rw), np.uint8)
+        bc = np.empty((sh, rw), np.uint8); gc = np.empty((sh, rw), np.uint8); rc = np.empty((sh, rw), np.uint8)
+        hl_loc = []; rl_loc = []
+        for s0 in range(r0, r1, sh):
+            s1 = min(r1, s0 + sh); ch = s1 - s0
+            A3, B3 = a3[:ch], b3[:ch]
+            dc, dcm, dy, satp, t1, t2, Mn = u1[:ch], u2[:ch], u3[:ch], u4[:ch], u5[:ch], u6[:ch], mnc[:ch]
+            Db, Dg, Dr = db[:ch], dg[:ch], dr[:ch]; Bc, Gc, Rc = bc[:ch], gc[:ch], rc[:ch]
+            bgr_st = bgr_roi_full[s0:s1]; y_st = y_roi_full[s0:s1]; bgy_st = bg_y_roi[s0:s1]
+            cv2.subtract(bgr_st, hi_roi[s0:s1], dst=A3)
+            cv2.subtract(lo_roi[s0:s1], bgr_st, dst=B3)
+            cv2.max(A3, B3, dst=A3)
+            cv2.split(A3, [Db, Dg, Dr])
+            cv2.max(Db, Dg, dst=dc); cv2.max(dc, Dr, dst=dc)
+            cv2.min(Db, Dg, dst=dcm); cv2.min(dcm, Dr, dst=dcm)
+            cv2.subtract(dc, dcm, dst=t1); cv2.compare(t1, 14, cv2.CMP_GE, dst=t1)
+            cv2.split(bgr_st, [Bc, Gc, Rc])
+            cv2.max(Bc, Gc, dst=satp); cv2.max(satp, Rc, dst=satp)
+            cv2.min(Bc, Gc, dst=Mn); cv2.min(Mn, Rc, dst=Mn)
+            cv2.subtract(satp, Mn, dst=satp)
+            cv2.max(satp, sat_bg_roi[s0:s1], dst=satp)
+            cv2.compare(satp, 22, cv2.CMP_GE, dst=satp)
+            cv2.bitwise_and(t1, satp, dst=t1)
+            cv2.absdiff(y_st, bgy_st, dst=dy)
+            cv2.compare(dy, 52, cv2.CMP_LT, dst=satp)
+            cv2.compare(dc, 32, cv2.CMP_GE, dst=dcm); cv2.bitwise_and(satp, dcm, dst=satp)
+            cv2.subtract(dy, dc, dst=dcm); cv2.compare(dcm, 8, cv2.CMP_LT, dst=dcm); cv2.bitwise_and(satp, dcm, dst=satp)
+            cv2.compare(bgy_st, 190, cv2.CMP_GE, dst=dcm)
+            cv2.compare(y_st, bgy_st, cv2.CMP_LT, dst=t2); cv2.bitwise_and(dcm, t2, dst=dcm)
+            cv2.subtract(Gc, Mn, dst=t2); cv2.compare(t2, 40, cv2.CMP_GE, dst=t2); cv2.bitwise_and(dcm, t2, dst=dcm)
+            cv2.compare(dy, 145, cv2.CMP_LT, dst=t2); cv2.bitwise_and(dcm, t2, dst=dcm)
+            cv2.compare(dc, 90, cv2.CMP_GE, dst=t2); cv2.bitwise_and(dcm, t2, dst=dcm)
+            cv2.subtract(dc, dy, dst=t2); cv2.compare(t2, 32, cv2.CMP_GE, dst=t2); cv2.bitwise_and(dcm, t2, dst=dcm)
+            cv2.bitwise_or(satp, dcm, dst=satp)
+            cv2.bitwise_and(satp, t1, dst=satp)
+            pts = cv2.findNonZero(satp)
+            if pts is not None:
+                xs = pts[:, 0, 0]; ys = pts[:, 0, 1]
+                bgy_p = bgy_st[ys, xs]
+                red_i = (bgy_p >= 195) & ((Rc[ys, xs].astype(np.int16) - Gc[ys, xs]) >= 18)
+                hl_loc.append((ys + s0, xs, y_st[ys, xs], bgy_p, dc[ys, xs], red_i))
+                if red_i.any():
+                    rl_loc.append((ys[red_i] + s0, xs[red_i]))
+        return hl_loc, rl_loc
+
+    if rw * rh < 1_000_000 or rh < 128:
+        hits, red_pts = _proc_range(0, rh)
+    else:
+        nw = min(6, max(2, os.cpu_count() or 4), rh // 32)
+        step = (rh + nw - 1) // nw
+        pool = _get_gray_pool()
+        futs = [pool.submit(_proc_range, i * step, min(rh, (i + 1) * step)) for i in range(nw) if i * step < rh]
+        hits = []; red_pts = []
+        for f in futs:
+            hl_loc, rl_loc = f.result()
+            hits.extend(hl_loc)
+            red_pts.extend(rl_loc)
+    del lo_roi, hi_roi, bg_y_roi, sat_bg_roi
+    if not hits:
         return Y
-    ys_i, xs_i = np.nonzero(cond)
-    yi_v = y_roi[ys_i, xs_i].astype(np.int16)
-    bgy_v = bg_y[ys_i, xs_i].astype(np.int16)
-    dc_v = d_chr[ys_i, xs_i].astype(np.int16)
+    seal_roi = None
+    if red_pts:
+        k_v = np.ones((33, 1), np.uint8)
+        k_h = np.ones((1, 55), np.uint8)
+        gh, gw = (rh + 31) // 32, (rw + 55) // 56
+        grid = np.zeros((gh, gw), np.uint8)
+        for ry_p, rx_p in red_pts:
+            grid[ry_p // 32, rx_p // 56] = 1
+        n_rc, _, st_rc, _ = cv2.connectedComponentsWithStats(grid, connectivity=8)
+        if n_rc - 1 <= 200:
+            seal_roi = np.zeros((rh, rw), bool)
+            for cid in range(1, n_rc):
+                gx, gy, gcw, gch, _ = st_rc[cid]
+                iy0 = int(gy * 32); iy1 = min(rh, int((gy + gch) * 32))
+                ix0 = int(gx * 56); ix1 = min(rw, int((gx + gcw) * 56))
+                py0 = max(0, iy0 - 16); py1 = min(rh, iy1 + 16)
+                px0 = max(0, ix0 - 27); px1 = min(rw, ix1 + 27)
+                pb = bgr_roi_full[py0:py1, px0:px1]
+                pb0, pb1, pb2 = cv2.split(pb)
+                mx_p = cv2.max(cv2.max(pb0, pb1), pb2)
+                mn_p = cv2.min(cv2.min(pb0, pb1), pb2)
+                dark_p = ((mx_p < 105) & (cv2.subtract(mx_p, mn_p) < 42)).astype(np.uint8)
+                if cv2.countNonZero(dark_p):
+                    near_p = cv2.dilate(cv2.dilate(dark_p, k_v), k_h)
+                    seal_roi[iy0:iy1, ix0:ix1] |= (near_p[iy0 - py0:iy1 - py0, ix0 - px0:ix1 - px0] > 0)
+        else:
+            pb0, pb1, pb2 = cv2.split(bgr_roi_full)
+            mx_p = cv2.max(cv2.max(pb0, pb1), pb2)
+            mn_p = cv2.min(cv2.min(pb0, pb1), pb2)
+            dark_p = ((mx_p < 105) & (cv2.subtract(mx_p, mn_p) < 42)).astype(np.uint8)
+            seal_roi = cv2.dilate(cv2.dilate(dark_p, k_v), k_h) > 0
+    ys_list = []; xs_list = []; yi_list = []; bgy_list = []; dc_list = []
+    for ys_h, xs_h, yi_h, bgy_h, dc_h, red_h in hits:
+        if seal_roi is not None and red_h.any():
+            keep_h = ~(red_h & seal_roi[ys_h, xs_h])
+            if not keep_h.any():
+                continue
+            ys_h = ys_h[keep_h]; xs_h = xs_h[keep_h]
+            yi_h = yi_h[keep_h]; bgy_h = bgy_h[keep_h]; dc_h = dc_h[keep_h]
+        ys_list.append(ys_h); xs_list.append(xs_h)
+        yi_list.append(yi_h); bgy_list.append(bgy_h); dc_list.append(dc_h)
+    if not ys_list:
+        return Y
+    ys_i = ys_list[0] if len(ys_list) == 1 else np.concatenate(ys_list)
+    xs_i = xs_list[0] if len(xs_list) == 1 else np.concatenate(xs_list)
+    yi_v = (yi_list[0] if len(yi_list) == 1 else np.concatenate(yi_list)).astype(np.int16)
+    bgy_v = (bgy_list[0] if len(bgy_list) == 1 else np.concatenate(bgy_list)).astype(np.int16)
+    dc_v = (dc_list[0] if len(dc_list) == 1 else np.concatenate(dc_list)).astype(np.int16)
     out = Y.copy()
     out[fy0:fy1, fx0:fx1][ys_i, xs_i] = np.where(
         yi_v > bgy_v + 10,
@@ -1356,10 +1637,20 @@ def project_color_crop_u8(bgr_crop, gray_crop, pol="median"):
             rgt_b = lab[:, w - mb_x:]
             min_lr = max(4, int(0.45 * h))
             min_tb = max(6, int(0.28 * w))
+            min_vh = max(6, int(0.72 * h))
+            min_hw = max(10, int(0.35 * w))
+            max_vw = max(3, mb_x + 1)
+            max_hh = max(3, mb + 1)
             erase = np.zeros(n_cc, bool)
             for cid in range(1, n_cc):
                 area_c = int(tot_cnt[cid])
                 if area_c == 0 or not edge_mask[cid]:
+                    continue
+                comp_w = int(st[cid, cv2.CC_STAT_WIDTH])
+                comp_h = int(st[cid, cv2.CC_STAT_HEIGHT])
+                is_vborder = comp_w <= max_vw and comp_h >= min_vh
+                is_hborder = comp_h <= max_hh and comp_w >= min_hw
+                if not (is_vborder or is_hborder):
                     continue
                 in_c = int(in_cnt[cid])
                 if in_c == 0:
@@ -1367,7 +1658,7 @@ def project_color_crop_u8(bgr_crop, gray_crop, pol="median"):
                 elif in_c < 0.35 * area_c:
                     lr_rows = max(int((lft_b == cid).any(1).sum()), int((rgt_b == cid).any(1).sum()))
                     tb_cols = max(int((top_b == cid).any(0).sum()), int((bot_b == cid).any(0).sum()))
-                    if lr_rows >= min_lr or tb_cols >= min_tb:
+                    if (is_vborder and lr_rows >= min_lr) or (is_hborder and tb_cols >= min_tb):
                         erase[cid] = True
             if erase.any():
                 gray_lin[erase[lab]] = 248
