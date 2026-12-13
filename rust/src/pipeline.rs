@@ -22,6 +22,7 @@ use std::sync::Arc;
 #[cfg(feature = "table")]
 use std::sync::OnceLock;
 use std::time::Instant;
+use unicode_normalization::UnicodeNormalization;
 
 #[cfg(feature = "seal")]
 use crate::seal::{SealJson, SealPlus};
@@ -32,6 +33,181 @@ use crate::det::quad_center;
 use crate::imgproc::{resize_bicubic_rgb, resize_bicubic_u8};
 #[cfg(feature = "table")]
 use crate::table::{finish_tables, rot_pts_flat, TableFinder};
+
+#[inline]
+fn loose_char(c: char) -> char {
+    match c {
+        'O' | '○' => '0',
+        '×' => 'X',
+        '~' => '-',
+        '□' => '口',
+        '▲' => 'A',
+        '【' => '[',
+        '】' => ']',
+        _ => c,
+    }
+}
+
+fn norm_nz(s: &str, loose: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.nfkc() {
+        for u in c.to_uppercase() {
+            if u.is_whitespace() {
+                continue;
+            }
+            out.push(if loose { loose_char(u) } else { u });
+        }
+    }
+    out
+}
+
+#[inline]
+fn wn_dash_char(c: char) -> char {
+    match c {
+        '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' | '─' | '━' => '-',
+        '〇' => '○',
+        '〜' | '∼' => '~',
+        '’' | '‘' => '\'',
+        '“' | '”' => '"',
+        '\\' => '¥',
+        _ => c,
+    }
+}
+
+fn norm_wn_chars(s: &str, loose: bool) -> Vec<char> {
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.nfkc() {
+        let m = wn_dash_char(c);
+        for u in m.to_uppercase() {
+            if u.is_whitespace() {
+                continue;
+            }
+            out.push(if loose { loose_char(u) } else { u });
+        }
+    }
+    out
+}
+
+fn text_sim_wn(a: &str, b: &str) -> f32 {
+    let ca = norm_wn_chars(a, false);
+    let cb = norm_wn_chars(b, false);
+    let m = ca.len();
+    let n = cb.len();
+    if m == 0 && n == 0 {
+        return 1.0;
+    }
+    if ca == cb {
+        return 1.0;
+    }
+    let mut prev = vec![0usize; n + 1];
+    let mut cur = vec![0usize; n + 1];
+    for &x in &ca {
+        cur[0] = 0;
+        for (j, &y) in cb.iter().enumerate() {
+            cur[j + 1] = if x == y { prev[j] + 1 } else { prev[j + 1].max(cur[j]) };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    ((2.0f64 * prev[n] as f64 / (m + n) as f64) * 1000.0).round() as f32 / 1000.0
+}
+
+fn diff_spans(a: &str, b: &str, loose: bool) -> Vec<[usize; 2]> {
+    let mut ca = Vec::new();
+    let mut idx = Vec::new();
+    let mut buf = [0u8; 4];
+    for (i, ch) in a.chars().enumerate() {
+        let ch_s = ch.encode_utf8(&mut buf);
+        for c in norm_wn_chars(ch_s, loose) {
+            ca.push(c);
+            idx.push(i);
+        }
+    }
+    let sb = norm_wn_chars(b, loose);
+    if ca == sb || idx.is_empty() {
+        return Vec::new();
+    }
+    let m = ca.len();
+    let n = sb.len();
+    // Suffix LCS DP table on char vectors; fallback marks whole line if unexpectedly huge.
+    if m.saturating_mul(n) > 1_000_000 {
+        return vec![[0, a.chars().count()]];
+    }
+    let stride = n + 1;
+    let mut dp = vec![0u32; (m + 1) * stride];
+    for i in (0..m).rev() {
+        let row = i * stride;
+        let next_row = (i + 1) * stride;
+        for j in (0..n).rev() {
+            dp[row + j] = if ca[i] == sb[j] {
+                dp[next_row + j + 1] + 1
+            } else {
+                dp[next_row + j].max(dp[row + j + 1])
+            };
+        }
+    }
+    let mut matched = Vec::with_capacity(dp[0] as usize);
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < m && j < n {
+        if ca[i] == sb[j] {
+            matched.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    let mut hit = vec![false; idx.iter().copied().max().unwrap_or(0) + 1];
+    let mut pi = 0usize;
+    let mut pj = 0usize;
+    for &(qi, qj) in matched.iter().chain(std::iter::once(&(m, n))) {
+        if qi > pi {
+            for &pos in &idx[pi..qi] {
+                hit[pos] = true;
+            }
+        } else if qj > pj {
+            let pos = idx[pi.saturating_sub(1).min(idx.len() - 1)];
+            hit[pos] = true;
+        }
+        pi = qi + 1;
+        pj = qj + 1;
+    }
+    let mut out: Vec<[usize; 2]> = Vec::new();
+    for (pos, &h) in hit.iter().enumerate() {
+        if !h {
+            continue;
+        }
+        if let Some(last) = out.last_mut() {
+            if last[1] == pos {
+                last[1] = pos + 1;
+                continue;
+            }
+        }
+        out.push([pos, pos + 1]);
+    }
+    out
+}
+
+fn eval_second_agreement(
+    final_text: &str,
+    sec_text: Option<&str>,
+    pre_sim: Option<f32>,
+    loose: bool,
+    flag_sim: Option<f32>,
+) -> (Option<bool>, Option<f32>, Option<Vec<[usize; 2]>>, bool) {
+    let Some(b) = sec_text else {
+        return (None, None, None, false);
+    };
+    let ag = norm_nz(final_text, loose) == norm_nz(b, loose);
+    let differ = match flag_sim {
+        None => !ag,
+        Some(th) => pre_sim.map_or(false, |s| s < th),
+    };
+    let df = diff_spans(final_text, b, loose);
+    (Some(ag), pre_sim, Some(df), differ)
+}
 
 fn code_full_line_allowed(cspec: &CodeSpecialist, base_txt: &str, code_txt: &str, code_cf: f32) -> bool {
     let base_s = base_txt.trim();
@@ -923,7 +1099,9 @@ impl OcrEngine {
             raw_probs_cur.push(mo.raw_probs.clone());
         }
 
-        // Selective FP32 second-reader pure neural confidence arbitration
+        // Selective FP32 second-reader pure neural confidence arbitration (retaining r2 & pre-merge sim for agree/diff/check)
+        let mut r2: Vec<Option<String>> = vec![None; good.len()];
+        let mut sm: Vec<Option<f32>> = vec![None; good.len()];
         if let Some(sec_reader) = &b.second {
             let mut need_j = Vec::new();
             let mut need_crops = Vec::new();
@@ -936,6 +1114,9 @@ impl OcrEngine {
             if !need_crops.is_empty() {
                 let sec_outs = sec_reader.run(&need_crops, false, 0)?;
                 for (j, so) in need_j.into_iter().zip(sec_outs) {
+                    let s_val = text_sim_wn(&rd[j], &so.text);
+                    r2[j] = Some(so.text.clone());
+                    sm[j] = Some(s_val);
                     let mut min_s = 1.0f32;
                     let mut any_s = false;
                     for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
@@ -1130,6 +1311,13 @@ impl OcrEngine {
             } else {
                 "その他"
             };
+            let (agree, sim, diff, is_differ) = eval_second_agreement(
+                &final_text,
+                r2[j].as_deref(),
+                sm[j],
+                prof.check.loose,
+                prof.check.flag_sim,
+            );
             det_lines.push(LineJson {
                 box_quad: rbox,
                 text: final_text,
@@ -1138,15 +1326,15 @@ impl OcrEngine {
                 src: "det",
                 kind: if is_hand { "手書き" } else { "印字" },
                 script,
-                check: cf[j] < prof.check.flag_conf || is_hand || ex_chk[k][3] >= 0.5 || has_unknown,
+                check: cf[j] < prof.check.flag_conf || is_differ || is_hand || ex_chk[k][3] >= 0.5 || has_unknown,
                 has_unknown,
                 unknown_spans,
                 p_ok: None,
                 reader: who[j],
-                agree: None,
-                sim: None,
+                agree,
+                sim,
                 min_conf: Some(mc[j]),
-                diff: None,
+                diff,
                 vert: vert[k],
             });
         }
@@ -2304,4 +2492,62 @@ pub fn reading_order_oriented(lines: &[LineJson], side: bool, up: bool, page_w0:
 #[allow(dead_code)]
 pub fn reading_order(lines: &[LineJson]) -> Vec<LineJson> {
     reading_order_oriented(lines, false, false, 1, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_second_reader_agreement_oov_disagree_and_agree() {
+        // When primary (high conf, no unknown) and rejected second-opinion disagree on an OOV glyph,
+        // agree=Some(false), sim<1.0, diff points to differing char span, and differ flags check=true.
+        let main_txt = "確認事項:K山中完了";
+        let sec_txt = "確認事項:K山中X完了";
+        let sim_val = text_sim_wn(main_txt, sec_txt);
+        assert!(sim_val < 1.0 && sim_val > 0.85, "unexpected sim {sim_val}");
+
+        let (agree, sim, diff, differ) = eval_second_agreement(main_txt, Some(sec_txt), Some(sim_val), false, None);
+        assert_eq!(agree, Some(false));
+        assert_eq!(sim, Some(sim_val));
+        assert_eq!(diff, Some(vec![[7, 8]]));
+        assert!(differ);
+
+        // With flag_sim threshold (e.g. general profile 0.95): triggers differ when sim < threshold
+        let (_, _, _, differ_sim_hit) = eval_second_agreement(main_txt, Some(sec_txt), Some(0.94), false, Some(0.95));
+        assert!(differ_sim_hit);
+        let (_, _, _, differ_sim_ok) = eval_second_agreement(main_txt, Some(sec_txt), Some(sim_val), false, Some(0.95));
+        assert!(!differ_sim_ok);
+
+        // Replacement diff span check on OOV character mismatch ("分類稟要対応" vs "分類?要対応")
+        let oov_sim = text_sim_wn("分類稟要対応", "分類?要対応");
+        let (oov_ag, oov_s, oov_df, oov_differ) =
+            eval_second_agreement("分類稟要対応", Some("分類?要対応"), Some(oov_sim), false, None);
+        assert_eq!(oov_ag, Some(false));
+        assert!(oov_s.unwrap() < 1.0);
+        assert_eq!(oov_df, Some(vec![[2, 3]]));
+        assert!(oov_differ);
+
+        // Clean agreement when primary and second match (even across full-width NFKC space/case normalization)
+        let (ag_ok, s_ok, df_ok, diff_ok) = eval_second_agreement(
+            "分類稟要対応",
+            Some("分類 稟要対応"),
+            Some(text_sim_wn("分類稟要対応", "分類 稟要対応")),
+            false,
+            None,
+        );
+        assert_eq!(ag_ok, Some(true));
+        assert_eq!(s_ok, Some(1.0));
+        assert_eq!(df_ok, Some(vec![]));
+        assert!(!diff_ok);
+
+        // Loose equivalence ('O' vs '0', '〜' vs '-')
+        let (ag_loose, _, df_loose, diff_loose) = eval_second_agreement("O-1", Some("0~1"), Some(0.5), true, None);
+        assert_eq!(ag_loose, Some(true));
+        assert_eq!(df_loose, Some(vec![]));
+        assert!(!diff_loose);
+
+        // No second reader run -> all None, differ=false
+        assert_eq!(eval_second_agreement("確認", None, None, false, None), (None, None, None, false));
+    }
 }
