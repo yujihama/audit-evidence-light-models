@@ -1,8 +1,9 @@
 use crate::det::Quad;
 use crate::imgproc::{
-    copy_make_border_const, copy_make_border_replicate, get_perspective_transform, median_f32,
-    median_u8, otsu_threshold, polar, quantile_f32, resize_area_u8, resize_bicubic_u8, rot90_u8,
-    warp_perspective_bilinear_replicate, GrayImage,
+    copy_make_border_const, copy_make_border_replicate, copy_make_border_replicate_rgb,
+    get_perspective_transform, median_f32, median_u8, otsu_threshold, polar, project_color_crop_u8,
+    quantile_f32, resize_area_u8, resize_bicubic_u8, rot90_rgb, rot90_u8,
+    warp_perspective_bilinear_replicate, warp_perspective_bilinear_replicate_rgb, GrayImage, RgbImage,
 };
 use crate::npz::load_npz;
 use crate::ort_api::Session;
@@ -253,6 +254,79 @@ pub fn warp_quad(g: &GrayImage, q: &Quad, short_pad: bool) -> Option<(GrayImage,
     Some((warp_perspective_bilinear_replicate(g, &hm, ow, oh), w, h))
 }
 
+pub fn warp_quad_rgb(rgb: &RgbImage, q: &Quad, short_pad: bool) -> Option<(RgbImage, f32, f32)> {
+    let dx0 = q[1][0] - q[0][0];
+    let dy0 = q[1][1] - q[0][1];
+    let dx1 = q[2][0] - q[3][0];
+    let dy1 = q[2][1] - q[3][1];
+    let dx2 = q[3][0] - q[0][0];
+    let dy2 = q[3][1] - q[0][1];
+    let dx3 = q[2][0] - q[1][0];
+    let dy3 = q[2][1] - q[1][1];
+    let w = dx0.hypot(dy0).max(dx1.hypot(dy1));
+    let h = dx2.hypot(dy2).max(dx3.hypot(dy3));
+    if h < 6.0 || w < 6.0 {
+        return None;
+    }
+    let pad = 0.08 * if short_pad { w.min(h) } else { h };
+    let ow = (w + 2.0 * pad) as i32;
+    let oh = (h + 2.0 * pad) as i32;
+    if ow < 1 || oh < 1 {
+        return None;
+    }
+    let (ow, oh) = (ow as usize, oh as usize);
+    if dy0.abs() < 0.05 && dy1.abs() < 0.05 && dx2.abs() < 0.05 && dx3.abs() < 0.05 && dx0 > 0.0 && dy2 > 0.0 {
+        let sx = q[0][0] - pad;
+        let sy = q[0][1] - pad;
+        let ix = sx.round() as i32;
+        let iy = sy.round() as i32;
+        if (sx - ix as f32).abs() < 0.15
+            && (sy - iy as f32).abs() < 0.15
+            && (w - (ow as f32 - 2.0 * pad)).abs() < 0.5
+        {
+            let cx0 = ix.max(0).min(rgb.w as i32) as usize;
+            let cy0 = iy.max(0).min(rgb.h as i32) as usize;
+            let cx1 = (ix + ow as i32).max(0).min(rgb.w as i32) as usize;
+            let cy1 = (iy + oh as i32).max(0).min(rgb.h as i32) as usize;
+            if cx1 > cx0 && cy1 > cy0 {
+                let sub = rgb.crop_rect(cx0, cy0, cx1, cy1);
+                let top = (cy0 as i32 - iy) as usize;
+                let bot = ((iy + oh as i32) - cy1 as i32) as usize;
+                let left = (cx0 as i32 - ix) as usize;
+                let right = ((ix + ow as i32) - cx1 as i32) as usize;
+                if top > 0 || bot > 0 || left > 0 || right > 0 {
+                    return Some((copy_make_border_replicate_rgb(&sub, top, bot, left, right), w, h));
+                }
+                return Some((sub, w, h));
+            }
+        }
+    }
+    let m = pad.ceil() as i32 + 2;
+    let x0 = (q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min).floor() as i32 - m).max(0);
+    let y0 = (q.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min).floor() as i32 - m).max(0);
+    let x1 = (q.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max).ceil() as i32 + m + 1).min(rgb.w as i32);
+    let y1 = (q.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max).ceil() as i32 + m + 1).min(rgb.h as i32);
+    let dst = [
+        [pad, pad],
+        [w + pad, pad],
+        [w + pad, h + pad],
+        [pad, h + pad],
+    ];
+    if x1 > x0 && y1 > y0 {
+        let sub = rgb.crop_rect(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+        let mut ql = *q;
+        for pt in &mut ql {
+            pt[0] -= x0 as f32;
+            pt[1] -= y0 as f32;
+        }
+        if let Some(hm) = get_perspective_transform(ql, dst) {
+            return Some((warp_perspective_bilinear_replicate_rgb(&sub, &hm, ow, oh), w, h));
+        }
+    }
+    let hm = get_perspective_transform(*q, dst)?;
+    Some((warp_perspective_bilinear_replicate_rgb(rgb, &hm, ow, oh), w, h))
+}
+
 pub fn is_tall(q: &Quad) -> bool {
     let w = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1])
         .max((q[2][0] - q[3][0]).hypot(q[2][1] - q[3][1]));
@@ -261,14 +335,36 @@ pub fn is_tall(q: &Quad) -> bool {
     h > 1.6 * w && h > 48.0
 }
 
-pub fn crop(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool) -> Option<GrayImage> {
+pub fn crop_with_rgb(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool, rgb: Option<&RgbImage>) -> Option<GrayImage> {
     let tall = is_tall(q);
-    let (mut a, _, _) = warp_quad(g, q, short_pad || tall)?;
+    let use_short = short_pad || tall;
+    let (mut a, _, _) = warp_quad(g, q, use_short)?;
     if tall {
         a = rot90_u8(&a, 1);
     }
+    if pol == "color" {
+        if let Some(rgb_im) = rgb {
+            if let Some((mut rw, _, _)) = warp_quad_rgb(rgb_im, q, use_short) {
+                if tall {
+                    rw = rot90_rgb(&rw, 1);
+                }
+                let (proj_opt, trim_v, skip) = project_color_crop_u8(&rw, &a, pol);
+                if skip {
+                    return None;
+                }
+                if let Some(proj) = proj_opt {
+                    return Some(finish_crop(&proj, trim_v));
+                }
+            }
+        }
+    }
     let was_dark = median_u8(&a.data) < 165.0;
     Some(finish_crop(&polar(&a, pol), was_dark))
+}
+
+#[allow(dead_code)]
+pub fn crop(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool) -> Option<GrayImage> {
+    crop_with_rgb(g, q, pol, short_pad, None)
 }
 
 pub fn restack(a: &GrayImage) -> Option<GrayImage> {
@@ -441,13 +537,32 @@ pub fn restack(a: &GrayImage) -> Option<GrayImage> {
     Some(copy_make_border_const(&concat, 2, 2, 2, 2, bg))
 }
 
-pub fn crop_restack(g: &GrayImage, q: &Quad, pol: &str) -> Option<GrayImage> {
+pub fn crop_restack_with_rgb(g: &GrayImage, q: &Quad, pol: &str, rgb: Option<&RgbImage>) -> Option<GrayImage> {
     if !is_tall(q) {
         return None;
     }
     let (a, _, _) = warp_quad(g, q, true)?;
+    if pol == "color" {
+        if let Some(rgb_im) = rgb {
+            if let Some((rw, _, _)) = warp_quad_rgb(rgb_im, q, true) {
+                let (proj_opt, _, skip) = project_color_crop_u8(&rw, &a, pol);
+                if skip {
+                    return None;
+                }
+                if let Some(proj) = proj_opt {
+                    let st = restack(&proj)?;
+                    return Some(finish_crop(&st, false));
+                }
+            }
+        }
+    }
     let st = restack(&polar(&a, pol))?;
     Some(finish_crop(&st, false))
+}
+
+#[allow(dead_code)]
+pub fn crop_restack(g: &GrayImage, q: &Quad, pol: &str) -> Option<GrayImage> {
+    crop_restack_with_rgb(g, q, pol, None)
 }
 
 pub fn fix_vertical(s: &str) -> String {
@@ -1018,13 +1133,20 @@ pub struct LineChecker {
 }
 
 impl LineChecker {
+    #[allow(dead_code)]
     pub fn check(&self, crops: &[GrayImage]) -> Result<(Vec<[f32; 3]>, Vec<[f32; 4]>), String> {
+        let (p, ex, _) = self.check_with_icons(crops)?;
+        Ok((p, ex))
+    }
+
+    pub fn check_with_icons(&self, crops: &[GrayImage]) -> Result<(Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<Vec<f32>>), String> {
         let n = crops.len();
         if n == 0 {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         let mut out = vec![[0.0f32; 3]; n];
         let mut ex = vec![[0.0f32, 1.0, 0.0, 0.0]; n];
+        let mut icon_p: Vec<Vec<f32>> = vec![Vec::new(); n];
         let widths: Vec<usize> = crops.iter().map(|c| c.w).collect();
         let mut order_: Vec<usize> = (0..n).collect();
         order_.sort_by_key(|&i| widths[i]);
@@ -1052,7 +1174,7 @@ impl LineChecker {
             }
             buckets.push((order_[s..idx].to_vec(), w_cur));
         }
-        let run_chk_bucket = |(ids, w_cur): (Vec<usize>, usize)| -> Result<Vec<(usize, [f32; 3], Option<[f32; 4]>)>, String> {
+        let run_chk_bucket = |(ids, w_cur): (Vec<usize>, usize)| -> Result<Vec<(usize, [f32; 3], Option<[f32; 4]>, Vec<f32>)>, String> {
             let bs = ids.len();
             let mut x = vec![1.0f32; bs * 32 * w_cur];
             for (k, &i) in ids.iter().enumerate() {
@@ -1077,13 +1199,22 @@ impl LineChecker {
                     let sum: f32 = lg.data[base..base + w_frames].iter().sum();
                     z[c] = sum / w_frames as f32;
                 }
+                let ic_vec = if ch >= 9 {
+                    let base8 = (k * ch + 8) * t_len;
+                    lg.data[base8..base8 + w_frames]
+                        .iter()
+                        .map(|&v| 1.0f32 / (1.0f32 + (-v.clamp(-30.0, 30.0)).exp()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 if ch == 3 {
                     let mx = z[0].max(z[1]).max(z[2]);
                     let e0 = (z[0] - mx).exp();
                     let e1 = (z[1] - mx).exp();
                     let e2 = (z[2] - mx).exp();
                     let se = e0 + e1 + e2;
-                    b_res.push((i, [e0 / se, e1 / se, e2 / se], None));
+                    b_res.push((i, [e0 / se, e1 / se, e2 / se], None, ic_vec));
                 } else {
                     let softmax = |sl: &[f32]| -> Vec<f32> {
                         let mx = sl.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -1098,6 +1229,7 @@ impl LineChecker {
                         i,
                         [(1.0 - kd[2]) * od[0], (1.0 - kd[2]) * od[1], kd[2]],
                         Some([kd[1] / (1.0 - kd[2]).max(1e-6), sc[0], sc[1], sc[2]]),
+                        ic_vec,
                     ));
                 }
             }
@@ -1109,14 +1241,445 @@ impl LineChecker {
             buckets.into_iter().map(run_chk_bucket).collect::<Result<Vec<_>, _>>()?
         };
         for b_vec in chk_outs {
-            for (i, o_val, ex_opt) in b_vec {
+            for (i, o_val, ex_opt, ic_vec) in b_vec {
                 out[i] = o_val;
                 if let Some(ev) = ex_opt {
                     ex[i] = ev;
                 }
+                icon_p[i] = ic_vec;
             }
         }
-        Ok((out, ex))
+        Ok((out, ex, icon_p))
+    }
+}
+
+pub enum IconResolveResult {
+    Line {
+        text: String,
+        has_unknown: bool,
+        unknown_spans: Vec<[usize; 2]>,
+    },
+    IconOnly {
+        p_icon: f32,
+    },
+}
+
+fn is_icon_shape_alias(c: char) -> bool {
+    matches!(
+        c,
+        '○' | '●' | '◎' | '△' | '▲' | '▽' | '▼' | '◇' | '◆' | '☆' | '★' | 'O' | '口' | 'ロ' | '図' | '回' | '田' | '凹' | '凸'
+    )
+}
+
+fn is_icon_enclosed_kanji(c: char) -> bool {
+    matches!(c, '図' | '回' | '田' | '凹' | '凸')
+}
+
+pub fn extract_icon_spans(crop_img: &GrayImage, icon_prob: &[f32]) -> Vec<(usize, usize, f32, f32)> {
+    extract_icon_spans_shifted(crop_img, icon_prob, 0)
+}
+
+pub fn extract_icon_spans_shifted(crop_img: &GrayImage, icon_prob: &[f32], px_shift: isize) -> Vec<(usize, usize, f32, f32)> {
+    let w = crop_img.w;
+    if w == 0 || crop_img.h == 0 || icon_prob.is_empty() {
+        return Vec::new();
+    }
+    let t4 = icon_prob.len();
+    let mut raw: Vec<[usize; 2]> = Vec::new();
+    let mut f = 0usize;
+    while f < t4 {
+        if icon_prob[f] >= 0.50 {
+            let mut e = f + 1;
+            while e < t4 && icon_prob[e] >= 0.50 {
+                e += 1;
+            }
+            if (e - f) >= 2 && icon_prob[f..e].iter().copied().fold(0.0f32, f32::max) >= 0.80 {
+                raw.push([f, e]);
+            }
+            f = e;
+        } else {
+            f += 1;
+        }
+    }
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut merged: Vec<[usize; 2]> = vec![raw[0]];
+    for &[f0, f1] in &raw[1..] {
+        let last = merged.last_mut().unwrap();
+        let pf1 = last[1];
+        if f0.saturating_sub(pf1) <= 1
+            && (f0 == pf1 || icon_prob[pf1..f0].iter().copied().fold(1.0f32, f32::min) >= 0.32)
+        {
+            last[1] = f1;
+        } else {
+            merged.push([f0, f1]);
+        }
+    }
+    let mut spans = Vec::new();
+    for [f0, f1] in merged {
+        let nf = f1.saturating_sub(f0);
+        if nf < 2 {
+            continue;
+        }
+        let seg_p = &icon_prob[f0..f1];
+        let pk = seg_p.iter().copied().fold(0.0f32, f32::max);
+        let mn = seg_p.iter().copied().sum::<f32>() / (nf as f32);
+        if nf == 2 && (pk < 0.88 || mn < 0.74) {
+            continue;
+        }
+        if nf == 3 && (pk < 0.86 || mn < 0.72) {
+            continue;
+        }
+        if nf >= 4 && (pk < 0.80 || mn < 0.65) {
+            continue;
+        }
+        let px0 = ((4 * f0) as isize - px_shift).clamp(0, w as isize) as usize;
+        let px1 = ((4 * f1) as isize - px_shift).clamp(0, w as isize) as usize;
+        if px1 <= px0 {
+            continue;
+        }
+        let mut sub = Vec::with_capacity(crop_img.h * (px1 - px0));
+        for y in 0..crop_img.h {
+            for x in px0..px1 {
+                sub.push(crop_img.data[y * w + x] as f32);
+            }
+        }
+        if sub.len() < 32 {
+            continue;
+        }
+        let p04 = quantile_f32(&sub, 0.04);
+        let p85 = quantile_f32(&sub, 0.85);
+        let p96 = quantile_f32(&sub, 0.96);
+        if (p96 - p04) < 48.0 {
+            continue;
+        }
+        let thr = (p85 - 38.0).min(200.0);
+        if sub.iter().filter(|&&v| v < thr).count() < 20 {
+            continue;
+        }
+        spans.push((px0, px1, pk, mn));
+    }
+    spans
+}
+
+pub fn resolve_icon_line(
+    text: &str,
+    raw_ids: &[usize],
+    raw_probs: &[f32],
+    crop_img: &GrayImage,
+    icon_prob: &[f32],
+    is_hand: bool,
+    chk: Option<&LineChecker>,
+) -> IconResolveResult {
+    if is_hand {
+        if !text.contains('□') {
+            return IconResolveResult::Line {
+                text: text.to_string(),
+                has_unknown: false,
+                unknown_spans: Vec::new(),
+            };
+        }
+        let mut final_text = String::with_capacity(text.len());
+        let mut unknown_spans = Vec::new();
+        let mut prev_unk = false;
+        let mut out_idx = 0usize;
+        for ch in text.chars() {
+            if ch == '□' {
+                if prev_unk {
+                    continue;
+                }
+                final_text.push('■');
+                unknown_spans.push([out_idx, out_idx + 1]);
+                prev_unk = true;
+            } else {
+                final_text.push(ch);
+                prev_unk = false;
+            }
+            out_idx += 1;
+        }
+        let has_unknown = !unknown_spans.is_empty();
+        return IconResolveResult::Line {
+            text: final_text,
+            has_unknown,
+            unknown_spans,
+        };
+    }
+
+    let mut used_phase_shift = false;
+    let mut raw_spans = extract_icon_spans_shifted(crop_img, icon_prob, 0);
+    if raw_spans.is_empty() && crop_img.w > 0 && crop_img.h == 32 && !icon_prob.is_empty() {
+        if let Some(c_chk) = chk {
+            let mx0 = icon_prob.iter().copied().fold(0.0f32, f32::max);
+            if (0.42..0.78).contains(&mx0) {
+                let pw = crop_img.w + 2;
+                let mut pdata = vec![255u8; pw * 32];
+                for y in 0..32 {
+                    pdata[y * pw + 2..y * pw + pw].copy_from_slice(&crop_img.data[y * crop_img.w..(y + 1) * crop_img.w]);
+                }
+                let c_pad = GrayImage { w: pw, h: 32, data: pdata };
+                if let Ok((_, _, ics)) = c_chk.check_with_icons(&[c_pad]) {
+                    if let Some(ip2) = ics.into_iter().next() {
+                        let cand: Vec<(usize, usize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, 2)
+                            .into_iter()
+                            .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
+                            .collect();
+                        if !cand.is_empty() {
+                            raw_spans = cand;
+                            used_phase_shift = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if raw_spans.is_empty() && !text.contains('□') {
+        return IconResolveResult::Line {
+            text: text.to_string(),
+            has_unknown: false,
+            unknown_spans: Vec::new(),
+        };
+    }
+    let t_chars: Vec<char> = text.chars().collect();
+    let w = crop_img.w.max(1) as f32;
+    let (cxs, cprobs): (Vec<f32>, Vec<f32>) = if t_chars.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let mut chars_t = Vec::new();
+        let n_raw = raw_ids.len().min(raw_probs.len());
+        let mut t = 0usize;
+        while t < n_raw {
+            let cid = raw_ids[t];
+            if cid > 0 {
+                let t0 = t;
+                let mut pm = raw_probs[t];
+                t += 1;
+                while t < n_raw && raw_ids[t] == cid {
+                    if raw_probs[t] > pm {
+                        pm = raw_probs[t];
+                    }
+                    t += 1;
+                }
+                chars_t.push((t0, t, pm));
+            } else {
+                t += 1;
+            }
+        }
+        if n_raw > 0 && chars_t.len() == t_chars.len() {
+            let scale = w / n_raw as f32;
+            (
+                chars_t.iter().map(|&(a, b, _)| 0.5 * (a + b) as f32 * scale).collect(),
+                chars_t.iter().map(|&(_, _, pm)| pm).collect(),
+            )
+        } else if n_raw > 0 && !chars_t.is_empty() {
+            let scale = w / n_raw as f32;
+            let tc: Vec<(f32, f32)> = chars_t.iter().map(|&(a, b, pm)| (0.5 * (a + b) as f32 * scale, pm)).collect();
+            let cxs_v: Vec<f32> = (0..t_chars.len())
+                .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
+                .collect();
+            let cp_v: Vec<f32> = cxs_v
+                .iter()
+                .map(|&cx| {
+                    tc.iter()
+                        .min_by(|a, b| (a.0 - cx).abs().total_cmp(&(b.0 - cx).abs()))
+                        .map(|x| x.1)
+                        .unwrap_or(0.0)
+                })
+                .collect();
+            (cxs_v, cp_v)
+        } else {
+            (
+                (0..t_chars.len())
+                    .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
+                    .collect(),
+                vec![0.0f32; t_chars.len()],
+            )
+        }
+    };
+
+    let non_ws_cnt = t_chars.iter().filter(|&&ch| !ch.is_whitespace() && ch != '□').count();
+    let ov_pad: f32 = if non_ws_cnt == 1 && crop_img.w <= 68 { 10.0 } else { 3.0 };
+
+    let mut spans: Vec<(usize, usize, f32)> = Vec::with_capacity(raw_spans.len());
+    for (px0, px1, pk, mn) in raw_spans {
+        let w_sp = px1.saturating_sub(px0);
+        let ov_idx: Vec<usize> = t_chars
+            .iter()
+            .zip(cxs.iter())
+            .enumerate()
+            .filter_map(|(i, (&ch, &cx))| {
+                if !ch.is_whitespace() && ch != '□' && (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad) {
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if used_phase_shift {
+            if ov_idx.len() != 1 || t_chars[ov_idx[0]].is_ascii() {
+                continue;
+            }
+            let mut sum_ocp = 0.0f32;
+            let mut n_ocp = 0usize;
+            for (i, &ch) in t_chars.iter().enumerate() {
+                if !ov_idx.contains(&i) && !ch.is_whitespace() && ch != '□' {
+                    sum_ocp += cprobs[i];
+                    n_ocp += 1;
+                }
+            }
+            if n_ocp == 0 || (sum_ocp / (n_ocp as f32)) < 0.82 || cprobs[ov_idx[0]] >= 0.70 {
+                continue;
+            }
+        }
+        if ov_idx.is_empty() {
+            if w_sp >= 16 && pk >= 0.88 {
+                spans.push((px0, px1, pk));
+            }
+            continue;
+        }
+        // 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
+        if pk < 0.88 {
+            continue;
+        }
+        if ov_idx.len() >= 2 && (w_sp as f32) < 12.0 * (ov_idx.len() as f32) {
+            continue;
+        }
+        let mut all_ok = true;
+        for &i0 in &ov_idx {
+            let ch0 = t_chars[i0];
+            if ch0.is_ascii() && (ch0.is_ascii_alphanumeric() || matches!(ch0, '+' | '-' | '.' | ',')) && !matches!(ch0, '0' | 'O') {
+                all_ok = false;
+                break;
+            }
+            let has_num_prefix = i0 > 0 && !ov_idx.contains(&(i0 - 1)) && {
+                let prev_c = t_chars[i0 - 1];
+                prev_c.is_ascii_digit()
+                    || matches!(
+                        prev_c,
+                        '０'..='９' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千' | '万' | '第' | '全' | '各' | '数' | '何'
+                    )
+            };
+            if has_num_prefix && cprobs[i0] >= 0.55 && pk < 0.94 {
+                all_ok = false;
+                break;
+            }
+            if cprobs[i0] < 0.86 {
+                continue;
+            }
+            if w_sp >= 16 && (is_icon_shape_alias(ch0) || ch0 == '0') {
+                if is_icon_enclosed_kanji(ch0) && has_num_prefix {
+                    all_ok = false;
+                    break;
+                }
+                let (req_pk, req_mn) = if is_icon_enclosed_kanji(ch0) {
+                    (0.94f32, 0.84f32)
+                } else {
+                    (0.92f32, 0.82f32)
+                };
+                if pk >= req_pk && mn >= req_mn {
+                    if ch0 == 'O' || ch0 == '0' {
+                        let adj_l = i0 > 0 && (t_chars[i0 - 1].is_ascii_alphanumeric() || matches!(t_chars[i0 - 1], '-' | '_'));
+                        let adj_r = i0 + 1 < t_chars.len() && (t_chars[i0 + 1].is_ascii_alphanumeric() || matches!(t_chars[i0 + 1], '-' | '_'));
+                        if adj_l || adj_r {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            if non_ws_cnt == 1 && ch0 == '0' && w_sp >= 16 && pk >= 0.88 && mn >= 0.78 {
+                continue;
+            }
+            if ov_idx.len() == 1
+                && w_sp >= 16
+                && !ch0.is_ascii()
+                && !has_num_prefix
+                && ((pk >= 0.94 && mn >= 0.82) || (used_phase_shift && pk >= 0.88 && mn >= 0.75))
+            {
+                continue;
+            }
+            all_ok = false;
+            break;
+        }
+        if all_ok {
+            spans.push((px0, px1, pk));
+        }
+    }
+
+    if spans.is_empty() && !text.contains('□') {
+        return IconResolveResult::Line {
+            text: text.to_string(),
+            has_unknown: false,
+            unknown_spans: Vec::new(),
+        };
+    }
+
+    if !spans.is_empty() {
+        let any_uncovered_real = t_chars.iter().zip(cxs.iter()).any(|(&ch, &cx)| {
+            !ch.is_whitespace()
+                && ch != '□'
+                && !spans.iter().any(|&(px0, px1, _)| (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad))
+        });
+        if !any_uncovered_real {
+            let span_sum: usize = spans.iter().map(|&(px0, px1, _)| px1.saturating_sub(px0)).sum();
+            let span_cov = (span_sum as f32) / w.max(1.0);
+            let max_pk = spans.iter().map(|s| s.2).fold(0.0f32, f32::max);
+            let t_str = text.trim();
+            let is_rule_punct = !t_str.is_empty()
+                && t_str.chars().all(|c| matches!(c, '-' | 'ー' | '―' | '─' | '━' | '_' | '=' | '~' | '〜' | '・' | '.'));
+            let is_ascii_alnum_tok = !t_str.is_empty()
+                && t_str
+                    .chars()
+                    .all(|c| c.is_ascii() && (c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ',')))
+                && t_str != "0"
+                && t_str != "O";
+            if max_pk >= 0.84 && span_cov >= 0.32 && !is_rule_punct && !is_ascii_alnum_tok {
+                return IconResolveResult::IconOnly { p_icon: max_pk };
+            }
+            if !text.contains('□') {
+                return IconResolveResult::Line {
+                    text: text.to_string(),
+                    has_unknown: false,
+                    unknown_spans: Vec::new(),
+                };
+            }
+        }
+    }
+
+    let mut events: Vec<(f32, u8, usize, char, bool)> = Vec::with_capacity(t_chars.len() + spans.len());
+    for (i, (&ch, &cx)) in t_chars.iter().zip(cxs.iter()).enumerate() {
+        if spans.iter().any(|&(px0, px1, _)| (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad)) {
+            continue;
+        }
+        let is_unk = ch == '□';
+        events.push((cx, u8::from(is_unk), i, if is_unk { '■' } else { ch }, is_unk));
+    }
+    for (si, &(px0, px1, _)) in spans.iter().enumerate() {
+        events.push((0.5 * (px0 + px1) as f32, 1, t_chars.len() + si, '■', true));
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+
+    let mut final_text = String::with_capacity(events.len() * 3);
+    let mut unknown_spans = Vec::new();
+    let mut prev_unk = false;
+    let mut out_idx = 0usize;
+    for (_, _, _, ch, is_unk) in events {
+        if is_unk && prev_unk {
+            continue;
+        }
+        final_text.push(ch);
+        if is_unk {
+            unknown_spans.push([out_idx, out_idx + 1]);
+        }
+        prev_unk = is_unk;
+        out_idx += 1;
+    }
+    let has_unknown = !unknown_spans.is_empty();
+    IconResolveResult::Line {
+        text: final_text,
+        has_unknown,
+        unknown_spans,
     }
 }
 

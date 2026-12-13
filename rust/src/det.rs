@@ -815,11 +815,141 @@ fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize
     false
 }
 
-pub fn coalesce_inline_boxes(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
-    if q.len() < 8 {
-        return q.to_vec();
+fn merge_quad_along_axis(q_host: &Quad, q_sub: &Quad) -> Quad {
+    let dx = q_host[1][0] - q_host[0][0];
+    let dy = q_host[1][1] - q_host[0][1];
+    let l = (dx * dx + dy * dy).sqrt();
+    let (ux, uy) = if l > 1e-3 { (dx / l, dy / l) } else { (1.0f32, 0.0f32) };
+    let (vx, vy) = (-uy, ux);
+    let mut u0 = f32::INFINITY;
+    let mut u1 = f32::NEG_INFINITY;
+    let mut v0 = f32::INFINITY;
+    let mut v1 = f32::NEG_INFINITY;
+    for p in q_host.iter().chain(q_sub.iter()) {
+        let u = p[0] * ux + p[1] * uy;
+        let v = p[0] * vx + p[1] * vy;
+        u0 = u0.min(u);
+        u1 = u1.max(u);
+        v0 = v0.min(v);
+        v1 = v1.max(v);
     }
-    let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+    [
+        [u0 * ux + v0 * vx, u0 * uy + v0 * vy],
+        [u1 * ux + v0 * vx, u1 * uy + v0 * vy],
+        [u1 * ux + v1 * vx, u1 * uy + v1 * vy],
+        [u0 * ux + v1 * vx, u0 * uy + v1 * vy],
+    ]
+}
+
+pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
+    if q_in.len() < 2 {
+        return q_in.to_vec();
+    }
+    let mut q_work: Vec<Quad> = q_in.to_vec();
+    let mut b: Vec<[f32; 4]> = q_work.iter().map(quad_bbox).collect();
+    let any_sq = b.iter().any(|bb| {
+        let bw = bb[2] - bb[0];
+        let bh = bb[3] - bb[1];
+        bh >= 10.0 && bw <= 72.0 && bw >= 0.55 * bh && bw <= 2.15 * bh
+    });
+    let hl_idxs: Vec<usize> = (0..b.len())
+        .filter(|&i| {
+            let bw = b[i][2] - b[i][0];
+            let bh = b[i][3] - b[i][1];
+            bh >= 10.0 && bw >= 2.0 * bh
+        })
+        .collect();
+    if any_sq && !hl_idxs.is_empty() {
+        let mut absorbed = vec![false; q_work.len()];
+        for s in 0..q_work.len() {
+            let [sx0, sy0, sx1, sy1] = b[s];
+            let bw_s = sx1 - sx0;
+            let sh = sy1 - sy0;
+            if !(sh >= 10.0 && bw_s <= 72.0 && bw_s >= 0.55 * sh && bw_s <= 2.15 * sh) {
+                continue;
+            }
+            let scy = 0.5 * (sy0 + sy1);
+            let mut best_h: Option<usize> = None;
+            let mut best_ag = f32::INFINITY;
+            for &h in &hl_idxs {
+                let [hx0, hy0, hx1, hy1] = b[h];
+                let hh = hy1 - hy0;
+                let hcy = 0.5 * (hy0 + hy1);
+                let hr = sh / hh.max(1.0);
+                if !(0.62..=1.55).contains(&hr) {
+                    continue;
+                }
+                let mh = sh.min(hh);
+                if (scy - hcy).abs() > 0.30 * mh {
+                    continue;
+                }
+                let g_lead = hx0 - sx1;
+                let g_trail = sx0 - hx1;
+                let lead_ok = (-0.65 * mh..=0.58 * mh).contains(&g_lead);
+                let trail_ok = (-0.65 * mh..=0.58 * mh).contains(&g_trail);
+                let (gap, is_lead) = match (lead_ok, trail_ok) {
+                    (true, true) => {
+                        if g_lead.abs() <= g_trail.abs() { (g_lead, true) } else { (g_trail, false) }
+                    }
+                    (true, false) => (g_lead, true),
+                    (false, true) => (g_trail, false),
+                    (false, false) => continue,
+                };
+                if gap.abs() >= best_ag {
+                    continue;
+                }
+                let (e0, e1) = if is_lead {
+                    (sx1.min(hx0), sx1.max(hx0))
+                } else {
+                    (hx1.min(sx0), hx1.max(sx0))
+                };
+                let gx0 = (e0.floor() as i32 - 2).max(0) as usize;
+                let gx1 = (e1.ceil() as i32 + 2).clamp(0, g.w as i32) as usize;
+                let gy0 = (sy0.min(hy0).floor() as i32).max(0) as usize;
+                let gy1 = (sy1.max(hy1).ceil() as i32).clamp(0, g.h as i32) as usize;
+                if strip_has_vline(g, gx0, gx1, gy0, gy1, 0.78) {
+                    continue;
+                }
+                if gap >= -2.0 {
+                    let ax0 = (sx0.max(0.0) as usize).min(g.w);
+                    let ay0 = (sy0.max(0.0) as usize).min(g.h);
+                    let ax1 = (sx1.ceil().max(0.0) as usize).min(g.w);
+                    let ay1 = (sy1.ceil().max(0.0) as usize).min(g.h);
+                    let bx0 = (hx0.max(0.0) as usize).min(g.w);
+                    let by0 = (hy0.max(0.0) as usize).min(g.h);
+                    let bx1 = (hx1.ceil().max(0.0) as usize).min(g.w);
+                    let by1 = (hy1.ceil().max(0.0) as usize).min(g.h);
+                    if ax1 >= ax0 + 4 && ay1 >= ay0 + 4 && bx1 >= bx0 + 4 && by1 >= by0 + 4 {
+                        let sa: Vec<f32> = g.crop_rect(ax0, ay0, ax1, ay1).data.iter().map(|&v| v as f32).collect();
+                        let sb: Vec<f32> = g.crop_rect(bx0, by0, bx1, by1).data.iter().map(|&v| v as f32).collect();
+                        if (quantile_f32(&sa, 0.78) - quantile_f32(&sb, 0.78)).abs() >= 10.0 {
+                            continue;
+                        }
+                    }
+                }
+                best_ag = gap.abs();
+                best_h = Some(h);
+            }
+            if let Some(h) = best_h {
+                let mq = merge_quad_along_axis(&q_work[h], &q_work[s]);
+                q_work[h] = mq;
+                b[h] = quad_bbox(&mq);
+                absorbed[s] = true;
+            }
+        }
+        if absorbed.iter().any(|&a| a) {
+            q_work = q_work
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, qq)| if !absorbed[i] { Some(qq) } else { None })
+                .collect();
+            if q_work.len() < 2 {
+                return q_work;
+            }
+            b = q_work.iter().map(quad_bbox).collect();
+        }
+    }
+    let q: &[Quad] = &q_work;
     let mut is_horiz = vec![false; q.len()];
     let mut short_cnt = 0usize;
     for i in 0..q.len() {
@@ -924,6 +1054,7 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
     let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
     let cys: Vec<f32> = b.iter().map(|bb| 0.5 * (bb[1] + bb[3])).collect();
     let is_hcell: Vec<bool> = b.iter().map(|bb| (bb[2] - bb[0]) >= 1.15 * (bb[3] - bb[1])).collect();
+    let is_hline: Vec<bool> = b.iter().map(|bb| (bb[2] - bb[0]) >= 2.0 * (bb[3] - bb[1])).collect();
     let mut idxs: Vec<usize> = (0..q.len())
         .filter(|&i| {
             let bw = b[i][2] - b[i][0];
@@ -946,7 +1077,17 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
                     }
                 }
             }
-            !(n_same >= 2 && has_l && has_r)
+            if n_same >= 2 && has_l && has_r {
+                return false;
+            }
+            let adj_hl = (0..q.len()).any(|k| {
+                k != i && is_hline[k] && (cys[k] - cys[i]).abs() <= 0.38 * he && {
+                    let gl = b[i][0] - b[k][2];
+                    let gr = b[k][0] - b[i][2];
+                    (-0.65 * he..=0.75 * he).contains(&gl) || (-0.65 * he..=0.75 * he).contains(&gr)
+                }
+            });
+            !adj_hl
         })
         .collect();
     if idxs.len() < 2 {
@@ -975,7 +1116,14 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
                 continue;
             }
             let v_gap = jy0 - gy1;
-            if v_gap < -0.45 * (gy1 - gy0).min(jy1 - jy0) || v_gap > 1.35 * gw.max(jw) {
+            let gh_cur = gy1 - gy0;
+            let jh_cur = jy1 - jy0;
+            let max_v_gap = if gh_cur < 1.25 * gw && jh_cur < 1.25 * jw {
+                0.55 * gw.max(jw)
+            } else {
+                1.35 * gw.max(jw)
+            };
+            if v_gap < -0.45 * gh_cur.min(jh_cur) || v_gap > max_v_gap {
                 continue;
             }
             let sy0 = (gy1.min(jy0).floor() as i32 - 2).max(0) as usize;

@@ -396,7 +396,7 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                         if not loc_info.get("side") and not loc_info.get("up"):
                             loc_tabs = TP.finish_tables_oriented(
                                 loc_raw, sub_tab, sub_tab.shape[:2], loc_lines, False, False,
-                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc, second=sec_rd, rescore=resc_rd,
+                                reader=ocrp.read, extra_lines=loc_lines, pol=pol, code=code, ys_scale=ys_loc, color_or=sub_bgr, second=sec_rd, rescore=resc_rd,
                             )
                             cands_loc = [lt for lt in loc_tabs if lt["n_cols"] >= rt["n_cols"] and lt["n_rows"] * lt["n_cols"] > rt["n_rows"] * rt["n_cols"]]
                             if cands_loc:
@@ -434,9 +434,15 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
                     c["poly"] = map_quad_view(c["poly"], v_map)
         if info.get("dropped"):
             info["dropped"] = [map_quad_view(q, view) for q in info["dropped"]]
+        if info.get("icons"):
+            for ic in info["icons"]:
+                ic["box"] = map_quad_view(ic["box"], view)
         if use_persp_seal and info.get("seals"):
             for s_item in info["seals"]:
                 s_item["box"] = map_box_view(s_item["box"], p_only)
+    if info.get("icons") and lines:
+        from checks import _filter_line_overlap_icons
+        info["icons"] = _filter_line_overlap_icons(info["icons"], lines)
     return lines, info, tables, tinfo, t_ocr, t_tab
 
 
@@ -468,6 +474,7 @@ def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp
             tb["csv"] = TP.to_csv(tb)
     return _plain({
         "tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "lines": lines,
+        "icons": info.get("icons", []),
         "side": side, "up": up, "profile": req, "route": {"picked": req, "mode": mode},
         "models_used": demo_models_dict(ocrp, sealp, do_seal=do_seal, do_table=do_table), "workers": workers,
         "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"),
@@ -819,7 +826,7 @@ if __name__ == "__main__":
         lines = reading_order(r["lines"]); info = r["info"]; n_ok += 1; tot += r["sec"]; picked[(info.get("route") or {}).get("picked")] = picked.get((info.get("route") or {}).get("picked"), 0) + 1
         seals = [{k: o[k] for k in ("box", "score", "level", "p_seal", "sure") if k in o} for o in info.get("seals", [])]
         with open(os.path.join(out, name + ".json"), "w", encoding="utf-8") as fj:
-            json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals, "route": info.get("route")}), fj, ensure_ascii=False)
+            json.dump(_plain({"w": r["w"], "h": r["h"], "sec": round(r["sec"], 3), "lines": lines, "icons": info.get("icons", []), "quality": info.get("quality"), "side": info.get("side", False), "up": info.get("up", False), "dropped": info.get("dropped", []), "seals": seals, "route": info.get("route")}), fj, ensure_ascii=False)
         with open(os.path.join(out, name + ".txt"), "w", encoding="utf-8") as ft:
             ft.write("\n".join(o["text"] for o in lines) + "\n")
     T = time.time() - t1; pool.close()

@@ -966,9 +966,9 @@ def _is_stamp_only_cell(img_or_gray, x0, y0, x1, y1, sat_lum=None):
     return bool(n_chr >= 28 and n_ach <= max(6, int(0.06 * n_chr)))
 
 
-def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
+def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0, bgr=None):
     """セル領域から文字画を保護しつつ上下左右の罫線を消去し、高さ 32px の読み取り用切り抜き [(quad, crop_u8)] を作る。"""
-    from ocr_pipe import _polar, tidy
+    from ocr_pipe import _polar, project_color_crop_u8, tidy
 
     H, W = gray.shape[:2]
     ext = 2
@@ -980,7 +980,14 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0):
         return []
     raw_cell = gray[iy0:iy1, ix0:ix1]
     eff_pol = "color" if (pol == "median" and float(np.median(raw_cell)) < 172.0) else pol
-    sub_p = _polar(raw_cell, eff_pol)
+    if eff_pol == "color" and bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == gray.shape[:2]:
+        raw_bgr = bgr[iy0:iy1, ix0:ix1]
+        proj_u8, _, skip = project_color_crop_u8(raw_bgr, raw_cell, eff_pol)
+        if skip or proj_u8 is None:
+            return []
+        sub_p = proj_u8
+    else:
+        sub_p = _polar(raw_cell, eff_pol)
     bg = float(np.percentile(sub_p, 85))
     if bg - float(sub_p.min()) < 40.0:
         return []
@@ -1273,7 +1280,7 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     mode = "touch"
                 else:
                     continue
-                parts = clean_cell_crop(gray, x0, y0, x1, y1, pol=pol, ys_scale=ys_scale)
+                parts = clean_cell_crop(gray, x0, y0, x1, y1, pol=pol, ys_scale=ys_scale, bgr=color_tab)
                 for q_b, cr_b in parts:
                     cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
 
@@ -1302,18 +1309,23 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                         accept = (min_cf >= orig_cf - 0.02) or (orig_cf < 0.78 and min_cf >= 0.65)
                 if accept:
                     old_empty = not grid[r0][c0]
-                    grid[r0][c0] = joined
+                    joined_u = joined.replace("□", "■")
+                    grid[r0][c0] = joined_u
                     if extra_lines is not None and old_empty:
                         q0 = bands[0][0]
+                        unk_sp = [[idx_u, idx_u + 1] for idx_u, ch_u in enumerate(joined_u) if ch_u == "■"]
+                        has_unk = bool(unk_sp)
                         extra_lines.append({
                             "box": back(q0),
-                            "text": joined,
+                            "text": joined_u,
                             "conf": round(min_cf, 3),
                             "p_text": 1.0,
                             "src": "tab",
                             "kind": "印字",
                             "script": "その他",
-                            "check": False,
+                            "check": bool(has_unk),
+                            "has_unknown": has_unk,
+                            "unknown_spans": unk_sp,
                             "p_ok": None,
                             "reader": "main",
                             "agree": None,
@@ -1357,7 +1369,7 @@ def recover_empty_cells(g_oriented, tables, grids, reader, pol="median"):
             cw, ch = float(x1 - x0), float(y1 - y0)
             if not (10.0 <= cw <= 380.0 and 10.0 <= ch <= 110.0):
                 continue
-            for q_b, cr_b in clean_cell_crop(gray, x0, y0, x1, y1, pol=pol):
+            for q_b, cr_b in clean_cell_crop(gray, x0, y0, x1, y1, pol=pol, bgr=(g_oriented if g_oriented.ndim == 3 else None)):
                 cand.append((gr, r0, c0, q_b, cr_b))
     if not cand:
         return []

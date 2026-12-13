@@ -1,8 +1,8 @@
 use crate::imgproc::{
     adaptive_threshold_mean_inv, blur_box_f32, connected_components_8, copy_make_border_const,
     dilate_rect_bin, gaussian_blur_u8_sigma2, median_blur_u8, median_u8, morph_close_bin,
-    morph_close_u8_rect, morph_open_bin, polar, quantile_f32, resize_area_u8, resize_bicubic_u8,
-    resize_bilinear_u8, rot90_u8, GrayImage, RgbImage,
+    morph_close_u8_rect, morph_open_bin, polar, project_color_crop_u8, quantile_f32,
+    resize_area_u8, resize_bicubic_u8, resize_bilinear_u8, rot90_u8, GrayImage, RgbImage,
 };
 use crate::ort_api::Session;
 use crate::reader::{tidy, CTCRescorer, CodeSpecialist, LineReader};
@@ -3089,6 +3089,7 @@ pub fn clean_cell_crop(
     y1: f32,
     pol: &str,
     ys_scale: f32,
+    color_or: Option<&RgbImage>,
 ) -> Vec<([[f32; 2]; 4], GrayImage)> {
     let ext = 2isize;
     let ix0 = (x0.round() as isize - ext).clamp(0, gray.w as isize) as usize;
@@ -3104,7 +3105,20 @@ pub fn clean_cell_crop(
     } else {
         pol
     };
-    let sub_p = polar(&raw_cell, eff_pol);
+    let sub_p = if eff_pol == "color" {
+        if let Some(rgb) = color_or.filter(|c| c.w == gray.w && c.h == gray.h) {
+            let raw_rgb = rgb.crop_rect(ix0, iy0, ix1, iy1);
+            let (proj_opt, _, skip) = project_color_crop_u8(&raw_rgb, &raw_cell, eff_pol);
+            if skip {
+                return Vec::new();
+            }
+            proj_opt.unwrap_or_else(|| polar(&raw_cell, eff_pol))
+        } else {
+            polar(&raw_cell, eff_pol)
+        }
+    } else {
+        polar(&raw_cell, eff_pol)
+    };
     let w = sub_p.w;
     let h = sub_p.h;
     let sub_f: Vec<f32> = sub_p.data.iter().map(|&v| v as f32).collect();
@@ -3496,7 +3510,7 @@ pub fn finish_tables(
                 } else {
                     continue;
                 };
-                for (q_b, cr_b) in clean_cell_crop(g_read, c.x0, c.y0, c.x1, c.y1, pol, ys_scale) {
+                for (q_b, cr_b) in clean_cell_crop(g_read, c.x0, c.y0, c.x1, c.y1, pol, ys_scale, color_tab) {
                     cands.push(CandBand {
                         ti,
                         r0: c.r0,
@@ -3646,7 +3660,7 @@ pub fn finish_tables(
                     .collect::<Vec<_>>()
                     .join(" ")
                     .trim()
-                    .to_string();
+                    .replace('□', "■");
                 let min_cf = bands.iter().map(|b| b.2).fold(f32::INFINITY, f32::min);
                 if joined.is_empty() {
                     continue;
