@@ -1411,22 +1411,25 @@ pub fn resolve_icon_line(
     if raw_spans.is_empty() && crop_img.w > 0 && crop_img.h == 32 && !icon_prob.is_empty() {
         if let Some(c_chk) = chk {
             let mx0 = icon_prob.iter().copied().fold(0.0f32, f32::max);
-            if (0.42..0.78).contains(&mx0) {
-                let pw = crop_img.w + 2;
-                let mut pdata = vec![255u8; pw * 32];
-                for y in 0..32 {
-                    pdata[y * pw + 2..y * pw + pw].copy_from_slice(&crop_img.data[y * crop_img.w..(y + 1) * crop_img.w]);
-                }
-                let c_pad = GrayImage { w: pw, h: 32, data: pdata };
-                if let Ok((_, _, ics)) = c_chk.check_with_icons(&[c_pad]) {
-                    if let Some(ip2) = ics.into_iter().next() {
-                        let cand: Vec<(usize, usize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, 2)
-                            .into_iter()
-                            .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
-                            .collect();
-                        if !cand.is_empty() {
-                            raw_spans = cand;
-                            used_phase_shift = true;
+            if (0.42..0.80).contains(&mx0) {
+                for sh in [2usize, 3, 1] {
+                    let pw = crop_img.w + sh;
+                    let mut pdata = vec![255u8; pw * 32];
+                    for y in 0..32 {
+                        pdata[y * pw + sh..y * pw + pw].copy_from_slice(&crop_img.data[y * crop_img.w..(y + 1) * crop_img.w]);
+                    }
+                    let c_pad = GrayImage { w: pw, h: 32, data: pdata };
+                    if let Ok((_, _, ics)) = c_chk.check_with_icons(&[c_pad]) {
+                        if let Some(ip2) = ics.into_iter().next() {
+                            let cand: Vec<(usize, usize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, sh as isize)
+                                .into_iter()
+                                .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
+                                .collect();
+                            if !cand.is_empty() {
+                                raw_spans = cand;
+                                used_phase_shift = true;
+                                break;
+                            }
                         }
                     }
                 }

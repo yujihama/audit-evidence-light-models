@@ -837,7 +837,7 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
             }
         }
     }
-    let near_dark = dilate_rect_bin(&dark_ink_roi, rw, rh, 5, 5);
+    let near_dark = dilate_rect_bin(&dark_ink_roi, rw, rh, 55, 33);
 
     let mut out = y.data.clone();
     let mut any_cond = false;
@@ -870,7 +870,7 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
             let sat_bg = p_bg[0].max(p_bg[1]).max(p_bg[2]) as i16
                 - p_bg[0].min(p_bg[1]).min(p_bg[2]) as i16;
             let is_chroma = sat_px.max(sat_bg) >= 22 && (d_chr - d_chr_min) >= 14;
-            let seal_guard = near_dark[i_roi] > 0 && by >= 195 && (p_full[0] as i16 - p_full[1] as i16) > 40;
+            let seal_guard = near_dark[i_roi] > 0 && by >= 195 && (p_full[0] as i16 - p_full[1] as i16) >= 18;
             let cond_iso = dy < 52 && d_chr >= 32 && (d_chr + 8) > dy;
             let cond_warm_cyan = by >= 190
                 && yi < by
@@ -2588,8 +2588,16 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
     let n_px = w * h;
 
     // (1) 1-bit Bilevel FAX scanline 1px dropout bridge
-    let mid_cnt = g.data.iter().filter(|&&v| v > 24 && v < 231).count();
-    if (mid_cnt as f32 / n_px as f32) <= 0.015 {
+    let non_bg_cnt = g.data.iter().filter(|&&v| v < 238).count();
+    let mid_cnt = if non_bg_cnt > 0 {
+        g.data.iter().filter(|&&v| v > 24 && v < 231).count()
+    } else {
+        0
+    };
+    if non_bg_cnt > 0
+        && (mid_cnt as f32 / n_px as f32) <= 0.015
+        && (mid_cnt as f32 / non_bg_cnt as f32) <= 0.12
+    {
         let dark_cnt = g.data.iter().filter(|&&v| v <= 128).count();
         let dark_frac = dark_cnt as f32 / n_px as f32;
         if (0.002..=0.25).contains(&dark_frac) {

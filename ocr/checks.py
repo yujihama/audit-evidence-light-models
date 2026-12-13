@@ -162,13 +162,15 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
     raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
     if (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
         mx0 = float(np.max(icon_prob))
-        if 0.42 <= mx0 < 0.78:
-            c_pad = np.pad(crop_img, ((0, 0), (2, 0)), mode="constant", constant_values=255)
-            ip2 = chk.icon_prob_single(c_pad)
-            cand = [(a, b, pk, mn) for a, b, pk, mn in _extract_icon_spans(crop_img, ip2, 2) if (b - a) >= 16 and pk >= 0.88 and mn >= 0.75]
-            if cand:
-                raw_spans = cand
-                used_phase_shift = True
+        if 0.42 <= mx0 < 0.80:
+            for sh in (2, 3, 1):
+                c_pad = np.pad(crop_img, ((0, 0), (sh, 0)), mode="constant", constant_values=255)
+                ip2 = chk.icon_prob_single(c_pad)
+                cand = [(a, b, pk, mn) for a, b, pk, mn in _extract_icon_spans(crop_img, ip2, sh) if (b - a) >= 16 and pk >= 0.88 and mn >= 0.75]
+                if cand:
+                    raw_spans = cand
+                    used_phase_shift = True
+                    break
     if not raw_spans and "□" not in text:
         return "line", text, False, [], 0.0
 

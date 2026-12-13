@@ -726,8 +726,10 @@ def preprocess_page_gray(g, bgr=None):
         return g
     out = g
     # (1) 1-bit Bilevel FAX scanline 1px dropout bridge
-    mid_frac = float(((out > 24) & (out < 231)).mean())
-    if mid_frac <= 0.015:
+    # ページ面積全体ではなく非白紙インク領域(out < 238)に対する中間階調比率で判定し、余白の広いアンチエイリアスPDF/小文字ページの誤2値化破壊を防ぐ
+    non_bg_cnt = int((out < 238).sum())
+    mid_cnt = int(((out > 24) & (out < 231)).sum()) if non_bg_cnt > 0 else 0
+    if non_bg_cnt > 0 and (mid_cnt / float(W * H)) <= 0.015 and (mid_cnt / float(non_bg_cnt)) <= 0.12:
         dark_frac = float((out <= 128).mean())
         if 0.002 <= dark_frac <= 0.25:
             b = out <= 128
@@ -1136,8 +1138,8 @@ def ocr_to_gray(bgr, pol="median"):
     sat_bg = cv2.subtract(cv2.max(cv2.max(bb_c, bg_c), br_c), cv2.min(cv2.min(bb_c, bg_c), br_c))
     is_chroma = (cv2.max(sat_px, sat_bg) >= 22) & ((d_chr.astype(np.int16) - d_chr_min.astype(np.int16)) >= 14)
     dark_ink = ((mx_c < 105) & (sat_px < 42)).astype(np.uint8)
-    near_dark = cv2.dilate(dark_ink, np.ones((5, 5), np.uint8)) > 0
-    seal_guard = near_dark & (bg_y >= 195) & (cv2.subtract(r_c, g_c) > 40)
+    near_dark = cv2.dilate(dark_ink, np.ones((33, 55), np.uint8)) > 0
+    seal_guard = near_dark & (bg_y >= 195) & (cv2.subtract(r_c, g_c) >= 18)
     cond_iso = (dy < 52) & (d_chr >= 32) & ((d_chr.astype(np.int16) + 8) > dy.astype(np.int16))
     cond_warm_cyan = (bg_y >= 190) & (y_roi < bg_y) & (cv2.subtract(g_c, mn_c) >= 40) & (dy < 145) & (d_chr >= 90) & (d_chr.astype(np.int16) >= dy.astype(np.int16) + 32)
     cond = (cond_iso | cond_warm_cyan) & is_chroma & (~seal_guard)
