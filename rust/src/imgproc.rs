@@ -102,23 +102,25 @@ pub fn resize_area_u8(src: &GrayImage, dst_w: usize, dst_h: usize) -> GrayImage 
         x_spans.push((ix0, ix1, w_left, w_right));
     }
 
-    let mut tmp = vec![0.0f32; src.h * dst_w];
-    for r in 0..src.h {
+    let mut cached_y: Option<usize> = None;
+    let mut cached_row = vec![0.0f32; dst_w];
+    let mut cur_row = vec![0.0f32; dst_w];
+    let mut acc = vec![0.0f32; dst_w];
+    let fill_row = |r: usize, dst: &mut [f32]| {
         let srow = &src.data[r * src.w..(r + 1) * src.w];
-        let trow = &mut tmp[r * dst_w..(r + 1) * dst_w];
         for (dx, &(ix0, ix1, wl, wr)) in x_spans.iter().enumerate() {
             if ix1 == ix0 + 1 {
-                trow[dx] = srow[ix0] as f32;
+                dst[dx] = srow[ix0] as f32;
             } else {
-                let mut acc = srow[ix0] as f32 * wl;
+                let mut a = srow[ix0] as f32 * wl;
                 for x in (ix0 + 1)..(ix1 - 1) {
-                    acc += srow[x] as f32;
+                    a += srow[x] as f32;
                 }
-                acc += srow[ix1 - 1] as f32 * wr;
-                trow[dx] = acc * inv_sx;
+                a += srow[ix1 - 1] as f32 * wr;
+                dst[dx] = a * inv_sx;
             }
         }
-    }
+    };
 
     let inv_sy = (1.0 / sy) as f32;
     let mut out = vec![0u8; dst_w * dst_h];
@@ -129,27 +131,36 @@ pub fn resize_area_u8(src: &GrayImage, dst_w: usize, dst_h: usize) -> GrayImage 
         let iy1 = (fy1.ceil() as usize).clamp(iy0 + 1, src.h);
         let orow = &mut out[dy * dst_w..(dy + 1) * dst_w];
         if iy1 == iy0 + 1 {
-            let trow = &tmp[iy0 * dst_w..(iy0 + 1) * dst_w];
+            if cached_y != Some(iy0) {
+                fill_row(iy0, &mut cached_row);
+                cached_y = Some(iy0);
+            }
             for dx in 0..dst_w {
-                orow[dx] = trow[dx].round().clamp(0.0, 255.0) as u8;
+                orow[dx] = cached_row[dx].round().clamp(0.0, 255.0) as u8;
             }
         } else {
             let hl = (iy0 as f64 + 1.0 - fy0).min(fy1 - fy0) as f32;
             let hr = (fy1 - (iy1 as f64 - 1.0)).max(0.0).min(1.0) as f32;
-            let mut acc = vec![0.0f32; dst_w];
-            let r0 = &tmp[iy0 * dst_w..(iy0 + 1) * dst_w];
-            for dx in 0..dst_w {
-                acc[dx] = r0[dx] * hl;
-            }
-            for y in (iy0 + 1)..(iy1 - 1) {
-                let ry = &tmp[y * dst_w..(y + 1) * dst_w];
+            if cached_y == Some(iy0) {
                 for dx in 0..dst_w {
-                    acc[dx] += ry[dx];
+                    acc[dx] = cached_row[dx] * hl;
+                }
+            } else {
+                fill_row(iy0, &mut cur_row);
+                for dx in 0..dst_w {
+                    acc[dx] = cur_row[dx] * hl;
                 }
             }
-            let rl = &tmp[(iy1 - 1) * dst_w..iy1 * dst_w];
+            for y in (iy0 + 1)..(iy1 - 1) {
+                fill_row(y, &mut cur_row);
+                for dx in 0..dst_w {
+                    acc[dx] += cur_row[dx];
+                }
+            }
+            fill_row(iy1 - 1, &mut cached_row);
+            cached_y = Some(iy1 - 1);
             for dx in 0..dst_w {
-                orow[dx] = ((acc[dx] + rl[dx] * hr) * inv_sy).round().clamp(0.0, 255.0) as u8;
+                orow[dx] = ((acc[dx] + cached_row[dx] * hr) * inv_sy).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -183,16 +194,19 @@ pub fn resize_area_rgb(src: &RgbImage, dst_w: usize, dst_h: usize) -> RgbImage {
         let wr = (fx1 - (ix1 as f64 - 1.0)).max(0.0).min(1.0) as f32;
         x_spans.push((ix0, ix1, wl, wr));
     }
-    let mut tmp = vec![0.0f32; src.h * dst_w * 3];
-    for r in 0..src.h {
+    let sx_f = sx as f32;
+    let mut cached_y: Option<usize> = None;
+    let mut cached_row = vec![0.0f32; dst_w * 3];
+    let mut cur_row = vec![0.0f32; dst_w * 3];
+    let mut acc = vec![0.0f32; dst_w * 3];
+    let fill_row = |r: usize, dst: &mut [f32]| {
         let srow = &src.data[r * src.w * 3..(r + 1) * src.w * 3];
-        let trow = &mut tmp[r * dst_w * 3..(r + 1) * dst_w * 3];
         for (dx, &(ix0, ix1, wl, wr)) in x_spans.iter().enumerate() {
             if ix1 == ix0 + 1 {
                 let b = ix0 * 3;
-                trow[dx * 3] = srow[b] as f32 * sx as f32;
-                trow[dx * 3 + 1] = srow[b + 1] as f32 * sx as f32;
-                trow[dx * 3 + 2] = srow[b + 2] as f32 * sx as f32;
+                dst[dx * 3] = srow[b] as f32 * sx_f;
+                dst[dx * 3 + 1] = srow[b + 1] as f32 * sx_f;
+                dst[dx * 3 + 2] = srow[b + 2] as f32 * sx_f;
             } else {
                 let mut a0 = srow[ix0 * 3] as f32 * wl;
                 let mut a1 = srow[ix0 * 3 + 1] as f32 * wl;
@@ -204,13 +218,14 @@ pub fn resize_area_rgb(src: &RgbImage, dst_w: usize, dst_h: usize) -> RgbImage {
                     a2 += srow[b + 2] as f32;
                 }
                 let bl = (ix1 - 1) * 3;
-                trow[dx * 3] = a0 + srow[bl] as f32 * wr;
-                trow[dx * 3 + 1] = a1 + srow[bl + 1] as f32 * wr;
-                trow[dx * 3 + 2] = a2 + srow[bl + 2] as f32 * wr;
+                dst[dx * 3] = a0 + srow[bl] as f32 * wr;
+                dst[dx * 3 + 1] = a1 + srow[bl + 1] as f32 * wr;
+                dst[dx * 3 + 2] = a2 + srow[bl + 2] as f32 * wr;
             }
         }
-    }
+    };
     let mut out = vec![0u8; dst_w * dst_h * 3];
+    let k_inv_sx = (1.0 / sx) as f32;
     for dy in 0..dst_h {
         let fy0 = dy as f64 * sy;
         let fy1 = (dy + 1) as f64 * sy;
@@ -218,28 +233,36 @@ pub fn resize_area_rgb(src: &RgbImage, dst_w: usize, dst_h: usize) -> RgbImage {
         let iy1 = (fy1.ceil() as usize).clamp(iy0 + 1, src.h);
         let orow = &mut out[dy * dst_w * 3..(dy + 1) * dst_w * 3];
         if iy1 == iy0 + 1 {
-            let trow = &tmp[iy0 * dst_w * 3..(iy0 + 1) * dst_w * 3];
-            let k = (1.0 / sx) as f32;
+            if cached_y != Some(iy0) {
+                fill_row(iy0, &mut cached_row);
+                cached_y = Some(iy0);
+            }
             for i in 0..dst_w * 3 {
-                orow[i] = (trow[i] * k).round().clamp(0.0, 255.0) as u8;
+                orow[i] = (cached_row[i] * k_inv_sx).round().clamp(0.0, 255.0) as u8;
             }
         } else {
             let hl = (iy0 as f64 + 1.0 - fy0).min(fy1 - fy0) as f32;
             let hr = (fy1 - (iy1 as f64 - 1.0)).max(0.0).min(1.0) as f32;
-            let mut acc = vec![0.0f32; dst_w * 3];
-            let r0 = &tmp[iy0 * dst_w * 3..(iy0 + 1) * dst_w * 3];
-            for i in 0..dst_w * 3 {
-                acc[i] = r0[i] * hl;
-            }
-            for y in (iy0 + 1)..(iy1 - 1) {
-                let ry = &tmp[y * dst_w * 3..(y + 1) * dst_w * 3];
+            if cached_y == Some(iy0) {
                 for i in 0..dst_w * 3 {
-                    acc[i] += ry[i];
+                    acc[i] = cached_row[i] * hl;
+                }
+            } else {
+                fill_row(iy0, &mut cur_row);
+                for i in 0..dst_w * 3 {
+                    acc[i] = cur_row[i] * hl;
                 }
             }
-            let rl = &tmp[(iy1 - 1) * dst_w * 3..iy1 * dst_w * 3];
+            for y in (iy0 + 1)..(iy1 - 1) {
+                fill_row(y, &mut cur_row);
+                for i in 0..dst_w * 3 {
+                    acc[i] += cur_row[i];
+                }
+            }
+            fill_row(iy1 - 1, &mut cached_row);
+            cached_y = Some(iy1 - 1);
             for i in 0..dst_w * 3 {
-                orow[i] = ((acc[i] + rl[i] * hr) * inv_area).round().clamp(0.0, 255.0) as u8;
+                orow[i] = ((acc[i] + cached_row[i] * hr) * inv_area).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -678,7 +701,33 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         return y;
     }
 
-    let sm = resize_area_rgb(rgb, (w / 8).max(16), (h / 8).max(16));
+    let sw_sm = (w / 8).max(16);
+    let sh_sm = (h / 8).max(16);
+    let sm = if w >= sw_sm * 8 && h >= sh_sm * 8 && w.max(h) >= 3200 {
+        let mut sdata = vec![0u8; sw_sm * sh_sm * 3];
+        for sy in 0..sh_sm {
+            let y0 = sy * 8;
+            let dst = &mut sdata[sy * sw_sm * 3..(sy + 1) * sw_sm * 3];
+            let mut row_acc = vec![0u32; sw_sm * 3];
+            for dy in 0..8 {
+                let srow = &rgb.data[(y0 + dy) * w * 3..(y0 + dy) * w * 3 + sw_sm * 24];
+                for (sx, px8) in srow.chunks_exact(24).enumerate() {
+                    let a = &mut row_acc[sx * 3..sx * 3 + 3];
+                    for dx in 0..8 {
+                        a[0] += px8[dx * 3] as u32;
+                        a[1] += px8[dx * 3 + 1] as u32;
+                        a[2] += px8[dx * 3 + 2] as u32;
+                    }
+                }
+            }
+            for i in 0..sw_sm * 3 {
+                dst[i] = ((row_acc[i] + 32) / 64) as u8;
+            }
+        }
+        RgbImage { w: sw_sm, h: sh_sm, data: sdata }
+    } else {
+        resize_area_rgb(rgb, sw_sm, sh_sm)
+    };
     let total_sm = sm.w * sm.h;
     let mut sat_cnt_24 = 0usize;
     let mut sm_sat_28 = vec![0u8; total_sm];
@@ -744,18 +793,40 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         }
         if any_hl {
             let dil_hl = dilate_rect_bin(&valid_hl, sm.w, sm.h, 5, 3);
-            for yy in 0..h {
-                let sy = (yy * sm.h / h).min(sm.h - 1);
-                for xx in 0..w {
-                    let sx = (xx * sm.w / w).min(sm.w - 1);
-                    if dil_hl[sy * sm.w + sx] > 0 {
-                        let idx = yy * w + xx;
-                        let px = &rgb.data[idx * 3..idx * 3 + 3];
-                        let mx_f = px[0].max(px[1]).max(px[2]);
-                        let mn_f = px[0].min(px[1]).min(px[2]);
-                        if mx_f >= 155 && (mx_f as i16 - mn_f as i16) >= 36 {
-                            if mx_f > y.data[idx] {
-                                y.data[idx] = mx_f;
+            let mut hx0 = sm.w;
+            let mut hy0 = sm.h;
+            let mut hx1 = 0usize;
+            let mut hy1 = 0usize;
+            for sy in 0..sm.h {
+                let r_sl = &dil_hl[sy * sm.w..(sy + 1) * sm.w];
+                for sx in 0..sm.w {
+                    if r_sl[sx] > 0 {
+                        hx0 = hx0.min(sx);
+                        hy0 = hy0.min(sy);
+                        hx1 = hx1.max(sx + 1);
+                        hy1 = hy1.max(sy + 1);
+                    }
+                }
+            }
+            if hx0 < hx1 && hy0 < hy1 {
+                let fy0_h = hy0 * h / sm.h;
+                let fy1_h = ((hy1 * h + sm.h - 1) / sm.h).min(h);
+                let fx0_h = hx0 * w / sm.w;
+                let fx1_h = ((hx1 * w + sm.w - 1) / sm.w).min(w);
+                for yy in fy0_h..fy1_h {
+                    let sy = (yy * sm.h / h).min(sm.h - 1);
+                    let d_row = &dil_hl[sy * sm.w..];
+                    for xx in fx0_h..fx1_h {
+                        let sx = (xx * sm.w / w).min(sm.w - 1);
+                        if d_row[sx] > 0 {
+                            let idx = yy * w + xx;
+                            let px = &rgb.data[idx * 3..idx * 3 + 3];
+                            let mx_f = px[0].max(px[1]).max(px[2]);
+                            let mn_f = px[0].min(px[1]).min(px[2]);
+                            if mx_f >= 155 && (mx_f as i16 - mn_f as i16) >= 36 {
+                                if mx_f > y.data[idx] {
+                                    y.data[idx] = mx_f;
+                                }
                             }
                         }
                     }
@@ -772,7 +843,11 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
     let f_bg = (320.0f32 / (h.max(w).max(1) as f32)).min(0.22);
     let bw_s = ((w as f32 * f_bg).round() as usize).max(16);
     let bh_s = ((h as f32 * f_bg).round() as usize).max(16);
-    let bg_small = resize_area_rgb(rgb, bw_s, bh_s);
+    let bg_small = if sm.w >= bw_s && sm.h >= bh_s {
+        resize_area_rgb(&sm, bw_s, bh_s)
+    } else {
+        resize_area_rgb(rgb, bw_s, bh_s)
+    };
     let bg_s = median_blur_rgb(&bg_small, 7);
     let bg_lo_s = erode_rgb_3x3(&bg_s);
     let bg_hi_s = dilate_rgb_3x3(&bg_s);
@@ -839,8 +914,6 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
     }
     let near_dark = dilate_rect_bin(&dark_ink_roi, rw, rh, 55, 33);
 
-    let mut out = y.data.clone();
-    let mut any_cond = false;
     for ry in 0..rh {
         let yy = fy0 + ry;
         for rx in 0..rw {
@@ -879,8 +952,7 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
                 && d_chr >= 90
                 && d_chr >= dy + 32;
             if (cond_iso || cond_warm_cyan) && is_chroma && !seal_guard {
-                any_cond = true;
-                out[i_full] = if yi > by + 10 {
+                y.data[i_full] = if yi > by + 10 {
                     (yi + d_chr).min(255) as u8
                 } else {
                     (by - ((d_chr * 11) >> 3)).max(0) as u8
@@ -888,10 +960,7 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
             }
         }
     }
-    if !any_cond {
-        return y;
-    }
-    GrayImage { w, h, data: out }
+    y
 }
 
 pub fn otsu_threshold(data: &[u8]) -> u8 {
@@ -1701,10 +1770,21 @@ pub fn project_color_crop_u8(rgb_crop: &RgbImage, gray_crop: &GrayImage, pol: &s
             }
             let min_lr = max(4, (0.45 * h as f32) as usize);
             let min_tb = max(6, (0.28 * w as f32) as usize);
+            let min_vh = max(6, (0.72 * h as f32) as usize);
+            let min_hw = max(10, (0.35 * w as f32) as usize);
+            let max_vw = max(3, mb_x + 1);
+            let max_hh = max(3, mb + 1);
             let mut erase = vec![false; n_cc];
             for cid in 1..n_cc {
                 let area_c = st[cid][4];
                 if area_c <= 0 || !edge_mask[cid] {
+                    continue;
+                }
+                let comp_w = st[cid][2].max(0) as usize;
+                let comp_h = st[cid][3].max(0) as usize;
+                let is_vborder = comp_w <= max_vw && comp_h >= min_vh;
+                let is_hborder = comp_h <= max_hh && comp_w >= min_hw;
+                if !(is_vborder || is_hborder) {
                     continue;
                 }
                 let in_c = in_cnt[cid];
@@ -1716,7 +1796,9 @@ pub fn project_color_crop_u8(rgb_crop: &RgbImage, gray_crop: &GrayImage, pol: &s
                     let rgt_rows = (0..h).filter(|&yy| ((w - mb_x)..w).any(|xx| lab[yy * w + xx] == c_id)).count();
                     let top_cols = (0..w).filter(|&xx| (0..mb).any(|yy| lab[yy * w + xx] == c_id)).count();
                     let bot_cols = (0..w).filter(|&xx| ((h - mb)..h).any(|yy| lab[yy * w + xx] == c_id)).count();
-                    if lft_rows.max(rgt_rows) >= min_lr || top_cols.max(bot_cols) >= min_tb {
+                    if (is_vborder && lft_rows.max(rgt_rows) >= min_lr)
+                        || (is_hborder && top_cols.max(bot_cols) >= min_tb)
+                    {
                         erase[cid] = true;
                     }
                 }
@@ -1918,6 +2000,9 @@ pub fn dilate_rect_bin(mask: &[u8], w: usize, h: usize, kw: usize, kh: usize) ->
         let mut ps = vec![0u32; w + 1];
         for y in 0..h {
             let row = &mask[y * w..(y + 1) * w];
+            if !row.iter().any(|&v| v > 0) {
+                continue;
+            }
             for x in 0..w {
                 ps[x + 1] = ps[x] + u32::from(row[x] > 0);
             }
@@ -2123,16 +2208,16 @@ pub fn erode_u8_rect(src: &[u8], w: usize, h: usize, kw: usize, kh: usize) -> Ve
             tmp[y * w + x] = row[l..r].iter().copied().min().unwrap_or(0);
         }
     }
-    let mut out = vec![0u8; w * h];
+    let mut out = vec![255u8; w * h];
     for y in 0..h {
         let t = y.saturating_sub(ry0);
         let b = (y + ry1 + 1).min(h);
-        for x in 0..w {
-            let mut mn = 255u8;
-            for yy in t..b {
-                mn = mn.min(tmp[yy * w + x]);
+        let dst = &mut out[y * w..(y + 1) * w];
+        for yy in t..b {
+            let r_sl = &tmp[yy * w..(yy + 1) * w];
+            for x in 0..w {
+                dst[x] = dst[x].min(r_sl[x]);
             }
-            out[y * w + x] = mn;
         }
     }
     out
@@ -2156,12 +2241,12 @@ pub fn dilate_u8_rect(src: &[u8], w: usize, h: usize, kw: usize, kh: usize) -> V
     for y in 0..h {
         let t = y.saturating_sub(ry0);
         let b = (y + ry1 + 1).min(h);
-        for x in 0..w {
-            let mut mx = 0u8;
-            for yy in t..b {
-                mx = mx.max(tmp[yy * w + x]);
+        let dst = &mut out[y * w..(y + 1) * w];
+        for yy in t..b {
+            let r_sl = &tmp[yy * w..(yy + 1) * w];
+            for x in 0..w {
+                dst[x] = dst[x].max(r_sl[x]);
             }
-            out[y * w + x] = mx;
         }
     }
     out
@@ -2201,14 +2286,19 @@ pub fn gaussian_blur_u8_sigma(src: &[u8], w: usize, h: usize, sigma: f32) -> Vec
         }
     }
     let mut out = vec![0u8; w * h];
+    let mut acc_row = vec![0.0f32; w];
     for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0f32;
-            for (i, &wgt) in k.iter().enumerate() {
-                let sy = clamp_i(y as i32 + i as i32 - rad as i32, 0, h as i32 - 1);
-                acc += tmp[sy * w + x] * wgt;
+        acc_row.fill(0.0);
+        for (i, &wgt) in k.iter().enumerate() {
+            let sy = clamp_i(y as i32 + i as i32 - rad as i32, 0, h as i32 - 1);
+            let r_sl = &tmp[sy * w..(sy + 1) * w];
+            for x in 0..w {
+                acc_row[x] += r_sl[x] * wgt;
             }
-            out[y * w + x] = acc.round().clamp(0.0, 255.0) as u8;
+        }
+        let dst = &mut out[y * w..(y + 1) * w];
+        for x in 0..w {
+            dst[x] = acc_row[x].round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -2257,22 +2347,19 @@ pub fn gaussian_blur_rgb_sigma(src: &RgbImage, sigma: f32) -> RgbImage {
         }
     }
     let mut out = vec![0u8; w * h * 3];
+    let mut acc_row = vec![0.0f32; w * 3];
     for y in 0..h {
-        for x in 0..w {
-            let mut a0 = 0.0f32;
-            let mut a1 = 0.0f32;
-            let mut a2 = 0.0f32;
-            for (i, &wgt) in k.iter().enumerate() {
-                let sy = clamp_i(y as i32 + i as i32 - rad as i32, 0, h as i32 - 1);
-                let idx = (sy * w + x) * 3;
-                a0 += tmp[idx] * wgt;
-                a1 += tmp[idx + 1] * wgt;
-                a2 += tmp[idx + 2] * wgt;
+        acc_row.fill(0.0);
+        for (i, &wgt) in k.iter().enumerate() {
+            let sy = clamp_i(y as i32 + i as i32 - rad as i32, 0, h as i32 - 1);
+            let r_sl = &tmp[sy * w * 3..(sy + 1) * w * 3];
+            for idx in 0..w * 3 {
+                acc_row[idx] += r_sl[idx] * wgt;
             }
-            let d = (y * w + x) * 3;
-            out[d] = a0.round().clamp(0.0, 255.0) as u8;
-            out[d + 1] = a1.round().clamp(0.0, 255.0) as u8;
-            out[d + 2] = a2.round().clamp(0.0, 255.0) as u8;
+        }
+        let dst = &mut out[y * w * 3..(y + 1) * w * 3];
+        for idx in 0..w * 3 {
+            dst[idx] = acc_row[idx].round().clamp(0.0, 255.0) as u8;
         }
     }
     RgbImage { w, h, data: out }
@@ -3378,5 +3465,170 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
         orig_w: w0,
         orig_h: h0,
         h_inv,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bin_morph_and_box_blur_exact() {
+        let w = 23usize;
+        let h = 17usize;
+        let mut mask = vec![0u8; w * h];
+        let mut fsrc = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (x * 7 + y * 13) % 11;
+                mask[y * w + x] = if v < 4 { 255 } else { 0 };
+                fsrc[y * w + x] = ((x * 17 + y * 31) % 251) as f32;
+            }
+        }
+        for &(kw, kh) in &[(1, 1), (5, 1), (1, 5), (5, 3), (7, 5)] {
+            let dil = dilate_rect_bin(&mask, w, h, kw, kh);
+            let ero = erode_rect_bin(&mask, w, h, kw, kh);
+            let blr = blur_box_f32(&fsrc, w, h, kw, kh);
+            let rx0 = kw / 2;
+            let rx1 = kw.saturating_sub(rx0 + 1);
+            let ry0 = kh / 2;
+            let ry1 = kh.saturating_sub(ry0 + 1);
+            for y in 0..h {
+                let t = y.saturating_sub(ry0);
+                let b = (y + ry1 + 1).min(h);
+                for x in 0..w {
+                    let l = x.saturating_sub(rx0);
+                    let r = (x + rx1 + 1).min(w);
+                    let mut any_on = false;
+                    let mut all_on = true;
+                    let mut sum = 0.0f64;
+                    for yy in t..b {
+                        for xx in l..r {
+                            let on = mask[yy * w + xx] > 0;
+                            any_on |= on;
+                            all_on &= on;
+                            sum += fsrc[yy * w + xx] as f64;
+                        }
+                    }
+                    assert_eq!(dil[y * w + x], if any_on { 255 } else { 0 });
+                    assert_eq!(ero[y * w + x], if all_on { 255 } else { 0 });
+                    let exp_b = (sum / ((b - t) * (r - l)) as f64) as f32;
+                    assert!((blr[y * w + x] - exp_b).abs() < 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_u8_morph_and_gaussian_exact() {
+        let w = 19usize;
+        let h = 15usize;
+        let mut src = vec![0u8; w * h];
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x * 29 + y * 43) % 256) as u8;
+                src[y * w + x] = v;
+                let i = (y * w + x) * 3;
+                rgb[i] = v;
+                rgb[i + 1] = v.wrapping_mul(3);
+                rgb[i + 2] = 255 - v;
+            }
+        }
+        let er = erode_u8_rect(&src, w, h, 5, 3);
+        let di = dilate_u8_rect(&src, w, h, 5, 3);
+        for y in 0..h {
+            let t = y.saturating_sub(1);
+            let b = (y + 2).min(h);
+            for x in 0..w {
+                let l = x.saturating_sub(2);
+                let r = (x + 3).min(w);
+                let mut mn = 255u8;
+                let mut mx = 0u8;
+                for yy in t..b {
+                    for xx in l..r {
+                        mn = mn.min(src[yy * w + xx]);
+                        mx = mx.max(src[yy * w + xx]);
+                    }
+                }
+                assert_eq!(er[y * w + x], mn);
+                assert_eq!(di[y * w + x], mx);
+            }
+        }
+        let gb = gaussian_blur_u8_sigma(&src, w, h, 1.5);
+        assert_eq!(gb.len(), w * h);
+        let rgb_im = RgbImage { w, h, data: rgb };
+        let gbr = gaussian_blur_rgb_sigma(&rgb_im, 1.5);
+        assert_eq!(gbr.data.len(), w * h * 3);
+    }
+
+    #[test]
+    fn test_resize_area_streaming_consistency() {
+        let w = 67usize;
+        let h = 49usize;
+        let mut g_data = vec![0u8; w * h];
+        let mut rgb_data = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x * 3 + y * 5) % 240) as u8;
+                g_data[y * w + x] = v;
+                let i = (y * w + x) * 3;
+                rgb_data[i] = v;
+                rgb_data[i + 1] = 255 - v;
+                rgb_data[i + 2] = (v / 2) + 40;
+            }
+        }
+        let g = GrayImage { w, h, data: g_data };
+        let rgb = RgbImage { w, h, data: rgb_data };
+        for &(dw, dh) in &[(16, 12), (21, 17), (67, 25), (33, 49)] {
+            let rg = resize_area_u8(&g, dw, dh);
+            let rr = resize_area_rgb(&rgb, dw, dh);
+            assert_eq!((rg.w, rg.h, rg.data.len()), (dw, dh, dw * dh));
+            assert_eq!((rr.w, rr.h, rr.data.len()), (dw, dh, dw * dh * 3));
+        }
+        // Uniform image should stay uniform
+        let uni = RgbImage { w: 40, h: 30, data: [120u8, 60, 210].repeat(40 * 30) };
+        let ur = resize_area_rgb(&uni, 11, 7);
+        for px in ur.data.chunks_exact(3) {
+            assert_eq!(px, [120, 60, 210]);
+        }
+    }
+
+    #[test]
+    fn test_project_color_crop_u8_preserves_glyph_erases_thin_border() {
+        // White background with red leftmost glyph stroke touching x=0..8 AND a 1px thin border on x=w-1.
+        let w = 120usize;
+        let h = 32usize;
+        let mut rgb = RgbImage { w, h, data: vec![250u8; w * h * 3] };
+        let set_px = |im: &mut RgbImage, x: usize, y: usize, c: [u8; 3]| {
+            let i = (y * im.w + x) * 3;
+            im.data[i..i + 3].copy_from_slice(&c);
+        };
+        // Wide red glyph body starting at x=0 (width 9 > max_vw=4 -> must NOT be erased)
+        for y in 4..28 {
+            for x in 0..9 {
+                set_px(&mut rgb, x, y, [215, 35, 35]);
+            }
+        }
+        // Extra interior red strokes so total crop contrast passes skip_empty
+        for y in 6..26 {
+            for x in 20..40 {
+                if (x + y) % 3 == 0 {
+                    set_px(&mut rgb, x, y, [215, 35, 35]);
+                }
+            }
+        }
+        // Thin 1px vertical cell border at x=w-1 spanning full height (comp_w=1 <= max_vw -> MUST erase)
+        for y in 0..h {
+            set_px(&mut rgb, w - 1, y, [40, 40, 40]);
+        }
+        let g = rgb.to_gray();
+        let (proj_opt, _, skip) = project_color_crop_u8(&rgb, &g, "color");
+        assert!(!skip);
+        let proj = proj_opt.expect("projected image");
+        // Leftmost glyph stroke at x=0, y=15 stays dark (< 185), not erased to 248.
+        assert!(proj.data[15 * w] < 185, "left glyph erased: {}", proj.data[15 * w]);
+        // Thin vertical border at x=w-1 is erased to 248.
+        assert_eq!(proj.data[15 * w + (w - 1)], 248);
     }
 }

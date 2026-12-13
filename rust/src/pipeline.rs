@@ -33,6 +33,29 @@ use crate::imgproc::{resize_bicubic_rgb, resize_bicubic_u8};
 #[cfg(feature = "table")]
 use crate::table::{finish_tables, rot_pts_flat, TableFinder};
 
+fn code_full_line_allowed(cspec: &CodeSpecialist, base_txt: &str, code_txt: &str, code_cf: f32) -> bool {
+    let base_s = base_txt.trim();
+    let code_s = code_txt.trim();
+    if code_s.is_empty() {
+        return false;
+    }
+    if base_s.chars().count() <= 2 || code_s.chars().count() <= 2 {
+        if code_cf < 0.82 || !code_s.chars().any(|c| c.is_alphanumeric()) {
+            return false;
+        }
+        if !code_s.chars().all(|c| {
+            cspec.char_set.contains(&c)
+                && ((c.is_ascii()
+                    && (c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '#' | '.' | '/' | ':' | '%' | '$' | '+' | ',')))
+                    || base_s.contains(c))
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct IconJson {
     #[serde(rename = "box")]
@@ -255,7 +278,7 @@ impl OcrEngine {
             let chk_rel = prof.check.model.as_deref().unwrap_or("models/c2_clean/check.onnx");
             let chk_p = resolve_model_path(ocr_dir, chk_rel);
 
-            let det = Arc::new(LineDet::new(get_sess(&det_p, false)?, prof.detect.limit, prof.detect.th));
+            let det = Arc::new(LineDet::new(get_sess(&det_p, true)?, prof.detect.limit, prof.detect.th));
             let read = Arc::new(LineReader::load(get_sess(&main_p, true)?, &main_p)?);
             let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)? });
 
@@ -771,6 +794,8 @@ impl OcrEngine {
                             &b.read,
                             prof.check.accept,
                             prof.check.p_hand,
+                            prof.check.drop,
+                            prof.check.drop_conf,
                         );
                         (res, tr.elapsed().as_secs_f64())
                     },
@@ -972,9 +997,12 @@ impl OcrEngine {
                 }
                 let c_outs = cspec.read.run(&all_crops, false, 0)?;
                 for (&j, co) in code_idx.iter().zip(c_outs.iter().take(n_full)) {
+                    if !code_full_line_allowed(cspec, &rd[j], &co.text, co.conf) {
+                        continue;
+                    }
                     let has_a = rd[j].chars().any(|c| c.is_ascii_alphabetic());
                     let thr_cf = if has_a { cf[j] - 0.02 } else { cf[j] + 0.005 };
-                    if !co.text.is_empty() && co.conf >= thr_cf {
+                    if co.conf >= thr_cf {
                         if rd[j].contains(',') && co.text.contains('.') && rd[j].replace(',', ".") == co.text {
                             continue;
                         }
@@ -1083,7 +1111,16 @@ impl OcrEngine {
                     unknown_spans,
                 } => (text, has_unknown, unknown_spans),
             };
-            if final_text.is_empty() {
+            if final_text.is_empty()
+                || !LineChecker::filter(
+                    &final_text,
+                    cf[j],
+                    1.0 - p_chk[k][2],
+                    has_unknown,
+                    prof.check.drop,
+                    prof.check.drop_conf,
+                )
+            {
                 continue;
             }
             let script = if ex_chk[k][1] >= ex_chk[k][2] && ex_chk[k][1] >= ex_chk[k][3] {
@@ -1329,7 +1366,9 @@ impl OcrEngine {
                                         if !c_cr.is_empty() {
                                             let co = cspec.read.run(&c_cr, false, 0)?;
                                             for (j, o) in c_idx.into_iter().zip(co) {
-                                                if !o.text.is_empty() && o.conf >= l_cf[j] - 0.02 {
+                                                if code_full_line_allowed(cspec, &l_rd[j], &o.text, o.conf)
+                                                    && o.conf >= l_cf[j] - 0.02
+                                                {
                                                     l_rd[j] = o.text;
                                                     l_cf[j] = o.conf;
                                                     l_who[j] = "code";
@@ -1352,7 +1391,16 @@ impl OcrEngine {
                                             }
                                             IconResolveResult::Line { text, has_unknown, unknown_spans } => (text, has_unknown, unknown_spans),
                                         };
-                                        if l_txt.is_empty() {
+                                        if l_txt.is_empty()
+                                            || !LineChecker::filter(
+                                                &l_txt,
+                                                l_cf[j],
+                                                1.0 - lp_chk[k_i][2],
+                                                has_unknown,
+                                                prof.check.drop,
+                                                prof.check.drop_conf,
+                                            )
+                                        {
                                             continue;
                                         }
                                         loc_ol.push((qb, l_txt.clone(), l_cf[j]));
@@ -1718,6 +1766,8 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     read: &LineReader,
     accept: f32,
     p_hand: f32,
+    drop: f32,
+    drop_conf: f32,
 ) -> Result<(Vec<LineJson>, Vec<IconJson>), String> {
     let mut cands = find_residual(g_or, kept_quads, 250, 1400);
     cands.retain(|q| crop_has_real_contrast(g_or, q, 28.0));
@@ -1774,7 +1824,10 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
                     unknown_spans,
                 } => (text, has_unknown, unknown_spans),
             };
-            if final_text.is_empty() || mo.conf < 0.5 {
+            if final_text.is_empty()
+                || mo.conf < 0.5
+                || !LineChecker::filter(&final_text, mo.conf, p2[k][0], has_unknown, drop, drop_conf)
+            {
                 continue;
             }
             let script = if e2[k][1] >= e2[k][2] && e2[k][1] >= e2[k][3] {
@@ -1839,6 +1892,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
 }
 
 fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJson> {
+    const COV_TH: f32 = 0.68;
     if det_lines.is_empty() || rec_lines.is_empty() {
         return rec_lines;
     }
@@ -1888,7 +1942,30 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
                 }
             }
         }
-        if (cov_cnt as f32 / 200.0) < 0.75 {
+        let rcy = 0.5 * (ry0 + ry1);
+        let mut xcov = [false; 20];
+        let mut band_y0 = ry1;
+        let mut band_y1 = ry0;
+        for &k in &ov {
+            let [dx0, dy0, dx1, dy1] = db[k];
+            let dh = dy1 - dy0;
+            let dcy = 0.5 * (dy0 + dy1);
+            let ih_k = (ry1.min(dy1) - ry0.max(dy0)).max(0.0);
+            if dh > 1e-3 && ih_k >= 0.75 * rh.min(dh) && (rcy - dcy).abs() <= 0.35 * rh.max(dh) {
+                for xi in 0..20 {
+                    let gx = rx0 + (xi as f32 + 0.5) * (rw / 20.0);
+                    if gx >= dx0 && gx <= dx1 {
+                        xcov[xi] = true;
+                    }
+                }
+                band_y0 = band_y0.min(ry0.max(dy0));
+                band_y1 = band_y1.max(ry1.min(dy1));
+            }
+        }
+        let xcov_mean = xcov.iter().filter(|&&b| b).count() as f32 / 20.0;
+        if (cov_cnt as f32 / 200.0) < COV_TH
+            && !(band_y1 > band_y0 && (band_y1 - band_y0) >= 0.35 * rh && xcov_mean >= COV_TH)
+        {
             kept.push(r);
         }
     }

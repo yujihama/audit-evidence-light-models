@@ -142,6 +142,139 @@ pub fn boxes_from_map(
     (out, sc)
 }
 
+#[derive(Clone, Copy)]
+struct BandBox {
+    q: Quad,
+    c: f32,
+    k: usize,
+    b: [f32; 4], // [x0, y0, x1, y1]
+    cx: f32,
+    cy: f32,
+    area: f32,
+    flag_hi: bool,
+    flag_lo: bool,
+    dist: f32,
+}
+
+#[derive(Clone, Copy)]
+struct BandMeta {
+    b: [f32; 4],
+    cx: f32,
+    cy: f32,
+    #[allow(dead_code)]
+    area: f32,
+    k: usize,
+}
+
+impl BandBox {
+    #[inline]
+    fn from_quad(q: Quad, c: f32, k: usize, flag_lo: bool, flag_hi: bool, dist: f32, b: [f32; 4]) -> Self {
+        let cx = 0.25 * (q[0][0] + q[1][0] + q[2][0] + q[3][0]);
+        let cy = 0.25 * (q[0][1] + q[1][1] + q[2][1] + q[3][1]);
+        let area = ((b[2] - b[0]) * (b[3] - b[1])).max(0.0);
+        Self {
+            q,
+            c,
+            k,
+            b,
+            cx,
+            cy,
+            area,
+            flag_hi,
+            flag_lo,
+            dist,
+        }
+    }
+
+    #[inline]
+    fn meta(&self) -> BandMeta {
+        BandMeta {
+            b: self.b,
+            cx: self.cx,
+            cy: self.cy,
+            area: self.area,
+            k: self.k,
+        }
+    }
+}
+
+#[inline]
+fn band_hit(a: &BandMeta, b: &BandMeta) -> bool {
+    (b.b[0] <= a.cx && a.cx <= b.b[2] && b.b[1] <= a.cy && a.cy <= b.b[3])
+        || (a.b[0] <= b.cx && b.cx <= a.b[2] && a.b[1] <= b.cy && b.cy <= a.b[3])
+}
+
+fn merge_band_boxes(
+    mut whole: Vec<BandBox>,
+    cut: Vec<BandBox>,
+    ov: usize,
+    horiz_tiles: bool,
+) -> (Vec<Quad>, Vec<f32>) {
+    whole.sort_by(|a, b| b.dist.total_cmp(&a.dist));
+    let mut kept: Vec<BandMeta> = Vec::with_capacity(whole.len());
+    let mut out = Vec::with_capacity(whole.len() + cut.len());
+    let mut s_out = Vec::with_capacity(whole.len() + cut.len());
+    for item in whole {
+        let m = item.meta();
+        if kept.iter().any(|kb| kb.k != m.k && band_hit(&m, kb)) {
+            continue;
+        }
+        kept.push(m);
+        out.push(item.q);
+        s_out.push(item.c);
+    }
+    let cut_f: Vec<BandBox> = cut
+        .into_iter()
+        .filter(|item| {
+            let m = item.meta();
+            !kept.iter().any(|kb| band_hit(&m, kb))
+        })
+        .collect();
+    let mut used = vec![false; cut_f.len()];
+    for i in 0..cut_f.len() {
+        if used[i] {
+            continue;
+        }
+        let item = cut_f[i];
+        let mut b = item.b;
+        let mut k1 = item.k;
+        let mut hi_flag = item.flag_hi;
+        for j in 0..cut_f.len() {
+            if used[j] || j == i {
+                continue;
+            }
+            let item2 = cut_f[j];
+            if item2.k != k1 + 1 || !(hi_flag && item2.flag_lo) {
+                continue;
+            }
+            let b2 = item2.b;
+            let merge_ok = if horiz_tiles {
+                let ov_y = b[3].min(b2[3]) - b[1].max(b2[1]);
+                let min_h = (b[3] - b[1]).min(b2[3] - b2[1]);
+                ov_y >= 0.5 * min_h
+            } else {
+                let ov_x = b[2].min(b2[2]) - b[0].max(b2[0]);
+                let min_w = (b[2] - b[0]).min(b2[2] - b2[0]);
+                ov_x >= 0.5 * min_w
+            };
+            if merge_ok {
+                b = [b[0].min(b2[0]), b[1].min(b2[1]), b[2].max(b2[2]), b[3].max(b2[3])];
+                used[j] = true;
+                k1 = item2.k;
+                hi_flag = item2.flag_hi;
+            }
+        }
+        used[i] = true;
+        let span = if horiz_tiles { b[2] - b[0] } else { b[3] - b[1] };
+        if k1 == item.k && span < (ov as f32) - 16.0 {
+            continue;
+        }
+        out.push([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
+        s_out.push(item.c);
+    }
+    (out, s_out)
+}
+
 pub struct LineDet {
     pub sess: Arc<Session>,
     pub limit: i32,
@@ -314,75 +447,19 @@ impl LineDet {
                 for pt in &mut q {
                     pt[1] += y0 as f32;
                 }
-                let [_, qy0, _, qy1] = quad_bbox(&q);
-                let mt = if k > 0 { qy0 - y0 as f32 } else { 1e9 };
-                let mb = if k + 1 < n { (y0 + bh) as f32 - qy1 } else { 1e9 };
+                let b = quad_bbox(&q);
+                let mt = if k > 0 { b[1] - y0 as f32 } else { 1e9 };
+                let mb = if k + 1 < n { (y0 + bh) as f32 - b[3] } else { 1e9 };
                 let dist = mt.min(mb);
+                let box_rec = BandBox::from_quad(q, c, k, mt <= 20.0, mb <= 20.0, dist, b);
                 if dist <= 20.0 {
-                    cut.push((q, c, k, mb <= 20.0, mt <= 20.0, dist));
+                    cut.push(box_rec);
                 } else {
-                    whole.push((q, c, k, mb <= 20.0, mt <= 20.0, dist));
+                    whole.push(box_rec);
                 }
             }
         }
-        whole.sort_by(|a, b| b.5.total_cmp(&a.5));
-        let hit = |q: &Quad, b: &[f32; 4]| {
-            let [cx, cy] = quad_center(q);
-            b[0] <= cx && cx <= b[2] && b[1] <= cy && cy <= b[3]
-        };
-        let mut kept: Vec<(Quad, [f32; 4], usize)> = Vec::new();
-        let mut out = Vec::new();
-        let mut s_out = Vec::new();
-        for (q, c, k, _, _, _) in whole {
-            let b = quad_bbox(&q);
-            if kept.iter().any(|(q2, b2, k2)| *k2 != k && (hit(&q, b2) || hit(q2, &b))) {
-                continue;
-            }
-            kept.push((q, b, k));
-            out.push(q);
-            s_out.push(c);
-        }
-        let cut_f: Vec<_> = cut
-            .into_iter()
-            .filter(|(q, _, _, _, _, _)| {
-                let b = quad_bbox(q);
-                !kept.iter().any(|(q2, b2, _)| hit(q, b2) || hit(q2, &b))
-            })
-            .collect();
-        let mut used = vec![false; cut_f.len()];
-        for i in 0..cut_f.len() {
-            if used[i] {
-                continue;
-            }
-            let (q, c, k, mut bot, _, _) = cut_f[i];
-            let mut b = quad_bbox(&q);
-            let mut k1 = k;
-            for j in 0..cut_f.len() {
-                if used[j] || j == i {
-                    continue;
-                }
-                let (q2, _, k2, bot2, top2, _) = cut_f[j];
-                if k2 != k1 + 1 || !(bot && top2) {
-                    continue;
-                }
-                let b2 = quad_bbox(&q2);
-                let ov_x = b[2].min(b2[2]) - b[0].max(b2[0]);
-                let min_w = (b[2] - b[0]).min(b2[2] - b2[0]);
-                if ov_x >= 0.5 * min_w {
-                    b = [b[0].min(b2[0]), b[1].min(b2[1]), b[2].max(b2[2]), b[3].max(b2[3])];
-                    used[j] = true;
-                    k1 = k2;
-                    bot = bot2;
-                }
-            }
-            used[i] = true;
-            if k1 == k && b[3] - b[1] < (ov as f32) - 16.0 {
-                continue;
-            }
-            out.push([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
-            s_out.push(c);
-        }
-        Ok((out, s_out))
+        Ok(merge_band_boxes(whole, cut, ov, false))
     }
 
     fn bands_x_with_limit(&self, a: &GrayImage, ov: usize, limit: usize) -> Result<(Vec<Quad>, Vec<f32>), String> {
@@ -414,75 +491,19 @@ impl LineDet {
                 for pt in &mut q {
                     pt[0] += x0 as f32;
                 }
-                let [qx0, _, qx1, _] = quad_bbox(&q);
-                let ml = if k > 0 { qx0 - x0 as f32 } else { 1e9 };
-                let mr = if k + 1 < n { (x0 + bw) as f32 - qx1 } else { 1e9 };
+                let b = quad_bbox(&q);
+                let ml = if k > 0 { b[0] - x0 as f32 } else { 1e9 };
+                let mr = if k + 1 < n { (x0 + bw) as f32 - b[2] } else { 1e9 };
                 let dist = ml.min(mr);
+                let box_rec = BandBox::from_quad(q, c, k, ml <= 24.0, mr <= 24.0, dist, b);
                 if dist <= 24.0 {
-                    cut.push((q, c, k, mr <= 24.0, ml <= 24.0, dist));
+                    cut.push(box_rec);
                 } else {
-                    whole.push((q, c, k, mr <= 24.0, ml <= 24.0, dist));
+                    whole.push(box_rec);
                 }
             }
         }
-        whole.sort_by(|a, b| b.5.total_cmp(&a.5));
-        let hit = |q: &Quad, b: &[f32; 4]| {
-            let [cx, cy] = quad_center(q);
-            b[0] <= cx && cx <= b[2] && b[1] <= cy && cy <= b[3]
-        };
-        let mut kept: Vec<(Quad, [f32; 4], usize)> = Vec::new();
-        let mut out = Vec::new();
-        let mut s_out = Vec::new();
-        for (q, c, k, _, _, _) in whole {
-            let b = quad_bbox(&q);
-            if kept.iter().any(|(q2, b2, k2)| *k2 != k && (hit(&q, b2) || hit(q2, &b))) {
-                continue;
-            }
-            kept.push((q, b, k));
-            out.push(q);
-            s_out.push(c);
-        }
-        let cut_f: Vec<_> = cut
-            .into_iter()
-            .filter(|(q, _, _, _, _, _)| {
-                let b = quad_bbox(q);
-                !kept.iter().any(|(q2, b2, _)| hit(q, b2) || hit(q2, &b))
-            })
-            .collect();
-        let mut used = vec![false; cut_f.len()];
-        for i in 0..cut_f.len() {
-            if used[i] {
-                continue;
-            }
-            let (q, c, k, mut rgt, _, _) = cut_f[i];
-            let mut b = quad_bbox(&q);
-            let mut k1 = k;
-            for j in 0..cut_f.len() {
-                if used[j] || j == i {
-                    continue;
-                }
-                let (q2, _, k2, rgt2, lft2, _) = cut_f[j];
-                if k2 != k1 + 1 || !(rgt && lft2) {
-                    continue;
-                }
-                let b2 = quad_bbox(&q2);
-                let ov_y = b[3].min(b2[3]) - b[1].max(b2[1]);
-                let min_h = (b[3] - b[1]).min(b2[3] - b2[1]);
-                if ov_y >= 0.5 * min_h {
-                    b = [b[0].min(b2[0]), b[1].min(b2[1]), b[2].max(b2[2]), b[3].max(b2[3])];
-                    used[j] = true;
-                    k1 = k2;
-                    rgt = rgt2;
-                }
-            }
-            used[i] = true;
-            if k1 == k && b[2] - b[0] < (ov as f32) - 16.0 {
-                continue;
-            }
-            out.push([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]);
-            s_out.push(c);
-        }
-        Ok((out, s_out))
+        Ok(merge_band_boxes(whole, cut, ov, true))
     }
 }
 
@@ -746,29 +767,75 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
     Ok(Some(base_q))
 }
 
+#[inline]
+fn hist_quantile_u8(hist: &[u32; 256], n: usize, q: f32) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let pos = q.clamp(0.0, 1.0) * (n - 1) as f32;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    let frac = pos - lo as f32;
+    let mut acc = 0usize;
+    let mut lo_v = 0u8;
+    let mut hi_v = 0u8;
+    let mut got_lo = false;
+    for (i, &c) in hist.iter().enumerate() {
+        acc += c as usize;
+        if !got_lo && acc > lo {
+            lo_v = i as u8;
+            got_lo = true;
+        }
+        if acc > hi {
+            hi_v = i as u8;
+            break;
+        }
+    }
+    lo_v as f32 * (1.0 - frac) + hi_v as f32 * frac
+}
+
+#[inline]
+fn rect_quantile_u8(g: &GrayImage, x0: usize, y0: usize, x1: usize, y1: usize, q: f32) -> f32 {
+    let mut hist = [0u32; 256];
+    for y in y0..y1 {
+        for &v in &g.data[y * g.w + x0..y * g.w + x1] {
+            hist[v as usize] += 1;
+        }
+    }
+    hist_quantile_u8(&hist, (y1 - y0) * (x1 - x0), q)
+}
+
 fn strip_has_vline(g: &GrayImage, gx0: usize, gx1: usize, gy0: usize, gy1: usize, thr_cov: f32) -> bool {
     if gx1 <= gx0 || gy1 < gy0 + 8 {
         return false;
     }
-    let sub = g.crop_rect(gx0, gy0, gx1, gy1);
-    let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
-    let bg_s = quantile_f32(&sf, 0.85);
-    for x in 0..sub.w {
-        let cnt = (0..sub.h).filter(|&y| (sub.data[y * sub.w + x] as f32) < bg_s - 26.0).count();
-        if (cnt as f32 / sub.h as f32) >= thr_cov {
+    let sh = gy1 - gy0;
+    let thr_s = rect_quantile_u8(g, gx0, gy0, gx1, gy1, 0.85) - 26.0;
+    for x in gx0..gx1 {
+        let mut cnt = 0usize;
+        for y in gy0..gy1 {
+            if (g.data[y * g.w + x] as f32) < thr_s {
+                cnt += 1;
+            }
+        }
+        if (cnt as f32 / sh as f32) >= thr_cov {
             return true;
         }
     }
-    let ext_y = ((0.35 * (gy1 - gy0) as f32).round() as usize).max(4);
+    let ext_y = ((0.35 * sh as f32).round() as usize).max(4);
     let ey0 = gy0.saturating_sub(ext_y);
     let ey1 = (gy1 + ext_y).min(g.h);
-    if ey1 >= ey0 + (gy1 - gy0) + 4 {
-        let sub_e = g.crop_rect(gx0, ey0, gx1, ey1);
-        let sfe: Vec<f32> = sub_e.data.iter().map(|&v| v as f32).collect();
-        let bg_e = quantile_f32(&sfe, 0.85);
-        for x in 0..sub_e.w {
-            let cnt = (0..sub_e.h).filter(|&y| (sub_e.data[y * sub_e.w + x] as f32) < bg_e - 10.0).count();
-            if (cnt as f32 / sub_e.h as f32) >= 0.76 {
+    if ey1 >= ey0 + sh + 4 {
+        let eh = ey1 - ey0;
+        let thr_e = rect_quantile_u8(g, gx0, ey0, gx1, ey1, 0.85) - 10.0;
+        for x in gx0..gx1 {
+            let mut cnt = 0usize;
+            for y in ey0..ey1 {
+                if (g.data[y * g.w + x] as f32) < thr_e {
+                    cnt += 1;
+                }
+            }
+            if (cnt as f32 / eh as f32) >= 0.76 {
                 return true;
             }
         }
@@ -780,12 +847,12 @@ fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize
     if sy1 <= sy0 || sx1 < sx0 + 10 {
         return false;
     }
-    let sub = g.crop_rect(sx0, sy0, sx1, sy1);
-    let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
-    let bg_s = quantile_f32(&sf, 0.85);
-    for y in 0..sub.h {
-        let cnt = (0..sub.w).filter(|&x| (sub.data[y * sub.w + x] as f32) < bg_s - 26.0).count();
-        if (cnt as f32 / sub.w as f32) >= thr_cov {
+    let sw = sx1 - sx0;
+    let thr_s = rect_quantile_u8(g, sx0, sy0, sx1, sy1, 0.85) - 26.0;
+    for y in sy0..sy1 {
+        let row = &g.data[y * g.w + sx0..y * g.w + sx1];
+        let cnt = row.iter().filter(|&&v| (v as f32) < thr_s).count();
+        if (cnt as f32 / sw as f32) >= thr_cov {
             return true;
         }
     }
@@ -794,19 +861,26 @@ fn strip_has_hline(g: &GrayImage, sx0: usize, sx1: usize, sy0: usize, sy1: usize
         let ex1 = (sx1 + ext_x).min(g.w);
         let ey0 = sy0.saturating_sub(4);
         let ey1 = (sy1 + 4).min(g.h);
-        if ex1 >= ex0 + 16 && ey1 >= ey0 + (sy1 - sy0) + 4 {
-            let blk = g.crop_rect(ex0, ey0, ex1, ey1);
-            let mut bg_col = vec![0.0f32; blk.w];
-            for x in 0..blk.w {
-                let col_v: Vec<f32> = (0..blk.h).map(|y| blk.data[y * blk.w + x] as f32).collect();
-                bg_col[x] = quantile_f32(&col_v, 0.82);
+        let bw = ex1.saturating_sub(ex0);
+        let bh = ey1.saturating_sub(ey0);
+        if bw >= 16 && bh >= (sy1 - sy0) + 4 {
+            let mut thr_col = vec![0.0f32; bw];
+            for dx in 0..bw {
+                let mut hist = [0u32; 256];
+                let x = ex0 + dx;
+                for y in ey0..ey1 {
+                    hist[g.data[y * g.w + x] as usize] += 1;
+                }
+                thr_col[dx] = hist_quantile_u8(&hist, bh, 0.82) - 9.0;
             }
-            let sub_b = g.crop_rect(ex0, sy0, ex1, sy1);
-            for y in 0..sub_b.h {
-                let cnt = (0..sub_b.w)
-                    .filter(|&x| (sub_b.data[y * sub_b.w + x] as f32) < bg_col[x] - 9.0)
+            for y in sy0..sy1 {
+                let row = &g.data[y * g.w + ex0..y * g.w + ex1];
+                let cnt = row
+                    .iter()
+                    .enumerate()
+                    .filter(|&(dx, &v)| (v as f32) < thr_col[dx])
                     .count();
-                if (cnt as f32 / sub_b.w as f32) >= 0.76 {
+                if (cnt as f32 / bw as f32) >= 0.76 {
                     return true;
                 }
             }
@@ -860,6 +934,14 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
         })
         .collect();
     if any_sq && !hl_idxs.is_empty() {
+        let mut hl_cy = vec![0.0f32; q_work.len()];
+        let mut hl_by_y: Vec<(f32, usize)> = Vec::with_capacity(hl_idxs.len());
+        for &h in &hl_idxs {
+            let cy = 0.5 * (b[h][1] + b[h][3]);
+            hl_cy[h] = cy;
+            hl_by_y.push((cy, h));
+        }
+        hl_by_y.sort_by(|a, c| a.0.total_cmp(&c.0).then_with(|| a.1.cmp(&c.1)));
         let mut absorbed = vec![false; q_work.len()];
         for s in 0..q_work.len() {
             let [sx0, sy0, sx1, sy1] = b[s];
@@ -871,10 +953,13 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
             let scy = 0.5 * (sy0 + sy1);
             let mut best_h: Option<usize> = None;
             let mut best_ag = f32::INFINITY;
-            for &h in &hl_idxs {
+            let lo_y = hl_by_y.partition_point(|&(y, _)| y < scy - 0.30 * sh - 1e-3);
+            for &(hcy, h) in &hl_by_y[lo_y..] {
+                if hcy > scy + 0.30 * sh + 1e-3 {
+                    break;
+                }
                 let [hx0, hy0, hx1, hy1] = b[h];
                 let hh = hy1 - hy0;
-                let hcy = 0.5 * (hy0 + hy1);
                 let hr = sh / hh.max(1.0);
                 if !(0.62..=1.55).contains(&hr) {
                     continue;
@@ -895,7 +980,8 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
                     (false, true) => (g_trail, false),
                     (false, false) => continue,
                 };
-                if gap.abs() >= best_ag {
+                let ag = gap.abs();
+                if ag > best_ag || (ag == best_ag && best_h.map_or(false, |bh| bh <= h)) {
                     continue;
                 }
                 let (e0, e1) = if is_lead {
@@ -920,21 +1006,44 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
                     let bx1 = (hx1.ceil().max(0.0) as usize).min(g.w);
                     let by1 = (hy1.ceil().max(0.0) as usize).min(g.h);
                     if ax1 >= ax0 + 4 && ay1 >= ay0 + 4 && bx1 >= bx0 + 4 && by1 >= by0 + 4 {
-                        let sa: Vec<f32> = g.crop_rect(ax0, ay0, ax1, ay1).data.iter().map(|&v| v as f32).collect();
-                        let sb: Vec<f32> = g.crop_rect(bx0, by0, bx1, by1).data.iter().map(|&v| v as f32).collect();
-                        if (quantile_f32(&sa, 0.78) - quantile_f32(&sb, 0.78)).abs() >= 10.0 {
+                        if (rect_quantile_u8(g, ax0, ay0, ax1, ay1, 0.78)
+                            - rect_quantile_u8(g, bx0, by0, bx1, by1, 0.78))
+                            .abs()
+                            >= 10.0
+                        {
                             continue;
                         }
                     }
                 }
-                best_ag = gap.abs();
+                best_ag = ag;
                 best_h = Some(h);
             }
             if let Some(h) = best_h {
+                let old_cy = hl_cy[h];
                 let mq = merge_quad_along_axis(&q_work[h], &q_work[s]);
                 q_work[h] = mq;
                 b[h] = quad_bbox(&mq);
+                let new_cy = 0.5 * (b[h][1] + b[h][3]);
+                hl_cy[h] = new_cy;
                 absorbed[s] = true;
+                let mut pos = hl_by_y.partition_point(|&(y, idx)| y < old_cy || (y == old_cy && idx < h));
+                if pos < hl_by_y.len() && hl_by_y[pos].1 == h {
+                    hl_by_y[pos].0 = new_cy;
+                    while pos > 0
+                        && (hl_by_y[pos].0 < hl_by_y[pos - 1].0
+                            || (hl_by_y[pos].0 == hl_by_y[pos - 1].0 && hl_by_y[pos].1 < hl_by_y[pos - 1].1))
+                    {
+                        hl_by_y.swap(pos, pos - 1);
+                        pos -= 1;
+                    }
+                    while pos + 1 < hl_by_y.len()
+                        && (hl_by_y[pos].0 > hl_by_y[pos + 1].0
+                            || (hl_by_y[pos].0 == hl_by_y[pos + 1].0 && hl_by_y[pos].1 > hl_by_y[pos + 1].1))
+                    {
+                        hl_by_y.swap(pos, pos + 1);
+                        pos += 1;
+                    }
+                }
             }
         }
         if absorbed.iter().any(|&a| a) {
@@ -952,11 +1061,17 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
     let q: &[Quad] = &q_work;
     let mut is_horiz = vec![false; q.len()];
     let mut short_cnt = 0usize;
+    let mut cy_all = vec![0.0f32; q.len()];
+    let mut bh_all = vec![0.0f32; q.len()];
+    let mut y_sorted: Vec<(f32, usize)> = Vec::new();
     for i in 0..q.len() {
         let bw = b[i][2] - b[i][0];
         let bh = b[i][3] - b[i][1];
+        cy_all[i] = 0.5 * (b[i][1] + b[i][3]);
+        bh_all[i] = bh;
         if bw >= 0.75 * bh && bh >= 8.0 {
             is_horiz[i] = true;
+            y_sorted.push((cy_all[i], i));
             if bw < 3.2 * bh {
                 short_cnt += 1;
             }
@@ -965,10 +1080,12 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
     if q.len() < 90 && short_cnt < 18 {
         return q.to_vec();
     }
+    y_sorted.sort_by(|a, c| a.0.total_cmp(&c.0).then_with(|| a.1.cmp(&c.1)));
     let mut order_i: Vec<usize> = (0..q.len()).collect();
     order_i.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]));
     let mut used = vec![false; q.len()];
     let mut out = Vec::with_capacity(q.len());
+    let mut cands: Vec<usize> = Vec::new();
     for i in order_i {
         if used[i] {
             continue;
@@ -980,20 +1097,29 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
         }
         let (mut cx0, mut cy0, mut cx1, mut cy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
         let mut ch = cy1 - cy0;
-        let mut cands: Vec<usize> = (0..q.len())
-            .filter(|&j| {
-                if used[j] || !is_horiz[j] {
-                    return false;
-                }
-                let jh = b[j][3] - b[j][1];
-                let dy = (0.5 * (cy0 + cy1) - 0.5 * (b[j][1] + b[j][3])).abs();
-                let hr = jh / ch.max(1.0);
-                dy <= 0.32 * ch.min(jh) && (0.68..=1.45).contains(&hr)
-            })
-            .collect();
-        cands.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]));
+        let cy_i = cy_all[i];
+        let ch_init = bh_all[i];
+        let y_lo = cy_i - 0.32 * ch_init - 1e-3;
+        let y_hi = cy_i + 0.32 * ch_init + 1e-3;
+        let lo_y = y_sorted.partition_point(|&(y, _)| y < y_lo);
+        cands.clear();
+        for &(jy, j) in &y_sorted[lo_y..] {
+            if jy > y_hi {
+                break;
+            }
+            if used[j] {
+                continue;
+            }
+            let jh = bh_all[j];
+            let dy = (cy_i - jy).abs();
+            let hr = jh / ch_init.max(1.0);
+            if dy <= 0.32 * ch_init.min(jh) && (0.68..=1.45).contains(&hr) {
+                cands.push(j);
+            }
+        }
+        cands.sort_by(|&a, &c| b[a][0].total_cmp(&b[c][0]).then_with(|| a.cmp(&c)));
         let mut merged = false;
-        for j in cands {
+        for &j in &cands {
             let [jx0, jy0, jx1, jy1] = b[j];
             let gap = jx0 - cx1;
             if gap < -0.65 * ch || gap > 0.85 * ch {
@@ -1023,9 +1149,11 @@ pub fn coalesce_inline_boxes(g: &GrayImage, q_in: &[Quad]) -> Vec<Quad> {
                 let bx1 = (jx1.ceil().max(0.0) as usize).min(g.w);
                 let by1 = (jy1.ceil().max(0.0) as usize).min(g.h);
                 if ax1 >= ax0 + 4 && ay1 >= ay0 + 4 && bx1 >= bx0 + 4 && by1 >= by0 + 4 {
-                    let sa: Vec<f32> = g.crop_rect(ax0, ay0, ax1, ay1).data.iter().map(|&v| v as f32).collect();
-                    let sb: Vec<f32> = g.crop_rect(bx0, by0, bx1, by1).data.iter().map(|&v| v as f32).collect();
-                    if (quantile_f32(&sa, 0.78) - quantile_f32(&sb, 0.78)).abs() >= 10.0 {
+                    if (rect_quantile_u8(g, ax0, ay0, ax1, ay1, 0.78)
+                        - rect_quantile_u8(g, bx0, by0, bx1, by1, 0.78))
+                        .abs()
+                        >= 10.0
+                    {
                         continue;
                     }
                 }
@@ -1053,8 +1181,20 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
     }
     let b: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
     let cys: Vec<f32> = b.iter().map(|bb| 0.5 * (bb[1] + bb[3])).collect();
-    let is_hcell: Vec<bool> = b.iter().map(|bb| (bb[2] - bb[0]) >= 1.15 * (bb[3] - bb[1])).collect();
-    let is_hline: Vec<bool> = b.iter().map(|bb| (bb[2] - bb[0]) >= 2.0 * (bb[3] - bb[1])).collect();
+    let mut hcell_by_y: Vec<(f32, usize)> = Vec::new();
+    let mut hline_by_y: Vec<(f32, usize)> = Vec::new();
+    for (k, bb) in b.iter().enumerate() {
+        let bw = bb[2] - bb[0];
+        let bh = bb[3] - bb[1];
+        if bw >= 1.15 * bh {
+            hcell_by_y.push((cys[k], k));
+            if bw >= 2.0 * bh {
+                hline_by_y.push((cys[k], k));
+            }
+        }
+    }
+    hcell_by_y.sort_by(|a, c| a.0.total_cmp(&c.0));
+    hline_by_y.sort_by(|a, c| a.0.total_cmp(&c.0));
     let mut idxs: Vec<usize> = (0..q.len())
         .filter(|&i| {
             let bw = b[i][2] - b[i][0];
@@ -1066,8 +1206,12 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             let mut has_l = false;
             let mut has_r = false;
             let mut n_same = 0usize;
-            for k in 0..q.len() {
-                if k != i && is_hcell[k] && (cys[k] - cys[i]).abs() <= 0.45 * he {
+            let lo_c = hcell_by_y.partition_point(|&(y, _)| y < cys[i] - 0.45 * he - 1e-3);
+            for &(yk, k) in &hcell_by_y[lo_c..] {
+                if yk > cys[i] + 0.45 * he + 1e-3 {
+                    break;
+                }
+                if k != i && (yk - cys[i]).abs() <= 0.45 * he {
                     n_same += 1;
                     if b[k][2] <= b[i][0] + 0.5 * he && b[i][0] - b[k][2] <= 8.5 * he {
                         has_l = true;
@@ -1080,13 +1224,17 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             if n_same >= 2 && has_l && has_r {
                 return false;
             }
-            let adj_hl = (0..q.len()).any(|k| {
-                k != i && is_hline[k] && (cys[k] - cys[i]).abs() <= 0.38 * he && {
-                    let gl = b[i][0] - b[k][2];
-                    let gr = b[k][0] - b[i][2];
-                    (-0.65 * he..=0.75 * he).contains(&gl) || (-0.65 * he..=0.75 * he).contains(&gr)
-                }
-            });
+            let lo_l = hline_by_y.partition_point(|&(y, _)| y < cys[i] - 0.38 * he - 1e-3);
+            let adj_hl = hline_by_y[lo_l..]
+                .iter()
+                .take_while(|&&(yk, _)| yk <= cys[i] + 0.38 * he + 1e-3)
+                .any(|&(yk, k)| {
+                    k != i && (yk - cys[i]).abs() <= 0.38 * he && {
+                        let gl = b[i][0] - b[k][2];
+                        let gr = b[k][0] - b[i][2];
+                        (-0.65 * he..=0.75 * he).contains(&gl) || (-0.65 * he..=0.75 * he).contains(&gr)
+                    }
+                });
             !adj_hl
         })
         .collect();
@@ -1106,6 +1254,9 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
         let (mut gx0, mut gy0, mut gx1, mut gy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
         let mut gw = gx1 - gx0;
         for &j in &idxs[(pos_a + 1)..] {
+            if b[j][1] - gy1 > 1.35 * gw.max(76.0) + 1.0 {
+                break;
+            }
             if used.contains(&j) {
                 continue;
             }
@@ -1411,4 +1562,85 @@ pub fn need_second(g: &GrayImage, q: &[Quad]) -> Option<&'static str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect_q(x0: f32, y0: f32, x1: f32, y1: f32) -> Quad {
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    #[test]
+    fn test_rect_quantile_matches_quantile_f32() {
+        let w = 32usize;
+        let h = 24usize;
+        let mut data = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                data[y * w + x] = ((x * 13 + y * 29) % 256) as u8;
+            }
+        }
+        let g = GrayImage { w, h, data };
+        let sub = g.crop_rect(5, 3, 21, 19);
+        let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
+        for q in [0.04f32, 0.25, 0.5, 0.78, 0.85, 0.96] {
+            let a = rect_quantile_u8(&g, 5, 3, 21, 19, q);
+            let b = quantile_f32(&sf, q);
+            assert!((a - b).abs() < 1e-4, "q={q} a={a} b={b}");
+        }
+    }
+
+    #[test]
+    fn test_merge_band_boxes_dedup_and_cut() {
+        let q0 = rect_q(100.0, 100.0, 300.0, 130.0);
+        let q0_dup = rect_q(102.0, 101.0, 298.0, 129.0);
+        let whole = vec![
+            BandBox::from_quad(q0, 0.9, 0, false, false, 100.0, quad_bbox(&q0)),
+            BandBox::from_quad(q0_dup, 0.8, 1, false, false, 40.0, quad_bbox(&q0_dup)),
+        ];
+        let c_left = rect_q(50.0, 200.0, 400.0, 224.0);
+        let c_right = rect_q(360.0, 200.0, 800.0, 224.0);
+        let c_orphan = rect_q(50.0, 300.0, 120.0, 324.0);
+        let cut = vec![
+            BandBox::from_quad(c_left, 0.95, 0, false, true, 5.0, quad_bbox(&c_left)),
+            BandBox::from_quad(c_right, 0.92, 1, true, false, 5.0, quad_bbox(&c_right)),
+            BandBox::from_quad(c_orphan, 0.80, 0, false, true, 5.0, quad_bbox(&c_orphan)),
+        ];
+        let (out, sc) = merge_band_boxes(whole, cut, 256, true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(sc.len(), 2);
+        assert_eq!(quad_bbox(&out[1]), [50.0, 200.0, 800.0, 224.0]);
+    }
+
+    #[test]
+    fn test_coalesce_inline_boxes_y_band_and_vline_guard() {
+        let mut g = GrayImage::new(400, 120, 250);
+        // Draw a strong vertical line at x = 200 across y = 10..60
+        for y in 10..60 {
+            g.data[y * g.w + 200] = 20;
+        }
+        let mut qs = Vec::new();
+        // Two fragments on row y=20..44 separated by blank gap at x=90..96 -> should coalesce
+        qs.push(rect_q(20.0, 20.0, 90.0, 44.0));
+        qs.push(rect_q(96.0, 20.0, 160.0, 44.0));
+        // Fragment across vertical rule at x=200 -> must NOT coalesce
+        qs.push(rect_q(204.0, 20.0, 280.0, 44.0));
+        // Pad to trigger coalescing gate (>= 90 boxes or >= 18 short boxes)
+        for i in 0..20 {
+            let y = 70.0 + (i / 10) as f32 * 22.0;
+            let x = 20.0 + (i % 10) as f32 * 35.0;
+            qs.push(rect_q(x, y, x + 22.0, y + 18.0));
+        }
+        let out = coalesce_inline_boxes(&g, &qs);
+        let row20: Vec<[f32; 4]> = out
+            .iter()
+            .map(quad_bbox)
+            .filter(|b| b[1] < 50.0)
+            .collect();
+        assert_eq!(row20.len(), 2);
+        assert_eq!(row20[0], [20.0, 20.0, 160.0, 44.0]);
+        assert_eq!(row20[1], [204.0, 20.0, 280.0, 44.0]);
+    }
 }
