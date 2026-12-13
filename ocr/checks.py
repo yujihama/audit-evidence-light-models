@@ -159,6 +159,13 @@ _ICON_SHAPE_ALIASES = frozenset("○●◎△▲▽▼◇◆☆★O口ロ図回�
 _ICON_ENCLOSED_KANJI = frozenset("図回田凹凸")
 
 
+def _has_ascii_neighbor(text, i0, punct="-_"):
+    """文字 i0 の左右いずれかが ASCII 英数字または指定区切り記号に隣接しているか返す。"""
+    adj_l = i0 > 0 and text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in punct)
+    adj_r = i0 + 1 < len(text) and text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in punct)
+    return adj_l or adj_r
+
+
 def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None):
     """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
     Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
@@ -256,6 +263,16 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         for i0 in ov_idx:
             ch0 = text[i0]
             if ch0.isascii() and (ch0.isalnum() or ch0 in "+-.,") and ch0 not in ("0", "O"):
+                if (
+                    len(ov_idx) == 1
+                    and (non_ws_cnt >= 2 or not ch0.isdigit())
+                    and (not _has_ascii_neighbor(text, i0, "-_.,"))
+                    and cprobs[i0] < 0.50
+                    and w_sp >= 16
+                    and pk >= 0.96
+                    and mn >= 0.90
+                ):
+                    continue
                 all_ok = False
                 break
             has_num_prefix = (i0 > 0) and ((i0 - 1) not in ov_idx) and (
@@ -274,23 +291,17 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
                         break
                     req_pk, req_mn = (0.94, 0.84) if ch0 in _ICON_ENCLOSED_KANJI else (0.92, 0.82)
                     if pk >= req_pk and mn >= req_mn:
-                        if ch0 == "O":
-                            adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
-                            adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
-                            if adj_l or adj_r:
-                                all_ok = False
-                                break
+                        if ch0 == "O" and _has_ascii_neighbor(text, i0, "-_"):
+                            all_ok = False
+                            break
                         continue
                 all_ok = False
                 break
             if ch0 == "0":
                 if non_ws_cnt == 1 and cprobs[i0] < 0.78 and w_sp >= 16 and pk >= 0.88 and mn >= 0.78:
                     continue
-                if cprobs[i0] < 0.84 and w_sp >= 16 and pk >= 0.92 and mn >= 0.82:
-                    adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
-                    adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
-                    if not (adj_l or adj_r):
-                        continue
+                if cprobs[i0] < 0.84 and w_sp >= 16 and pk >= 0.92 and mn >= 0.82 and not _has_ascii_neighbor(text, i0, "-_"):
+                    continue
                 all_ok = False
                 break
             # _ICON_SHAPE_ALIASES 以外の既学習文字: 低信頼(< 0.84)のみ置換し、高信頼単一非ASCII文字(恒/※/÷/高/中/低等)は極強アイコン根拠時のみ例外置換
@@ -324,6 +335,10 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             max_pk = max(pk for _, _, pk in spans)
             is_rule_punct = bool(t_strip) and all(c in "-ー―─━_=~〜・." for c in t_strip)
             is_ascii_alnum_tok = bool(t_strip) and all(c.isascii() and (c.isalnum() or c in "+-.,") for c in t_strip) and t_strip not in ("0", "O")
+            if is_ascii_alnum_tok and len(t_strip) == 1 and max_pk >= 0.96:
+                non_ws_cp = [cprobs[i] for i, ch in enumerate(text) if (not ch.isspace()) and ch != "□"]
+                if non_ws_cp and max(non_ws_cp) < 0.50:
+                    is_ascii_alnum_tok = False
             req_pk_only = 0.88 if is_hand else 0.84
             req_cov_only = 0.38 if is_hand else 0.32
             if (not (is_hand and len(t_strip) >= 3)) and max_pk >= req_pk_only and span_cov >= req_cov_only and (not is_rule_punct) and (not is_ascii_alnum_tok):
