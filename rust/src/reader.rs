@@ -2,7 +2,7 @@ use crate::det::Quad;
 use crate::imgproc::{
     copy_make_border_const, copy_make_border_replicate, copy_make_border_replicate_rgb,
     get_perspective_transform, median_f32, median_u8, otsu_threshold, polar, project_color_crop_u8,
-    quantile_f32, resize_area_u8, resize_bicubic_u8, rot90_rgb, rot90_u8,
+    quantile_f32, resize_area_u8, resize_bicubic_u8, resize_bilinear_u8, rot90_rgb, rot90_u8,
     warp_perspective_bilinear_replicate, warp_perspective_bilinear_replicate_rgb, GrayImage, RgbImage,
 };
 use crate::npz::load_npz;
@@ -122,7 +122,8 @@ fn finish_crop(img: &GrayImage, trim_v: bool) -> GrayImage {
                 }
             }
         }
-    } else if a.h >= 36 && a.w as f32 >= 1.25 * a.h as f32 {
+    } else if a.h >= 36 && a.w as f32 >= 0.7 * a.h as f32 {
+        // 横長の枠に加えて、1 字だけのセルの縦に余った枠も上下の余白を詰める(Python: _finish)
         let af: Vec<f32> = a.data.iter().map(|&v| v as f32).collect();
         let bg = quantile_f32(&af, 0.85);
         if bg >= 195.0 {
@@ -1363,6 +1364,255 @@ pub fn extract_icon_spans_shifted(crop_img: &GrayImage, icon_prob: &[f32], px_sh
     spans
 }
 
+/// 読み手の 1 字の確率がこれ以上なら「知っている字」とみなし、アイコンの確率だけでは ■ に置き換えない (Python: _READER_SURE)
+const READER_SURE: f32 = 0.97;
+
+/// 読み手が、知らない絵記号 1 個を当てはめがちな記号と、形が丸に近い 0 / O (Python: _ICON_SYMBOL_READS)
+fn is_icon_symbol_read(c: char) -> bool {
+    matches!(
+        c,
+        '○' | '●' | '◎' | '◯' | '△' | '▲' | '▽' | '▼' | '◇' | '◆' | '☆' | '★' | '□' | '■' | '※' | '＊' | '*' | '0' | 'O'
+    )
+}
+
+/// Unicode の字(L)または数字(N)か (Python: _is_letter_or_digit)
+fn is_letter_or_digit(c: char) -> bool {
+    c.is_alphabetic() || c.is_numeric()
+}
+
+/// 読み直しによる確認の関数の型: (行の切り抜き, px0, px1, 読み手が読んだ字) -> 切り抜きを少し変えても同じに読めるか
+pub type GlyphVerify<'a> = &'a dyn Fn(&GrayImage, isize, isize, &str) -> bool;
+
+/// 行の切り抜き(地が明るい)の px0〜px1 にあるインクの外接矩形 → (幅 / 高さ, 矩形の中のインクの割合, 高さ)。(Python: _glyph_ink_shape)
+fn glyph_ink_shape(crop_img: &GrayImage, px0: isize, px1: isize) -> Option<(f32, f32, usize)> {
+    if crop_img.w == 0 || crop_img.h == 0 {
+        return None;
+    }
+    let w = crop_img.w as isize;
+    let a0 = (px0 - 4).max(0);
+    let a1 = (px1 + 4).min(w);
+    if a1 - a0 < 4 {
+        return None;
+    }
+    let (a0, a1) = (a0 as usize, a1 as usize);
+    let sw = a1 - a0;
+    let h = crop_img.h;
+    let mut sub = Vec::with_capacity(h * sw);
+    for y in 0..h {
+        for x in a0..a1 {
+            sub.push(crop_img.data[y * crop_img.w + x] as f32);
+        }
+    }
+    let thr = (quantile_f32(&sub, 0.85) - 38.0).min(200.0);
+    let m: Vec<bool> = sub.iter().map(|&v| v < thr).collect();
+    if m.iter().filter(|&&b| b).count() < 8 {
+        return None;
+    }
+    let (mut y_lo, mut y_hi, mut x_lo, mut x_hi) = (usize::MAX, 0usize, usize::MAX, 0usize);
+    for y in 0..h {
+        for x in 0..sw {
+            if m[y * sw + x] {
+                y_lo = y_lo.min(y);
+                y_hi = y_hi.max(y);
+                x_lo = x_lo.min(x);
+                x_hi = x_hi.max(x);
+            }
+        }
+    }
+    let bw = x_hi - x_lo + 1;
+    let bh = y_hi - y_lo + 1;
+    let mut cnt = 0usize;
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
+            if m[y * sw + x] {
+                cnt += 1;
+            }
+        }
+    }
+    Some((bw as f32 / bh as f32, cnt as f32 / (bw * bh) as f32, bh))
+}
+
+/// px0〜px1 のインクが、数字の 0 / 英字 O の形(縦長で中が空いている)か。(Python: _zero_like)
+fn zero_like(crop_img: &GrayImage, px0: isize, px1: isize) -> bool {
+    let whole = if crop_img.w <= 72 { glyph_ink_shape(crop_img, 0, crop_img.w as isize) } else { None };
+    [glyph_ink_shape(crop_img, px0, px1), whole]
+        .iter()
+        .any(|s| matches!(s, Some((asp, fill, _)) if *asp <= 0.80 && *fill < 0.62))
+}
+
+/// 読み手の出力(コマごとの字と確率)から、各字の横位置(切り抜きの画素)と確率を出す。
+/// 3 つ目は、字とコマが 1 対 1 に対応したか(横位置が当てになるか)。(Python: _char_centers)
+fn char_centers(t_chars: &[char], raw_ids: &[usize], raw_probs: &[f32], w: f32) -> (Vec<f32>, Vec<f32>, bool) {
+    if t_chars.is_empty() {
+        return (Vec::new(), Vec::new(), false);
+    }
+    let mut chars_t = Vec::new();
+    let n_raw = raw_ids.len().min(raw_probs.len());
+    let mut t = 0usize;
+    while t < n_raw {
+        let cid = raw_ids[t];
+        if cid > 0 {
+            let t0 = t;
+            let mut pm = raw_probs[t];
+            t += 1;
+            while t < n_raw && raw_ids[t] == cid {
+                if raw_probs[t] > pm {
+                    pm = raw_probs[t];
+                }
+                t += 1;
+            }
+            chars_t.push((t0, t, pm));
+        } else {
+            t += 1;
+        }
+    }
+    if n_raw > 0 && chars_t.len() == t_chars.len() {
+        let scale = w / n_raw as f32;
+        (
+            chars_t.iter().map(|&(a, b, _)| 0.5 * (a + b) as f32 * scale).collect(),
+            chars_t.iter().map(|&(_, _, pm)| pm).collect(),
+            true,
+        )
+    } else if n_raw > 0 && !chars_t.is_empty() {
+        let scale = w / n_raw as f32;
+        let tc: Vec<(f32, f32)> = chars_t.iter().map(|&(a, b, pm)| (0.5 * (a + b) as f32 * scale, pm)).collect();
+        let cxs_v: Vec<f32> = (0..t_chars.len())
+            .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
+            .collect();
+        let cp_v: Vec<f32> = cxs_v
+            .iter()
+            .map(|&cx| {
+                tc.iter()
+                    .min_by(|a, b| (a.0 - cx).abs().total_cmp(&(b.0 - cx).abs()))
+                    .map(|x| x.1)
+                    .unwrap_or(0.0)
+            })
+            .collect();
+        (cxs_v, cp_v, false)
+    } else {
+        (
+            (0..t_chars.len())
+                .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
+                .collect(),
+            vec![0.0f32; t_chars.len()],
+            false,
+        )
+    }
+}
+
+/// アイコンの確率が弱く続く区間 [(px0, px1, peak, mean)]。読み直しによる確認と組み合わせてだけ使う。(Python: _weak_icon_runs)
+fn weak_icon_runs(icon_prob: &[f32], w: usize) -> Vec<(isize, isize, f32, f32)> {
+    let mut out = Vec::new();
+    let n = icon_prob.len();
+    let mut f = 0usize;
+    while f < n {
+        if icon_prob[f] >= 0.40 {
+            let mut e = f + 1;
+            while e < n && icon_prob[e] >= 0.40 {
+                e += 1;
+            }
+            let seg = &icon_prob[f..e];
+            let mx = seg.iter().copied().fold(0.0f32, f32::max);
+            let mean = seg.iter().copied().sum::<f32>() / seg.len() as f32;
+            if (e - f) >= 4 && mean >= 0.52 && mx >= 0.70 {
+                out.push(((4 * f) as isize, (4 * e).min(w) as isize, mx, mean));
+            }
+            f = e;
+        } else {
+            f += 1;
+        }
+    }
+    out
+}
+
+/// 字 1 個分の大きさのインクのかたまりがあるのに、読み手がその近くに 1 字も出していない区間 [(px0, px1)]。(Python: _unread_ink_spans)
+fn unread_ink_spans(crop_img: &GrayImage, cxs: &[f32]) -> Vec<(isize, isize)> {
+    if crop_img.w == 0 || crop_img.h != 32 || cxs.is_empty() {
+        return Vec::new();
+    }
+    let w = crop_img.w;
+    let h = crop_img.h;
+    let af: Vec<f32> = crop_img.data.iter().map(|&v| v as f32).collect();
+    let thr = (quantile_f32(&af, 0.85) - 38.0).min(200.0);
+    let m: Vec<bool> = af.iter().map(|&v| v < thr).collect();
+    let on: Vec<usize> = (0..w).filter(|&x| (0..h).any(|y| m[y * w + x])).collect();
+    if on.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut s0 = on[0];
+    let mut prev = on[0];
+    for &x in &on[1..] {
+        if x - prev > 3 {
+            groups.push((s0, prev + 1));
+            s0 = x;
+        }
+        prev = x;
+    }
+    groups.push((s0, prev + 1));
+    let mut out = Vec::new();
+    let mut units = 0usize;
+    for (x0, x1) in groups {
+        let bw = x1 - x0;
+        let (mut y_lo, mut y_hi, mut ink) = (usize::MAX, 0usize, 0usize);
+        for y in 0..h {
+            let c = (x0..x1).filter(|&x| m[y * w + x]).count();
+            if c > 0 {
+                y_lo = y_lo.min(y);
+                y_hi = y_hi.max(y);
+                ink += c;
+            }
+        }
+        let bh = y_hi - y_lo + 1;
+        if bh >= 15 && bw >= 6 {
+            units += ((bw as f64 / 23.0).round_ties_even() as usize).max(1);
+        }
+        if bw < 14 || bw > 44 || x0 < 2 || x1 + 2 > w {
+            continue;
+        }
+        if bh < 15 || (ink as f32) < 0.12 * (bw * bh) as f32 || (bw as f32) < 0.5 * bh as f32 {
+            continue;
+        }
+        let bc = 0.5 * (x0 + x1) as f32;
+        let dmin = cxs.iter().map(|&cx| (cx - bc).abs()).fold(f32::INFINITY, f32::min);
+        if dmin >= 17.0f32.max(0.5 * bw as f32 + 7.0) {
+            out.push((x0 as isize, x1 as isize));
+        }
+    }
+    if units >= cxs.len() + out.len() {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
+/// 行の切り抜きの px0〜px1 を読み手が ch と読んだとき、その部分だけを切り出して大きさを少し変えても ch と読めるか。
+/// 知っている字は切り出し方を変えても同じに読める。知らない絵記号を字に当てはめた読みは、少しの違いで別の字に変わる。(Python: OcrPlus.glyph_stable)
+pub fn glyph_stable(read: &LineReader, crop_img: &GrayImage, px0: isize, px1: isize, ch: &str) -> bool {
+    let w = crop_img.w as isize;
+    let a0 = (px0 - 8).max(0);
+    let a1 = (px1 + 8).min(w);
+    if crop_img.h != 32 || a1 - a0 < 12 {
+        return true;
+    }
+    let sub = crop_img.crop_rect(a0 as usize, 0, a1 as usize, 32);
+    let sf: Vec<f32> = sub.data.iter().map(|&v| v as f32).collect();
+    let bgv = quantile_f32(&sf, 0.90) as u8;
+    let sw = sub.w;
+    let v1 = copy_make_border_const(&sub, 0, 0, 8, 8, bgv);
+    let sm_w = ((sw as f64 * 26.0 / 32.0).round_ties_even() as usize).max(8);
+    let sm = resize_area_u8(&sub, sm_w, 26);
+    let v2 = copy_make_border_const(&sm, 3, 3, 10, 10, bgv);
+    let v3_w = (v1.w as f64 * 1.18).round_ties_even() as usize;
+    let v3 = resize_bilinear_u8(&v1, v3_w, 32);
+    match read.run(&[v1, v2, v3], false, 0) {
+        Ok(outs) => outs.iter().all(|o| o.text.contains(ch)),
+        Err(_) => true,
+    }
+}
+
+/// 行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を IconOnly として分離する。(Python: checks.resolve_icon_line)
+/// verify: 読み手が読んだ字が、切り抜きを少し変えても同じに読めるか(glyph_stable)。
 pub fn resolve_icon_line(
     text: &str,
     raw_ids: &[usize],
@@ -1371,20 +1621,54 @@ pub fn resolve_icon_line(
     icon_prob: &[f32],
     is_hand: bool,
     chk: Option<&LineChecker>,
+    verify: Option<GlyphVerify>,
 ) -> IconResolveResult {
+    let plain = |t: &str| IconResolveResult::Line {
+        text: t.to_string(),
+        has_unknown: false,
+        unknown_spans: Vec::new(),
+    };
+    let t_chars: Vec<char> = text.chars().collect();
+    let has_img = crop_img.w > 0 && crop_img.h > 0;
+    let w_px: usize = if has_img { crop_img.w } else { 1 };
+    let w = w_px as f32;
+    let mut is_hand = is_hand;
+    if is_hand && t_chars.len() >= 4 && has_img {
+        // 「手書き」と判定された行でも、ほとんどの字を読み手が強く確信している行は印字
+        let (_, mut cp_h, _) = char_centers(&t_chars, raw_ids, raw_probs, w);
+        cp_h.sort_by(|a, b| b.total_cmp(a));
+        let n_hi = cp_h.len().saturating_sub(2).max(3).min(cp_h.len());
+        if n_hi >= 3 && cp_h[n_hi - 1] >= 0.97 {
+            is_hand = false;
+        }
+    }
     if is_hand {
+        // 単独の絵記号は「手書き」と判定されやすい。記号 1 個として読まれ、アイコンの確率が強く、インクの形が丸い枠だけは、アイコン単独の枠として分ける
+        let t_s: Vec<char> = text.trim().chars().collect();
+        if t_s.len() == 1 && is_icon_symbol_read(t_s[0]) && has_img && crop_img.w <= 72 {
+            for (px0, px1, pk, mn) in extract_icon_spans_shifted(crop_img, icon_prob, 0) {
+                let w_s = px1.saturating_sub(px0);
+                if w_s < 16 || mn < 0.74 || (w_s as f32) < 0.32 * crop_img.w as f32 {
+                    continue;
+                }
+                if matches!(t_s[0], '0' | 'O') && zero_like(crop_img, px0 as isize, px1 as isize) {
+                    continue;
+                }
+                if let Some((asp, fill, bh)) = glyph_ink_shape(crop_img, 0, crop_img.w as isize) {
+                    if (0.85..=1.5).contains(&asp) && bh >= 14 && pk >= (if fill >= 0.62 { 0.84 } else { 0.88 }) {
+                        return IconResolveResult::IconOnly { p_icon: pk };
+                    }
+                }
+            }
+        }
         if !text.contains('□') {
-            return IconResolveResult::Line {
-                text: text.to_string(),
-                has_unknown: false,
-                unknown_spans: Vec::new(),
-            };
+            return plain(text);
         }
         let mut final_text = String::with_capacity(text.len());
         let mut unknown_spans = Vec::new();
         let mut prev_unk = false;
         let mut out_idx = 0usize;
-        for ch in text.chars() {
+        for &ch in &t_chars {
             if ch == '□' {
                 if prev_unk {
                     continue;
@@ -1407,11 +1691,15 @@ pub fn resolve_icon_line(
     }
 
     let mut used_phase_shift = false;
-    let mut raw_spans = extract_icon_spans_shifted(crop_img, icon_prob, 0);
+    let mut raw_spans: Vec<(isize, isize, f32, f32)> = extract_icon_spans_shifted(crop_img, icon_prob, 0)
+        .into_iter()
+        .map(|(a, b, pk, mn)| (a as isize, b as isize, pk, mn))
+        .collect();
     if raw_spans.is_empty() && crop_img.w > 0 && crop_img.h == 32 && !icon_prob.is_empty() {
         if let Some(c_chk) = chk {
             let mx0 = icon_prob.iter().copied().fold(0.0f32, f32::max);
-            if (0.42..0.80).contains(&mx0) {
+            // 区間が取れなかった行はすべて試す(以前は最大値 0.80 以上の行を試さず、幅 1 コマだけ強い行を取りこぼしていた)
+            if mx0 >= 0.42 {
                 for sh in [2usize, 3, 1] {
                     let pw = crop_img.w + sh;
                     let mut pdata = vec![255u8; pw * 32];
@@ -1421,9 +1709,10 @@ pub fn resolve_icon_line(
                     let c_pad = GrayImage { w: pw, h: 32, data: pdata };
                     if let Ok((_, _, ics)) = c_chk.check_with_icons(&[c_pad]) {
                         if let Some(ip2) = ics.into_iter().next() {
-                            let cand: Vec<(usize, usize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, sh as isize)
+                            let cand: Vec<(isize, isize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, sh as isize)
                                 .into_iter()
                                 .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
+                                .map(|(a, b, pk, mn)| (a as isize, b as isize, pk, mn))
                                 .collect();
                             if !cand.is_empty() {
                                 raw_spans = cand;
@@ -1436,112 +1725,174 @@ pub fn resolve_icon_line(
             }
         }
     }
-    if raw_spans.is_empty() && !text.contains('□') {
-        return IconResolveResult::Line {
-            text: text.to_string(),
-            has_unknown: false,
-            unknown_spans: Vec::new(),
-        };
+    let mut used_weak = false;
+    if raw_spans.is_empty() && verify.is_some() && icon_prob.len() >= 4 && t_chars.len() >= 2 {
+        raw_spans = weak_icon_runs(icon_prob, w_px);
+        used_weak = !raw_spans.is_empty();
     }
-    let t_chars: Vec<char> = text.chars().collect();
-    let w = crop_img.w.max(1) as f32;
-    let (cxs, cprobs): (Vec<f32>, Vec<f32>) = if t_chars.is_empty() {
-        (Vec::new(), Vec::new())
+    let (cxs, cprobs, exact) = if !raw_spans.is_empty() || text.contains('□') || (verify.is_some() && t_chars.len() >= 2) {
+        char_centers(&t_chars, raw_ids, raw_probs, w)
     } else {
-        let mut chars_t = Vec::new();
-        let n_raw = raw_ids.len().min(raw_probs.len());
-        let mut t = 0usize;
-        while t < n_raw {
-            let cid = raw_ids[t];
-            if cid > 0 {
-                let t0 = t;
-                let mut pm = raw_probs[t];
-                t += 1;
-                while t < n_raw && raw_ids[t] == cid {
-                    if raw_probs[t] > pm {
-                        pm = raw_probs[t];
-                    }
-                    t += 1;
-                }
-                chars_t.push((t0, t, pm));
-            } else {
-                t += 1;
+        (Vec::new(), Vec::new(), false)
+    };
+    // 読み手が 1 字も出さなかったインクのかたまり(飛ばされた絵記号・字)。行のほかの字がよく読めているときだけ使う
+    let mut unread: Vec<(isize, isize)> = Vec::new();
+    if verify.is_some()
+        && exact
+        && !text.contains('□')
+        && t_chars.len() >= 2
+        && w_px >= 64
+        && cprobs.iter().copied().fold(f32::INFINITY, f32::min) >= 0.80
+    {
+        unread = unread_ink_spans(crop_img, &cxs)
+            .into_iter()
+            .filter(|&(a, b)| !raw_spans.iter().any(|&(q0, q1, _, _)| a < q1 && q0 < b))
+            .collect();
+    }
+    if raw_spans.is_empty() && unread.is_empty() && !text.contains('□') {
+        return plain(text);
+    }
+
+    let real = |ch: char| !ch.is_whitespace() && ch != '□';
+    let non_ws_cnt = t_chars.iter().filter(|&&ch| real(ch)).count();
+    let ov_pad: f32 = if non_ws_cnt == 1 && w_px <= 68 { 10.0 } else { 3.0 };
+    let asc_alnum = |c: char| c.is_ascii_alphanumeric();
+    let other_mean = |ov: &[usize]| -> Option<f32> {
+        let mut s = 0.0f32;
+        let mut n = 0usize;
+        for (i, &ch) in t_chars.iter().enumerate() {
+            if !ov.contains(&i) && real(ch) {
+                s += cprobs[i];
+                n += 1;
             }
         }
-        if n_raw > 0 && chars_t.len() == t_chars.len() {
-            let scale = w / n_raw as f32;
-            (
-                chars_t.iter().map(|&(a, b, _)| 0.5 * (a + b) as f32 * scale).collect(),
-                chars_t.iter().map(|&(_, _, pm)| pm).collect(),
-            )
-        } else if n_raw > 0 && !chars_t.is_empty() {
-            let scale = w / n_raw as f32;
-            let tc: Vec<(f32, f32)> = chars_t.iter().map(|&(a, b, pm)| (0.5 * (a + b) as f32 * scale, pm)).collect();
-            let cxs_v: Vec<f32> = (0..t_chars.len())
-                .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
-                .collect();
-            let cp_v: Vec<f32> = cxs_v
-                .iter()
-                .map(|&cx| {
-                    tc.iter()
-                        .min_by(|a, b| (a.0 - cx).abs().total_cmp(&(b.0 - cx).abs()))
-                        .map(|x| x.1)
-                        .unwrap_or(0.0)
-                })
-                .collect();
-            (cxs_v, cp_v)
+        if n == 0 {
+            None
         } else {
-            (
-                (0..t_chars.len())
-                    .map(|i| (i as f32 + 0.5) * w / t_chars.len() as f32)
-                    .collect(),
-                vec![0.0f32; t_chars.len()],
-            )
+            Some(s / n as f32)
         }
     };
 
-    let non_ws_cnt = t_chars.iter().filter(|&&ch| !ch.is_whitespace() && ch != '□').count();
-    let ov_pad: f32 = if non_ws_cnt == 1 && crop_img.w <= 68 { 10.0 } else { 3.0 };
-
-    let mut spans: Vec<(usize, usize, f32)> = Vec::with_capacity(raw_spans.len());
-    for (px0, px1, pk, mn) in raw_spans {
-        let w_sp = px1.saturating_sub(px0);
-        let ov_idx: Vec<usize> = t_chars
+    let mut spans: Vec<(isize, isize, f32)> = Vec::with_capacity(raw_spans.len());
+    for (px0_r, px1_r, pk, mn) in raw_spans {
+        let (mut px0, mut px1) = (px0_r, px1_r);
+        let mut w_sp = px1 - px0;
+        let mut ov_idx: Vec<usize> = t_chars
             .iter()
             .zip(cxs.iter())
             .enumerate()
             .filter_map(|(i, (&ch, &cx))| {
-                if !ch.is_whitespace() && ch != '□' && (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad) {
+                if real(ch) && (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad) {
                     Some(i)
                 } else {
                     None
                 }
             })
             .collect();
+        // 区間の端に、読み手が強く確信している字が掛かっているときは、その字を区間から外して詰める
+        while ov_idx.len() >= 2 && !used_phase_shift && pk >= 0.97 && mn >= 0.78 {
+            let i_r = *ov_idx.last().unwrap();
+            let i_l = ov_idx[0];
+            let sure = |i: usize| cprobs[i] >= READER_SURE && !is_icon_shape_alias(t_chars[i]) && is_letter_or_digit(t_chars[i]);
+            if sure(i_r) && !sure(i_l) && cxs[i_r] - 12.0 - px0 as f32 >= 16.0 {
+                px1 = (cxs[i_r] - 12.0) as isize;
+                ov_idx.pop();
+            } else if sure(i_l) && !sure(i_r) && px1 as f32 - (cxs[i_l] + 12.0) >= 16.0 {
+                px0 = (cxs[i_l] + 12.0) as isize;
+                ov_idx.remove(0);
+            } else {
+                break;
+            }
+            w_sp = px1 - px0;
+        }
+        if ov_idx.len() == 1 && !used_phase_shift && pk >= 0.97 && mn >= 0.78 {
+            // 区間に掛かる字が 1 個だけで、読み手が強く確信している字が区間の端にあるとき(行頭の絵記号を読み手が黙って飛ばし、アイコンの確率が隣の字まではみ出した形)。
+            // その字を外した残りに字 1 個分のインクがあれば、区間を残りに詰める(■ は字を置き換えず、字の隣に入る)
+            let i_1 = ov_idx[0];
+            if cprobs[i_1] >= READER_SURE && !is_icon_shape_alias(t_chars[i_1]) && is_letter_or_digit(t_chars[i_1]) {
+                for (q0, q1) in [(px0, (cxs[i_1] - 12.0) as isize), ((cxs[i_1] + 12.0) as isize, px1)] {
+                    if q1 - q0 < 16 {
+                        continue;
+                    }
+                    let ink_ok = matches!(glyph_ink_shape(crop_img, q0 + 4, q1 - 4), Some(shp) if shp.2 >= 12);
+                    let clear = !t_chars
+                        .iter()
+                        .zip(cxs.iter())
+                        .any(|(&ch, &cx)| real(ch) && (q0 as f32 - ov_pad) <= cx && cx <= (q1 as f32 + ov_pad));
+                    if ink_ok && clear {
+                        px0 = q0;
+                        px1 = q1;
+                        ov_idx.clear();
+                        w_sp = px1 - px0;
+                        break;
+                    }
+                }
+            }
+        }
         if used_phase_shift {
             if ov_idx.len() != 1 || t_chars[ov_idx[0]].is_ascii() {
                 continue;
             }
-            let mut sum_ocp = 0.0f32;
-            let mut n_ocp = 0usize;
-            for (i, &ch) in t_chars.iter().enumerate() {
-                if !ov_idx.contains(&i) && !ch.is_whitespace() && ch != '□' {
-                    sum_ocp += cprobs[i];
-                    n_ocp += 1;
-                }
-            }
-            if n_ocp == 0 || (sum_ocp / (n_ocp as f32)) < 0.82 || cprobs[ov_idx[0]] >= 0.70 {
-                continue;
+            match other_mean(&ov_idx) {
+                Some(m) if m >= 0.82 && cprobs[ov_idx[0]] < 0.70 => {}
+                _ => continue,
             }
         }
+        if used_weak {
+            // 弱いアイコンの根拠は、自信の低い 1 字(行のほかの字はよく読めている)を読み直して、読みが揺らぐときだけ採る
+            if ov_idx.len() != 1 || w_sp < 16 {
+                continue;
+            }
+            let ch_w = t_chars[ov_idx[0]];
+            if ch_w.is_ascii() || !is_letter_or_digit(ch_w) || cprobs[ov_idx[0]] >= 0.70 {
+                continue;
+            }
+            match other_mean(&ov_idx) {
+                Some(m) if m >= 0.82 => {}
+                _ => continue,
+            }
+            if let Some(vf) = verify {
+                if !vf(crop_img, px0, px1, &ch_w.to_string()) {
+                    spans.push((px0, px1, pk));
+                }
+            }
+            continue;
+        }
         if ov_idx.is_empty() {
-            if w_sp >= 16 && pk >= 0.88 {
+            // 行そのものがほとんど読めていない(字の確率の平均が 0.6 未満)ときは、■ を足さない
+            let line_ok = cprobs.is_empty() || (cprobs.iter().sum::<f32>() / cprobs.len() as f32) >= 0.60;
+            if w_sp >= 16 && pk >= 0.88 && line_ok {
                 spans.push((px0, px1, pk));
             }
             continue;
         }
-        // 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
-        if pk < 0.88 {
+        // 「0」「O」1 個と読まれた枠で、インクがほぼ正方形で中まで詰まっている(塗りつぶしの丸い絵記号)ときは 0.84 でよい
+        let mut solid_round = false;
+        if pk < 0.88 && pk >= 0.84 && mn >= 0.74 && non_ws_cnt == 1 && ov_idx.len() == 1 && matches!(t_chars[ov_idx[0]], '0' | 'O') && w_sp >= 16 {
+            let shp0 = if w_px <= 72 { glyph_ink_shape(crop_img, 0, w_px as isize) } else { glyph_ink_shape(crop_img, px0, px1) };
+            solid_round = matches!(shp0, Some((asp, fill, bh)) if (0.85..=1.5).contains(&asp) && fill >= 0.62 && bh >= 14);
+        }
+        // 英数字は原則として ■ にしない。ただし、区間の中の英数字が 2 字までのひとかたまりで、前後が英数字でなく、
+        // アイコンの根拠が強い(または読み手の自信が低い)ときは、読み直して読みが揺らぐ場合にかぎり、知らない絵記号への当てはめとみなす
+        let mut asc_ok: Vec<usize> = Vec::new();
+        let asc_i: Vec<usize> = ov_idx.iter().copied().filter(|&i| asc_alnum(t_chars[i])).collect();
+        if let Some(vf) = verify {
+            if !asc_i.is_empty() && w_sp >= 16 && asc_i.len() <= 2 && asc_i[asc_i.len() - 1] - asc_i[0] == asc_i.len() - 1 && non_ws_cnt > asc_i.len() {
+                let ia = asc_i[0];
+                let ib = asc_i[asc_i.len() - 1];
+                let edge = |c: char| c.is_ascii() && (c.is_ascii_alphanumeric() || "-_./:,+%#".contains(c));
+                let nb_l = ia > 0 && edge(t_chars[ia - 1]);
+                let nb_r = ib + 1 < t_chars.len() && edge(t_chars[ib + 1]);
+                let low_cf = asc_i.iter().map(|&i| cprobs[i]).fold(f32::NEG_INFINITY, f32::max) < 0.70;
+                if !nb_l && !nb_r && ((pk >= 0.94 && mn >= 0.85) || (low_cf && pk >= 0.80 && mn >= 0.70)) {
+                    let seg: String = t_chars[ia..=ib].iter().collect();
+                    if !vf(crop_img, px0, px1, &seg) {
+                        asc_ok = asc_i.clone();
+                    }
+                }
+            }
+        }
+        if pk < 0.88 && !solid_round && asc_ok.is_empty() {
             continue;
         }
         if ov_idx.len() >= 2 && (w_sp as f32) < 12.0 * (ov_idx.len() as f32) {
@@ -1550,6 +1901,9 @@ pub fn resolve_icon_line(
         let mut all_ok = true;
         for &i0 in &ov_idx {
             let ch0 = t_chars[i0];
+            if asc_ok.contains(&i0) {
+                continue;
+            }
             if ch0.is_ascii() && (ch0.is_ascii_alphanumeric() || matches!(ch0, '+' | '-' | '.' | ',')) && !matches!(ch0, '0' | 'O') {
                 all_ok = false;
                 break;
@@ -1565,6 +1919,28 @@ pub fn resolve_icon_line(
             if has_num_prefix && cprobs[i0] >= 0.55 && pk < 0.94 {
                 all_ok = false;
                 break;
+            }
+            if matches!(ch0, '0' | 'O') {
+                // 縦長で中が空いた字形は数字の 0 / 英字 O。丸い絵記号ではないので字のまま残す
+                if zero_like(crop_img, px0, px1) {
+                    all_ok = false;
+                    break;
+                }
+            } else if cprobs[i0] >= 0.86 && !is_icon_shape_alias(ch0) && is_letter_or_digit(ch0) {
+                // 読み手が確信している字は、アイコンの確率が高くても、それだけでは ■ にしない。
+                // アイコンの根拠が強いときだけ読み直し、読みが揺らぐときに ■ にする
+                let strong_ic = ov_idx.len() == 1 && w_sp >= 16 && !ch0.is_ascii() && !has_num_prefix && pk >= 0.90 && mn >= 0.80;
+                if strong_ic {
+                    if let Some(vf) = verify {
+                        if !vf(crop_img, px0, px1, &ch0.to_string()) {
+                            continue;
+                        }
+                    }
+                }
+                if verify.is_some() || cprobs[i0] >= READER_SURE {
+                    all_ok = false;
+                    break;
+                }
             }
             if cprobs[i0] < 0.86 {
                 continue;
@@ -1591,7 +1967,7 @@ pub fn resolve_icon_line(
                     continue;
                 }
             }
-            if non_ws_cnt == 1 && ch0 == '0' && w_sp >= 16 && pk >= 0.88 && mn >= 0.78 {
+            if non_ws_cnt == 1 && ch0 == '0' && w_sp >= 16 && (pk >= 0.88 || solid_round) && mn >= 0.78 {
                 continue;
             }
             if ov_idx.len() == 1
@@ -1610,22 +1986,16 @@ pub fn resolve_icon_line(
         }
     }
 
-    if spans.is_empty() && !text.contains('□') {
-        return IconResolveResult::Line {
-            text: text.to_string(),
-            has_unknown: false,
-            unknown_spans: Vec::new(),
-        };
+    if spans.is_empty() && unread.is_empty() && !text.contains('□') {
+        return plain(text);
     }
+    unread.retain(|&(a, b)| !spans.iter().any(|&(q0, q1, _)| a < q1 && q0 < b));
 
+    let covered = |cx: f32| spans.iter().any(|&(px0, px1, _)| (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad));
     if !spans.is_empty() {
-        let any_uncovered_real = t_chars.iter().zip(cxs.iter()).any(|(&ch, &cx)| {
-            !ch.is_whitespace()
-                && ch != '□'
-                && !spans.iter().any(|&(px0, px1, _)| (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad))
-        });
+        let any_uncovered_real = t_chars.iter().zip(cxs.iter()).any(|(&ch, &cx)| real(ch) && !covered(cx));
         if !any_uncovered_real {
-            let span_sum: usize = spans.iter().map(|&(px0, px1, _)| px1.saturating_sub(px0)).sum();
+            let span_sum: isize = spans.iter().map(|&(px0, px1, _)| px1 - px0).sum();
             let span_cov = (span_sum as f32) / w.max(1.0);
             let max_pk = spans.iter().map(|s| s.2).fold(0.0f32, f32::max);
             let t_str = text.trim();
@@ -1640,26 +2010,25 @@ pub fn resolve_icon_line(
             if max_pk >= 0.84 && span_cov >= 0.32 && !is_rule_punct && !is_ascii_alnum_tok {
                 return IconResolveResult::IconOnly { p_icon: max_pk };
             }
-            if !text.contains('□') {
-                return IconResolveResult::Line {
-                    text: text.to_string(),
-                    has_unknown: false,
-                    unknown_spans: Vec::new(),
-                };
+            if !text.contains('□') && unread.is_empty() {
+                return plain(text);
             }
         }
     }
 
-    let mut events: Vec<(f32, u8, usize, char, bool)> = Vec::with_capacity(t_chars.len() + spans.len());
+    let mut events: Vec<(f32, u8, usize, char, bool)> = Vec::with_capacity(t_chars.len() + spans.len() + unread.len());
     for (i, (&ch, &cx)) in t_chars.iter().zip(cxs.iter()).enumerate() {
-        if spans.iter().any(|&(px0, px1, _)| (px0 as f32 - ov_pad) <= cx && cx <= (px1 as f32 + ov_pad)) {
+        if covered(cx) {
             continue;
         }
         let is_unk = ch == '□';
         events.push((cx, u8::from(is_unk), i, if is_unk { '■' } else { ch }, is_unk));
     }
     for (si, &(px0, px1, _)) in spans.iter().enumerate() {
-        events.push((0.5 * (px0 + px1) as f32, 1, t_chars.len() + si, '■', true));
+        events.push((0.5 * (px0 + px1) as f32, 1, 1_000_000 + si, '■', true));
+    }
+    for (ui, &(px0, px1)) in unread.iter().enumerate() {
+        events.push((0.5 * (px0 + px1) as f32, 1, 2_000_000 + ui, '■', true));
     }
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
 

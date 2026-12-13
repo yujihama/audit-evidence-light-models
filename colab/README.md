@@ -38,3 +38,32 @@ Once models are in `ocr/models/*_clean*/`, select the entire 100% commercial-cle
   # Cross-platform (Windows & Linux):
   python colab/smoke_test.py data/colab_smoke --smoke
   ```
+
+## Ledger-v4: 管理簿のセル向けの追加学習(issue #37)
+`ocr/commercial_ledger_v4.py` は、3 つの読み手(`g4_clean_qat_int8` / `g3f_clean_lite_p70` / `g3f_clean_lite_p70_int8`)を今の重みから続けて学習します。
+学習の手順は `ocr/commercial_crush_v3.py` をそのまま使い、「小さい字・つぶれた字」の行の半分を、`ocr/ledger_synth.py` が作る管理簿のセルの行
+(字が切り抜きの高さいっぱいに写る、右端に余白がない、灰色の地、太字、姓と名の間の空白、似た字の並び)に置き換えます。書体は OFL-1.1 / Apache-2.0 の 38 書体だけです。
+
+```bash
+# Colab GPU(T4 で約 1 時間。L4 / A100 でも同じ)
+git clone --depth 1 https://github.com/yujihama/audit-evidence-light-models.git repo && cd repo/ocr
+pip -q install onnx onnxruntime rapidfuzz
+python free_fonts.py get /content/fonts_free
+FONT_DIR=/content/fonts_free python commercial_ledger_v4.py /content/ledger_v4 --g4-steps 2200 --lite-steps 4200 --lite-qat-steps 2000
+# 出力: /content/ledger_v4/{g4_clean_qat_int8,g3f_clean_lite_p70,g3f_clean_lite_p70_int8}/{line_body.onnx,line_head.npz,chars.txt}
+# 試走(CPU でも数分): 上のコマンドに --smoke を付ける
+```
+
+- `--g4-steps 0` にすると `commercial` の読み手は学習せず、軽い読み手 2 種だけを学習します(T4 で約 35 分)。
+- `--icon-share`(既定 0.2)は、知らない絵記号をはさんだ行の割合です。`--icon-mark □` を付けると、絵記号の場所の正解を「□」にします(付けなければ正解に絵記号を入れません)。
+- 2026-12-13 に 4 回試した結果(wide 管理簿 905 行、4 帳票 90、Holdout 44、未知アイコンの行内 6 種・単独 3 種)。どれも下がる項目があるので、`ocr/models/` の重みは入れ替えていません。
+
+| 試した学習 | 読み手 | wide 管理簿 | 4 帳票 | Holdout | 未知アイコン(行内 / 単独) |
+|---|---|---|---|---|---|
+| 今の重み | `commercial` / lite / lite_int8 | 98.90% / 93.37% / 92.93% | 87 / 80 / 79 | 36 / 32 / 33 | 6・3 / 6・3 / 6・3 |
+| 2 回目(3 種とも学習、絵記号の行なし) | `commercial` / lite / lite_int8 | 99.23% / 98.23% / 97.90% | 87 / 79 / 81 | 35 / 33 / 32 | 未計測 / 4・3 / 5・3 |
+| 3 回目(`--g4-steps 0`、`--icon-share 0.2`) | lite / lite_int8 | 97.68% / 97.13% | 79 / 78 | 35 / 34 | 5・2 / 5・2 |
+| 4 回目(3 回目 + `--icon-mark □`) | lite / lite_int8 | 95.80% / 96.13% | 未集計 | 未集計 | 5・2 / 6・2(偽の「■」が増える) |
+
+1 回目は、でたらめなカタカナ語を学習の行に入れたため「アーカイブ → アーカイプ」「口座 → ロ座」の読み誤りが出ました。2 回目からは実在の語だけにしています。
+

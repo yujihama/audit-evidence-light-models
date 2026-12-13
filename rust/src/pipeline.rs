@@ -12,7 +12,7 @@ use crate::ort_api::{OrtRuntime, Session};
 use crate::profile::{load_profile, resolve_model_path, Profile};
 use crate::reader::{
     crop_restack_with_rgb, crop_with_rgb, extract_icon_spans, fix_vertical, is_tall,
-    resolve_icon_line, CTCRescorer, CodeSpecialist, IconResolveResult, LineChecker, LineReader,
+    glyph_stable, resolve_icon_line, CTCRescorer, CodeSpecialist, IconResolveResult, LineChecker, LineReader,
 };
 use serde::Serialize;
 use std::borrow::Cow;
@@ -1069,7 +1069,7 @@ impl OcrEngine {
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
             let is_hand = ex_chk[k][0] >= prof.check.p_hand;
-            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], &ic_probs[k], is_hand, Some(b.chk.as_ref())) {
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], &ic_probs[k], is_hand, Some(b.chk.as_ref()), Some(&|c: &GrayImage, x0: isize, x1: isize, s: &str| glyph_stable(&b.read, c, x0, x1, s))) {
                 IconResolveResult::IconOnly { p_icon } => {
                     det_icons.push(IconJson {
                         box_quad: rbox,
@@ -1342,7 +1342,7 @@ impl OcrEngine {
                                     for (j, &k_i) in l_good.iter().enumerate() {
                                         let qb = lq[l_keep[k_i]];
                                         let is_hand = lex_chk[k_i][0] >= prof.check.p_hand;
-                                        let (l_txt, has_unknown, unknown_spans) = match resolve_icon_line(&l_rd[j], &l_raw_ids[j], &l_raw_probs[j], &l_cs[k_i], &lic_probs[k_i], is_hand, Some(b.chk.as_ref())) {
+                                        let (l_txt, has_unknown, unknown_spans) = match resolve_icon_line(&l_rd[j], &l_raw_ids[j], &l_raw_probs[j], &l_cs[k_i], &lic_probs[k_i], is_hand, Some(b.chk.as_ref()), Some(&|c: &GrayImage, x0: isize, x1: isize, s: &str| glyph_stable(&b.read, c, x0, x1, s))) {
                                             IconResolveResult::IconOnly { p_icon } => {
                                                 loc_icons.push(IconJson {
                                                     box_quad: unmap_loc(&qb),
@@ -1760,7 +1760,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
             let is_hand = e2[k][0] >= p_hand;
-            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&mo.text, &mo.raw_ids, &mo.raw_probs, &cc[k], &ic2[k], is_hand, Some(chk)) {
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&mo.text, &mo.raw_ids, &mo.raw_probs, &cc[k], &ic2[k], is_hand, Some(chk), Some(&|c: &GrayImage, x0: isize, x1: isize, s: &str| glyph_stable(read, c, x0, x1, s))) {
                 IconResolveResult::IconOnly { p_icon } => {
                     rec_icons.push(IconJson {
                         box_quad: rbox,
@@ -1842,6 +1842,11 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
     if det_lines.is_empty() || rec_lines.is_empty() {
         return rec_lines;
     }
+    let dtx: Vec<String> = det_lines
+        .iter()
+        .filter(|o| o.conf >= 0.65)
+        .map(|o| o.text.chars().filter(|c| !c.is_whitespace()).collect())
+        .collect();
     let db: Vec<[f32; 4]> = det_lines
         .iter()
         .filter(|o| o.conf >= 0.65)
@@ -1876,6 +1881,17 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
             .collect();
         if ov.is_empty() {
             kept.push(r);
+            continue;
+        }
+        // 拾い直した枠が、検出済みの行の一部を読み直しただけなら重複として捨てる(Python: _filter_dup_rec)
+        let rt: String = r.text.chars().filter(|c| !c.is_whitespace()).collect();
+        if !rt.is_empty()
+            && ov.iter().any(|&k| {
+                let iw = rx1.min(db[k][2]) - rx0.max(db[k][0]);
+                let ih = ry1.min(db[k][3]) - ry0.max(db[k][1]);
+                iw >= 0.6 * rw && ih >= 0.6 * (db[k][3] - db[k][1]) && dtx[k].contains(rt.as_str())
+            })
+        {
             continue;
         }
         let mut cov_cnt = 0usize;

@@ -139,42 +139,45 @@ def _extract_icon_spans(crop_img, icon_prob, px_shift=0):
 
 _ICON_SHAPE_ALIASES = frozenset("○●◎△▲▽▼◇◆☆★O口ロ図回田凹凸")
 _ICON_ENCLOSED_KANJI = frozenset("図回田凹凸")
+# 読み手が、知らない絵記号 1 個を当てはめがちな記号(字や数字ではないもの)と、形が丸に近い 0 / O
+_ICON_SYMBOL_READS = frozenset("○●◎◯△▲▽▼◇◆☆★□■※＊*0O")
+_READER_SURE = 0.97   # 読み手の 1 字の確率がこれ以上なら「知っている字」とみなし、アイコンの確率だけでは ■ に置き換えない
 
 
-def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None):
-    """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
-    Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
-    text = text or ""
-    if is_hand:
-        if "□" not in text:
-            return "line", text, False, [], 0.0
-        collapsed = []
-        for ch in text:
-            is_unk = (ch == "□")
-            if is_unk and collapsed and collapsed[-1][1]:
-                continue
-            collapsed.append(("■" if is_unk else ch, is_unk))
-        final_text = "".join(c for c, _ in collapsed)
-        unk_spans = [[idx, idx + 1] for idx, (_, u) in enumerate(collapsed) if u]
-        return "line", final_text, bool(unk_spans), unk_spans, 0.0
+def _glyph_ink_shape(crop_img, px0, px1):
+    """行の切り抜き(地が明るい)の px0〜px1 にあるインクの外接矩形 → (幅 / 高さ, 矩形の中のインクの割合, 高さ)。インクが無ければ None。
+    数字の 0 や英字 O(縦長で中が空く)と、丸い絵記号(ほぼ正方形、または中が詰まっている)を見分けるのに使う。"""
+    if crop_img is None or crop_img.size == 0:
+        return None
+    W = int(crop_img.shape[1]); a0 = max(0, int(px0) - 4); a1 = min(W, int(px1) + 4)
+    if a1 - a0 < 4:
+        return None
+    sub = crop_img[:, a0:a1]
+    m = sub < min(200.0, float(np.percentile(sub, 85)) - 38.0)
+    if int(m.sum()) < 8:
+        return None
+    ys = np.where(m.any(1))[0]; xs = np.where(m.any(0))[0]
+    bw = int(xs[-1] - xs[0] + 1); bh = int(ys[-1] - ys[0] + 1)
+    return bw / float(bh), float(m[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1].mean()), bh
 
-    used_phase_shift = False
-    raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
-    if (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
-        mx0 = float(np.max(icon_prob))
-        if 0.42 <= mx0 < 0.80:
-            for sh in (2, 3, 1):
-                c_pad = np.pad(crop_img, ((0, 0), (sh, 0)), mode="constant", constant_values=255)
-                ip2 = chk.icon_prob_single(c_pad)
-                cand = [(a, b, pk, mn) for a, b, pk, mn in _extract_icon_spans(crop_img, ip2, sh) if (b - a) >= 16 and pk >= 0.88 and mn >= 0.75]
-                if cand:
-                    raw_spans = cand
-                    used_phase_shift = True
-                    break
-    if not raw_spans and "□" not in text:
-        return "line", text, False, [], 0.0
 
-    W = int(crop_img.shape[1]) if (crop_img is not None and crop_img.size > 0) else 1
+def _zero_like(crop_img, px0, px1):
+    """px0〜px1 のインクが、数字の 0 / 英字 O の形(縦長で中が空いている)か。区間だけで測った形と、切り抜き全体で測った形のどちらかが当てはまればよい
+    (切り抜き全体には、セルの罫線の残りが入って横長に見えることがある。区間だけでは、字の端が切れることがある)。"""
+    for shp in (_glyph_ink_shape(crop_img, px0, px1), _glyph_ink_shape(crop_img, 0, crop_img.shape[1]) if crop_img.shape[1] <= 72 else None):
+        if shp is not None and shp[0] <= 0.80 and shp[1] < 0.62:
+            return True
+    return False
+
+
+def _is_letter_or_digit(ch):
+    import unicodedata
+    return unicodedata.category(ch)[0] in "LN"
+
+
+def _char_centers(text, raw_item, W, exact=None):
+    """読み手の出力(コマごとの字と確率)から、text の各字の横位置(切り抜きの画素)と確率を出す。
+    exact にリストを渡すと、字とコマが 1 対 1 に対応したか(横位置が当てになるか)を入れる。"""
     cxs = []
     cprobs = []
     if text:
@@ -202,6 +205,7 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             scale = float(W) / float(max(n_raw, 1))
             cxs = [0.5 * float(a + b) * scale for a, b, _ in chars_t]
             cprobs = [pm for _, _, pm in chars_t]
+            if exact is not None: exact.append(True)
         elif n_raw > 0 and len(chars_t) > 0:
             scale = float(W) / float(max(n_raw, 1))
             tc = [(0.5 * float(a + b) * scale, pm) for a, b, pm in chars_t]
@@ -210,6 +214,117 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         else:
             cxs = [(i + 0.5) * float(W) / float(len(text)) for i in range(len(text))]
             cprobs = [0.0] * len(text)
+    return cxs, cprobs
+
+
+def _weak_icon_runs(icon_prob, W):
+    """アイコンの確率が弱く続く区間 [(px0, px1, peak, mean)]。_extract_icon_spans が取らない弱い根拠で、読み直しによる確認(verify)と組み合わせてだけ使う。"""
+    out = []; n = len(icon_prob); f = 0
+    while f < n:
+        if float(icon_prob[f]) >= 0.40:
+            e = f + 1
+            while e < n and float(icon_prob[e]) >= 0.40:
+                e += 1
+            seg = icon_prob[f:e]
+            if (e - f) >= 4 and float(seg.mean()) >= 0.52 and float(seg.max()) >= 0.70:
+                out.append((max(0, 4 * f), min(W, 4 * e), float(seg.max()), float(seg.mean())))
+            f = e
+        else:
+            f += 1
+    return out
+
+
+def _unread_ink_spans(crop_img, cxs):
+    """行の切り抜き(地が明るい)の中で、字 1 個分の大きさのインクのかたまりがあるのに、読み手がその近くに 1 字も出していない区間 [(px0, px1)]。
+    読み手が知らない絵記号や字を「無いもの」として飛ばした場所を、■(読めなかった字)として残すために使う。
+    細い線(罫線・下線・長音)、小さい点(句読点)、字 2 個分より広いかたまりは対象にしない。"""
+    if crop_img is None or crop_img.size == 0 or crop_img.shape[0] != 32 or not cxs:
+        return []
+    W = int(crop_img.shape[1])
+    m = crop_img < min(200.0, float(np.percentile(crop_img, 85)) - 38.0)
+    col = m.sum(0); on = np.where(col > 0)[0]
+    if len(on) == 0:
+        return []
+    cuts = np.where(np.diff(on) > 3)[0]; starts = np.concatenate([[on[0]], on[cuts + 1]]); ends = np.concatenate([on[cuts], [on[-1]]]) + 1
+    cx_a = np.asarray(cxs, np.float32); out = []; units = 0
+    for x0, x1 in zip(starts.tolist(), ends.tolist()):
+        bw = x1 - x0; sub = m[:, x0:x1]; ys = np.where(sub.any(1))[0]; bh = int(ys[-1] - ys[0] + 1)
+        if bh >= 15 and bw >= 6:
+            units += max(1, int(round(bw / 23.0)))   # 字の高さ 32 に対して、全角 1 字の幅は約 23 画素
+        if bw < 14 or bw > 44 or x0 < 2 or x1 > W - 2:
+            continue
+        if bh < 15 or int(sub.sum()) < 0.12 * bw * bh or bw < 0.5 * bh:
+            continue
+        bc = 0.5 * (x0 + x1)
+        if float(np.abs(cx_a - bc).min()) >= max(17.0, 0.5 * bw + 7.0):
+            out.append((int(x0), int(x1)))
+    # 読み手の字の位置は 1 字分ほどずれることがある。インクのかたまりを字の数に直した見積もりが、読んだ字の数より多いときだけ「飛ばされた」とみなす
+    return out if units >= len(cxs) + len(out) else []
+
+
+def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None, verify=None):
+    """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
+    verify(crop_img, px0, px1, ch) -> bool: 読み手が ch と読んだ 1 字が、切り抜きを少し変えても同じに読めるか(OcrPlus.glyph_stable)。
+      読み手が確信している字にアイコンの確率が重なったとき、知っている字(読みが揺らがない)か、知らない絵記号への当てはめ(読みが揺らぐ)かを決める。
+    Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
+    text = text or ""
+    if is_hand and len(text) >= 4 and raw_item is not None and crop_img is not None and crop_img.size > 0:
+        # 「手書き」と判定された行でも、ほとんどの字を読み手が強く確信している行は印字。絵記号の入った印字の行が手書き扱いになって、アイコンの判定を素通りするのを防ぐ
+        _, cp_h = _char_centers(text, raw_item, int(crop_img.shape[1]))
+        hi_h = sorted(cp_h, reverse=True)[:max(3, len(cp_h) - 2)]
+        if len(hi_h) >= 3 and min(hi_h) >= 0.97:
+            is_hand = False
+    if is_hand:
+        # 単独の絵記号(歯車・警告マークなど)は「手書き」と判定されやすい。記号 1 個として読まれ、アイコンの確率が強く、
+        # インクの形が丸い(数字の 0 のように縦長ではない)枠だけは、手書きの行にせず、アイコン単独の枠として分ける。
+        t_s = text.strip()
+        if len(t_s) == 1 and t_s in _ICON_SYMBOL_READS and crop_img is not None and crop_img.size > 0 and crop_img.shape[1] <= 72:
+            for px0, px1, pk, mn in _extract_icon_spans(crop_img, icon_prob, 0):
+                if (px1 - px0) < 16 or mn < 0.74 or (px1 - px0) < 0.32 * crop_img.shape[1]:
+                    continue
+                if t_s in ("0", "O") and _zero_like(crop_img, px0, px1):
+                    continue
+                shp = _glyph_ink_shape(crop_img, 0, crop_img.shape[1])
+                if shp is not None and 0.85 <= shp[0] <= 1.5 and shp[2] >= 14 and pk >= (0.84 if shp[1] >= 0.62 else 0.88):
+                    return "icon_only", "", False, [], pk
+        if "□" not in text:
+            return "line", text, False, [], 0.0
+        collapsed = []
+        for ch in text:
+            is_unk = (ch == "□")
+            if is_unk and collapsed and collapsed[-1][1]:
+                continue
+            collapsed.append(("■" if is_unk else ch, is_unk))
+        final_text = "".join(c for c, _ in collapsed)
+        unk_spans = [[idx, idx + 1] for idx, (_, u) in enumerate(collapsed) if u]
+        return "line", final_text, bool(unk_spans), unk_spans, 0.0
+
+    used_phase_shift = False
+    raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
+    if (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
+        mx0 = float(np.max(icon_prob))
+        if 0.42 <= mx0:   # 区間が取れなかった行はすべて試す(以前は最大値 0.80 以上の行を試さず、幅 1 コマだけ強い行を取りこぼしていた)
+            for sh in (2, 3, 1):
+                c_pad = np.pad(crop_img, ((0, 0), (sh, 0)), mode="constant", constant_values=255)
+                ip2 = chk.icon_prob_single(c_pad)
+                cand = [(a, b, pk, mn) for a, b, pk, mn in _extract_icon_spans(crop_img, ip2, sh) if (b - a) >= 16 and pk >= 0.88 and mn >= 0.75]
+                if cand:
+                    raw_spans = cand
+                    used_phase_shift = True
+                    break
+    W = int(crop_img.shape[1]) if (crop_img is not None and crop_img.size > 0) else 1
+    used_weak = False
+    if (not raw_spans) and verify is not None and icon_prob is not None and len(icon_prob) >= 4 and len(text) >= 2:
+        raw_spans = _weak_icon_runs(icon_prob, W)
+        used_weak = bool(raw_spans)
+    exact = []
+    cxs, cprobs = _char_centers(text, raw_item, W, exact) if (raw_spans or "□" in text or (verify is not None and len(text) >= 2)) else ([], [])
+    # 読み手が 1 字も出さなかったインクのかたまり(飛ばされた絵記号・字)。行のほかの字がよく読めているときだけ使う
+    unread = []
+    if verify is not None and exact and "□" not in text and len(text) >= 2 and W >= 64 and min(cprobs) >= 0.80:
+        unread = [(a, b) for a, b in _unread_ink_spans(crop_img, cxs) if not any(a < q1 and q0 < b for q0, q1, _, _ in raw_spans)]
+    if not raw_spans and not unread and "□" not in text:
+        return "line", text, False, [], 0.0
 
     non_ws_cnt = sum(1 for ch in text if (not ch.isspace()) and ch != "□")
     ov_pad = 10.0 if (non_ws_cnt == 1 and W <= 68) else 3.0
@@ -221,24 +336,76 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             i for i, (ch, cx) in enumerate(zip(text, cxs))
             if (not ch.isspace()) and ch != "□" and (px0 - ov_pad <= cx <= px1 + ov_pad)
         ]
+        # 区間の端に、読み手が強く確信している字が掛かっているときは、その字を区間から外して詰める(アイコンの確率は隣の字まではみ出すことがある)
+        while len(ov_idx) >= 2 and not used_phase_shift and pk >= 0.97 and mn >= 0.78:
+            i_r, i_l = ov_idx[-1], ov_idx[0]
+            sure = lambda i: cprobs[i] >= _READER_SURE and text[i] not in _ICON_SHAPE_ALIASES and _is_letter_or_digit(text[i])
+            if sure(i_r) and not sure(i_l) and cxs[i_r] - 12.0 - px0 >= 16:
+                px1 = int(cxs[i_r] - 12.0); ov_idx = ov_idx[:-1]
+            elif sure(i_l) and not sure(i_r) and px1 - (cxs[i_l] + 12.0) >= 16:
+                px0 = int(cxs[i_l] + 12.0); ov_idx = ov_idx[1:]
+            else:
+                break
+            w_sp = px1 - px0
+        if len(ov_idx) == 1 and not used_phase_shift and pk >= 0.97 and mn >= 0.78:
+            # 区間に掛かる字が 1 個だけで、読み手が強く確信している字が区間の端にあるとき(行頭の絵記号を読み手が黙って飛ばし、アイコンの確率が隣の字まではみ出した形)。
+            # その字を外した残りに字 1 個分のインクがあれば、区間を残りに詰める(■ は字を置き換えず、字の隣に入る)
+            i_1 = ov_idx[0]
+            if cprobs[i_1] >= _READER_SURE and text[i_1] not in _ICON_SHAPE_ALIASES and _is_letter_or_digit(text[i_1]):
+                for q0, q1 in ((px0, int(cxs[i_1] - 12.0)), (int(cxs[i_1] + 12.0), px1)):
+                    shp_r = _glyph_ink_shape(crop_img, q0 + 4, q1 - 4) if q1 - q0 >= 16 else None
+                    if shp_r is not None and shp_r[2] >= 12 and not any(q0 - ov_pad <= cx <= q1 + ov_pad for i, (ch, cx) in enumerate(zip(text, cxs)) if (not ch.isspace()) and ch != "□"):
+                        px0, px1 = q0, q1; ov_idx = []; w_sp = px1 - px0
+                        break
         if used_phase_shift:
             if len(ov_idx) != 1 or text[ov_idx[0]].isascii():
                 continue
             other_cp = [cprobs[i] for i, ch in enumerate(text) if i not in ov_idx and (not ch.isspace()) and ch != "□"]
             if (not other_cp) or (sum(other_cp) / float(len(other_cp)) < 0.82) or cprobs[ov_idx[0]] >= 0.70:
                 continue
-        if not ov_idx:
-            if w_sp >= 16 and pk >= 0.88:
+        if used_weak:
+            # 弱いアイコンの根拠は、自信の低い 1 字(行のほかの字はよく読めている)を読み直して、読みが揺らぐときだけ採る
+            if len(ov_idx) != 1 or w_sp < 16:
+                continue
+            ch_w = text[ov_idx[0]]
+            other_cp = [cprobs[i] for i, ch in enumerate(text) if i not in ov_idx and (not ch.isspace()) and ch != "□"]
+            if ch_w.isascii() or (not _is_letter_or_digit(ch_w)) or cprobs[ov_idx[0]] >= 0.70 or (not other_cp) or (sum(other_cp) / float(len(other_cp)) < 0.82):
+                continue
+            if not verify(crop_img, px0, px1, ch_w):
                 spans.append((px0, px1, pk))
             continue
-        # 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
-        if pk < 0.88:
+        if not ov_idx:
+            # 行そのものがほとんど読めていない(字の確率の平均が 0.6 未満)ときは、■ を足さない(潰れた小さい字の行に ■ だけが付くのを防ぐ。行は低い自信のまま要確認になる)
+            line_ok = (not cprobs) or (sum(cprobs) / float(len(cprobs)) >= 0.60)
+            if w_sp >= 16 and pk >= 0.88 and line_ok:
+                spans.append((px0, px1, pk))
+            continue
+        # 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする。
+        # ただし「0」「O」1 個と読まれた枠で、インクがほぼ正方形で中まで詰まっている(塗りつぶしの丸い絵記号。数字の 0 はこの形にならない)ときは 0.84 でよい
+        solid_round = False
+        if pk < 0.88 and pk >= 0.84 and mn >= 0.74 and non_ws_cnt == 1 and len(ov_idx) == 1 and text[ov_idx[0]] in ("0", "O") and w_sp >= 16:
+            shp0 = _glyph_ink_shape(crop_img, 0, W) if W <= 72 else _glyph_ink_shape(crop_img, px0, px1)
+            solid_round = bool(shp0 is not None and 0.85 <= shp0[0] <= 1.5 and shp0[1] >= 0.62 and shp0[2] >= 14)
+        # 英数字は原則として ■ にしない(番号・金額を守る)。ただし、区間の中の英数字が 2 字までのひとかたまりで、前後が英数字でなく(番号の一部ではない)、
+        # アイコンの根拠が強い(または読み手の自信が低い)ときは、読み直して読みが揺らぐ場合にかぎり、知らない絵記号への当てはめとみなす
+        asc_ok = set()
+        asc_i = [i for i in ov_idx if text[i].isascii() and text[i].isalnum()]
+        if asc_i and verify is not None and w_sp >= 16 and len(asc_i) <= 2 and asc_i[-1] - asc_i[0] == len(asc_i) - 1 and non_ws_cnt > len(asc_i):
+            ia, ib = asc_i[0], asc_i[-1]; edge = "-_./:,+%#"
+            nb_l = ia > 0 and text[ia - 1].isascii() and (text[ia - 1].isalnum() or text[ia - 1] in edge)
+            nb_r = ib + 1 < len(text) and text[ib + 1].isascii() and (text[ib + 1].isalnum() or text[ib + 1] in edge)
+            low_cf = max(cprobs[i] for i in asc_i) < 0.70
+            if (not nb_l) and (not nb_r) and ((pk >= 0.94 and mn >= 0.85) or (low_cf and pk >= 0.80 and mn >= 0.70)) and not verify(crop_img, px0, px1, text[ia:ib + 1]):
+                asc_ok = set(asc_i)
+        if pk < 0.88 and not solid_round and not asc_ok:
             continue
         if len(ov_idx) >= 2 and float(w_sp) < 12.0 * float(len(ov_idx)):
             continue
         all_ok = True
         for i0 in ov_idx:
             ch0 = text[i0]
+            if i0 in asc_ok:
+                continue
             if ch0.isascii() and (ch0.isalnum() or ch0 in "+-.,") and ch0 not in ("0", "O"):
                 all_ok = False
                 break
@@ -249,6 +416,20 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             if has_num_prefix and cprobs[i0] >= 0.55 and pk < 0.94:
                 all_ok = False
                 break
+            if ch0 in ("0", "O"):
+                # 縦長で中が空いた字形は数字の 0 / 英字 O(表の中の単独の「0」など)。丸い絵記号ではないので字のまま残す
+                if _zero_like(crop_img, px0, px1):
+                    all_ok = False
+                    break
+            elif cprobs[i0] >= 0.86 and ch0 not in _ICON_SHAPE_ALIASES and _is_letter_or_digit(ch0):
+                # 読み手が確信している字(「中」「恒」など)は、アイコンの確率が高くても、それだけでは ■ にしない。
+                # アイコンの根拠が強いときだけ、切り抜きを少し変えて読み直し、読みが揺らぐ(知らない絵記号を字に当てはめていた)ときに ■ にする
+                strong_ic = len(ov_idx) == 1 and w_sp >= 16 and (not ch0.isascii()) and (not has_num_prefix) and pk >= 0.90 and mn >= 0.80
+                if strong_ic and verify is not None and not verify(crop_img, px0, px1, ch0):
+                    continue
+                if verify is not None or cprobs[i0] >= _READER_SURE:
+                    all_ok = False
+                    break
             if cprobs[i0] < 0.86:
                 continue
             if w_sp >= 16 and (ch0 in _ICON_SHAPE_ALIASES or ch0 == "0"):
@@ -264,7 +445,7 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
                             all_ok = False
                             break
                     continue
-            if non_ws_cnt == 1 and ch0 == "0" and w_sp >= 16 and pk >= 0.88 and mn >= 0.78:
+            if non_ws_cnt == 1 and ch0 == "0" and w_sp >= 16 and (pk >= 0.88 or solid_round) and mn >= 0.78:
                 continue
             if len(ov_idx) == 1 and w_sp >= 16 and (not ch0.isascii()) and (not has_num_prefix) and (
                 (pk >= 0.94 and mn >= 0.82) or (used_phase_shift and pk >= 0.88 and mn >= 0.75)
@@ -275,8 +456,9 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         if all_ok:
             spans.append((px0, px1, pk))
 
-    if not spans and "□" not in text:
+    if not spans and not unread and "□" not in text:
         return "line", text, False, [], 0.0
+    unread = [(a, b) for a, b in unread if not any(a < q1 and q0 < b for q0, q1, _ in spans)]
 
     if spans:
         uncovered_real = [
@@ -291,7 +473,7 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             is_ascii_alnum_tok = bool(t_str) and all(c.isascii() and (c.isalnum() or c in "+-.,") for c in t_str) and t_str not in ("0", "O")
             if max_pk >= 0.84 and span_cov >= 0.32 and (not is_rule_punct) and (not is_ascii_alnum_tok):
                 return "icon_only", "", False, [], max_pk
-            if "□" not in text:
+            if "□" not in text and not unread:
                 return "line", text, False, [], 0.0
 
     events = []
@@ -302,6 +484,8 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         events.append((cx, float(i), "■" if is_unk else ch, is_unk))
     for si, (px0, px1, _) in enumerate(spans):
         events.append((0.5 * float(px0 + px1), 1e6 + float(si), "■", True))
+    for ui, (px0, px1) in enumerate(unread):
+        events.append((0.5 * float(px0 + px1), 2e6 + float(ui), "■", True))
     events.sort(key=lambda e: (e[0], 0 if not e[3] else 1, e[1]))
 
     collapsed = []
@@ -480,6 +664,7 @@ def _filter_dup_rec(det_lines, rec_lines, cov_th=0.75, min_det_conf=0.65):
     if not valid.any():
         return rec_lines
     db = db[valid]
+    dtx = ["".join(str(o.get("text") or "").split()) for o, v in zip(det_lines, valid) if v]
     kept = []
     for r in rec_lines:
         rx0 = min(p[0] for p in r["box"]); ry0 = min(p[1] for p in r["box"])
@@ -492,6 +677,11 @@ def _filter_dup_rec(det_lines, rec_lines, cov_th=0.75, min_det_conf=0.65):
         ov = np.where((iw > 0) & (ih > 0))[0]
         if ov.size == 0:
             kept.append(r); continue
+        # 拾い直した枠が、検出済みの行の一部を読み直しただけ(横に 6 割以上重なり、その行の高さの 6 割以上を含み、読みがその行の読みの一部)なら重複として捨てる
+        # (図や表の中で、行の半分だけを囲む背の高い枠が拾い直され、「情報システム部」の横に「情報」が重ねて出るのを防ぐ)
+        rt = "".join(str(r.get("text") or "").split())
+        if rt and any(iw[k] >= 0.6 * rw and ih[k] >= 0.6 * (db[k, 3] - db[k, 1]) and rt in dtx[k] for k in ov):
+            continue
         gx = np.linspace(rx0, rx1, 21)[:-1] + rw / 40.0
         gy = np.linspace(ry0, ry1, 11)[:-1] + rh / 20.0
         GX, GY = np.meshgrid(gx, gy)
@@ -1071,6 +1261,21 @@ class OcrPlus:
             info["icons"] = _filter_line_overlap_icons(info["icons"], out)
         return out
 
+    def glyph_stable(self, crop_img, px0, px1, ch):
+        """行の切り抜きの px0〜px1 を読み手が ch と読んだとき、その 1 字だけを切り出して大きさを少し変えても ch と読めるか。
+        知っている字は切り出し方を変えても同じに読める。知らない絵記号を字に当てはめた読みは、少しの違いで別の字に変わる。
+        呼ばれるのは、読み手の確信とアイコンの確率が食い違った字だけ(1 ページに数個)なので、時間はほとんど増えない。"""
+        W = int(crop_img.shape[1]); a0 = max(0, int(px0) - 8); a1 = min(W, int(px1) + 8); sub = crop_img[:, a0:a1]
+        if sub.shape[0] != 32 or sub.shape[1] < 12:
+            return True
+        bgv = int(np.percentile(sub, 90)); w = sub.shape[1]
+        v1 = cv2.copyMakeBorder(sub, 0, 0, 8, 8, cv2.BORDER_CONSTANT, value=bgv)
+        sm = cv2.resize(sub, (max(8, int(round(w * 26 / 32.0))), 26), interpolation=cv2.INTER_AREA)
+        v2 = cv2.copyMakeBorder(sm, 3, 3, 10, 10, cv2.BORDER_CONSTANT, value=bgv)
+        v3 = cv2.resize(v1, (int(round(v1.shape[1] * 1.18)), 32), interpolation=cv2.INTER_LINEAR)
+        self.nverify = getattr(self, "nverify", 0) + 1
+        return all(ch in t for t in self.read.run([v1, v2, v3])[0])
+
     def _second(self, g, Q, limit=None):
         t = time.time()
         if self.two_scale == "stuck":
@@ -1269,7 +1474,7 @@ class OcrPlus:
                         for k, r, c, rw in zip(sel, r3, c3, rw3):
                             q_bk = [[round(float(v), 1) for v in p] for p in back(C[ok[k]])]
                             kind_ic, txt_u, has_unk, unk_sp, p_ic = resolve_icon_line(
-                                r, rw, cc[k], IC2[k], is_hand=bool(E2[k, 0] >= self.p_hand), chk=self.chk
+                                r, rw, cc[k], IC2[k], is_hand=bool(E2[k, 0] >= self.p_hand), chk=self.chk, verify=self.glyph_stable
                             )
                             if kind_ic == "icon_only":
                                 rec_icons.append({"box": q_bk, "p_icon": round(float(p_ic), 3)})
@@ -1452,7 +1657,7 @@ class OcrPlus:
         for k, rw_u, r, c, b, po, wh, m, sv in zip(good, raw_cur, rd, cf, r2, pok, who, mc, sm):
             qb_line = [[round(float(v), 1) for v in p] for p in Q[keep[k]]]
             kind_ic, txt_u, has_unk, unk_sp, p_ic = resolve_icon_line(
-                r, rw_u, cs[k], IC[k], is_hand=bool(EX[k, 0] >= self.p_hand), chk=self.chk
+                r, rw_u, cs[k], IC[k], is_hand=bool(EX[k, 0] >= self.p_hand), chk=self.chk, verify=self.glyph_stable
             )
             if kind_ic == "icon_only":
                 det_icons.append({"box": qb_line, "p_icon": round(float(p_ic), 3)})

@@ -59,6 +59,42 @@ def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, 
     return np.array(out, np.float32).reshape(-1, 4, 2), np.array(sc, np.float32)
 
 
+def _dedup_band_boxes(whole, cut, axis):
+    """帯(タイル)ごとの検出結果の重なりを除く。帯の端から遠い枠を優先して採り、別の帯の採用済みの枠と中心が入れ子になる枠を捨てる。
+    結果は 1 枠ずつ総当たりで比べる元の手順と同じ。別の帯の枠と重なり得る枠(帯の重なり部分の枠)だけを行列で比べるので、
+    数千行の超横長・高密度ページでも枠の数にほぼ比例した時間で終わる(以前は枠の数の 2 乗に比例し、行検出の時間の大半を占めていた)。
+    whole / cut = (枠, 確からしさ, 帯の番号, 手前の端に近いか, 奥の端に近いか, 端までの距離) の一覧。axis = 帯を並べた向き(0 = 左右、1 = 上下)。
+    戻り値 = (採用した枠, その確からしさ, 採用した枠と重ならない cut)。"""
+    if not whole: return [], [], cut
+    n = len(whole); Qa = np.stack([w[0] for w in whole]).astype(np.float32); K = np.array([w[2] for w in whole], np.int64)
+    B = np.concatenate([Qa.min(1), Qa.max(1)], 1); C = Qa.mean(1); lo, hi = B[:, axis], B[:, 2 + axis]
+    cand = np.zeros(n, bool)
+    for k in np.unique(K):
+        m = K == k
+        if m.all(): break
+        cand[~m] |= (hi[~m] >= lo[m].min()) & (lo[~m] <= hi[m].max())
+    idx = np.where(cand)[0]; pos = np.full(n, -1, np.int64); pos[idx] = np.arange(len(idx))
+    if len(idx):
+        Bc, Cc, Kc = B[idx], C[idx], K[idx]
+        ins = (Cc[:, None, 0] >= Bc[None, :, 0]) & (Cc[:, None, 0] <= Bc[None, :, 2]) & (Cc[:, None, 1] >= Bc[None, :, 1]) & (Cc[:, None, 1] <= Bc[None, :, 3])
+        Hm = (ins | ins.T) & (Kc[:, None] != Kc[None, :])
+    acc_c = np.zeros(len(idx), bool); acc = np.zeros(n, bool); out = []; S = []
+    for i in sorted(range(n), key=lambda j: -whole[j][5]):
+        j = pos[i]
+        if j >= 0:
+            if (Hm[j] & acc_c).any(): continue
+            acc_c[j] = True
+        acc[i] = True; out.append(whole[i][0]); S.append(whole[i][1])
+    if cut:
+        Ba, Ca = B[acc], C[acc]; kept = []
+        for x in cut:
+            q = x[0]; cx, cy = q[:, 0].mean(), q[:, 1].mean(); b = (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max())
+            if ((Ba[:, 0] <= cx) & (cx <= Ba[:, 2]) & (Ba[:, 1] <= cy) & (cy <= Ba[:, 3])).any() or ((b[0] <= Ca[:, 0]) & (Ca[:, 0] <= b[2]) & (b[1] <= Ca[:, 1]) & (Ca[:, 1] <= b[3])).any(): continue
+            kept.append(x)
+        cut = kept
+    return out, S, cut
+
+
 class LineDet:
     """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
     def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):
@@ -111,12 +147,7 @@ class LineDet:
             for q, c in zip(Q, sc):
                 q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9
                 (cut if min(mt, mb) <= 20 else whole).append((q, float(c), k, mt <= 20, mb <= 20, min(mt, mb)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); out, S, cut = _dedup_band_boxes(whole, cut, 1); used = set()
         for i, (q, c, k, top, bot, _) in enumerate(cut):
             if i in used: continue
             b = list(bb(q)); k1 = k
@@ -144,12 +175,7 @@ class LineDet:
             for q, c in zip(Q, sc):
                 q = q + np.array([x0, 0], np.float32); ml = q[:, 0].min() - x0 if k > 0 else 1e9; mr = x0 + bw - q[:, 0].max() if k < n - 1 else 1e9
                 (cut if min(ml, mr) <= 24 else whole).append((q, float(c), k, ml <= 24, mr <= 24, min(ml, mr)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); out, S, cut = _dedup_band_boxes(whole, cut, 0); used = set()
         for i, (q, c, k, lft, rgt, _) in enumerate(cut):
             if i in used: continue
             b = list(bb(q)); k1 = k
@@ -241,6 +267,14 @@ def _find_stuck_cuts(g, q, min_band_h=6):
     return (len(cuts) >= 1), cuts, (x0, y0, x1, y1)
 
 
+def _ink_height(g, bb):
+    """枠 (x0, y0, x1, y1) の中の、インクのある行の範囲の高さ(画素)。インクが無ければ 0。"""
+    x0, y0, x1, y1 = bb; a = g[y0:y1, x0:x1]
+    if a.size == 0: return 0
+    d = np.abs(a.astype(np.int16) - int(np.median(a))); ys = np.where((d > max(24.0, 0.45 * float(np.percentile(d, 98)))).any(1))[0]
+    return int(ys[-1] - ys[0] + 1) if len(ys) else 0
+
+
 def _two_rows(g, q, lo=0.02, hi=0.08, part=0.14):
     """枠の中に、字の行が上下に 2 段以上あるか。"""
     ok, _, _ = _find_stuck_cuts(g, q, min_band_h=6)
@@ -287,6 +321,9 @@ def split_stuck(det, g, Q1, limit=None):
     cand = []
     for i in np.where((h >= min_stuck_h) & ((w > 1.2 * h) | (w >= 32.0)))[0]:
         ok, cuts, bb_i = _find_stuck_cuts(g, Q1[int(i)], min_band_h=min_band_h)
+        if ok and w[int(i)] <= 1.25 * h[int(i)] and len(Q1) >= 5 and _ink_height(g, bb_i) < 1.15 * base_h:
+            # 幅の狭い枠で、インクの高さがこのページの 1 行分しか無い = 1 字のセル(「高」「言」など、字の中に横の白い帯がある字)。2 段の行ではないので割らない
+            continue
         if ok:
             cand.append((int(i), cuts, bb_i))
     if not cand: return None
@@ -392,13 +429,17 @@ def coalesce_inline_boxes(g, Q):
     if is_sq.any() and is_hl.any():
         Q = Q.copy()
         absorbed = np.zeros(len(Q), bool)
-        hl_idxs = np.where(is_hl)[0].tolist()
+        HL = np.where(is_hl)[0]
         for s in np.where(is_sq)[0]:
             s = int(s)
             sx0, sy0, sx1, sy1 = float(B[s, 0]), float(B[s, 1]), float(B[s, 2]), float(B[s, 3])
             sh = sy1 - sy0; scy = 0.5 * (sy0 + sy1)
             best_h = None; best_ag = 1e9
-            for h in hl_idxs:
+            # 高さ・縦位置・左右の間隔が合い得る行だけを行列で先に絞る(下の厳密な判定より少し緩い条件なので、結果は総当たりと同じ)
+            Bh = B[HL].astype(np.float64); hh_a = Bh[:, 3] - Bh[:, 1]; mh_a = np.minimum(sh, hh_a); hr_a = sh / np.maximum(hh_a, 1.0)
+            gl_a = Bh[:, 0] - sx1; gt_a = sx0 - Bh[:, 2]; lo_a = -0.65 * mh_a - 0.05; hi_a = 0.58 * mh_a + 0.05
+            pre = (hr_a >= 0.61) & (hr_a <= 1.56) & (np.abs(scy - 0.5 * (Bh[:, 1] + Bh[:, 3])) <= 0.30 * mh_a + 0.05) & (((gl_a >= lo_a) & (gl_a <= hi_a)) | ((gt_a >= lo_a) & (gt_a <= hi_a)))
+            for h in HL[pre].tolist():
                 hx0, hy0, hx1, hy1 = float(B[h, 0]), float(B[h, 1]), float(B[h, 2]), float(B[h, 3])
                 hh = hy1 - hy0; hcy = 0.5 * (hy0 + hy1)
                 hr = sh / max(hh, 1.0)
@@ -452,6 +493,7 @@ def coalesce_inline_boxes(g, Q):
         return Q
     order_i = np.argsort(B[:, 0], kind="stable")
     used = np.zeros(len(Q), bool)
+    CY64 = 0.5 * (B[:, 1].astype(np.float64) + B[:, 3].astype(np.float64)); BH64 = B[:, 3].astype(np.float64) - B[:, 1].astype(np.float64)
     out = []
     for idx_a in order_i:
         i = int(idx_a)
@@ -463,8 +505,10 @@ def coalesce_inline_boxes(g, Q):
         cx0, cy0, cx1, cy1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
         ch = cy1 - cy0
         # 同じ Y 帯にある右側隣接候補を探す
-        cands = [int(j) for j in range(len(Q)) if not used[j] and is_horiz[j]
-                 and abs(0.5 * (cy0 + cy1) - 0.5 * (B[j, 1] + B[j, 3])) <= 0.32 * min(ch, float(B[j, 3] - B[j, 1]))
+        # 同じ Y 帯になり得る枠だけを行列で先に絞る(下の厳密な判定より少し緩い条件なので、結果は総当たりと同じ)
+        pre = (~used) & is_horiz & (np.abs(0.5 * (cy0 + cy1) - CY64) <= 0.32 * np.minimum(ch, BH64) + 0.05)
+        cands = [int(j) for j in np.where(pre)[0]
+                 if abs(0.5 * (cy0 + cy1) - 0.5 * (B[j, 1] + B[j, 3])) <= 0.32 * min(ch, float(B[j, 3] - B[j, 1]))
                  and 0.68 <= (float(B[j, 3] - B[j, 1]) / max(ch, 1.0)) <= 1.45]
         cands.sort(key=lambda j: float(B[j, 0]))
         merged = False
@@ -1213,7 +1257,9 @@ def _finish(a, trim_v=False):
             y_b = min(ph, int(ink_rows[-1]) + 4)
             if y_b - y_a >= 12 and (y_b - y_a) < ph - 3:
                 a = a[y_a:y_b, :]
-    elif ph >= 36 and pw >= 1.25 * ph:
+    elif ph >= 36 and pw >= 0.7 * ph:
+        # 上下の余白が大きすぎる枠は、インクのある行の範囲に詰める。横長の枠に加えて、1 字だけのセルの縦に余った枠(幅 < 高さ × 1.25)も対象にする
+        # (詰めないと、字が高さ 32 のうち 14 画素ほどにしかならず、「高」「低」などが読めない・アイコンと判定される)
         bg = float(np.percentile(a, 85))
         if bg >= 195.0:
             b_ink = a < min(200.0, bg - 42.0)

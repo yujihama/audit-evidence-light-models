@@ -486,6 +486,40 @@ impl LineDet {
     }
 }
 
+/// 枠の中の、インクのある行の範囲の高さ(画素)。インクが無ければ 0。(Python: _ink_height)
+fn ink_height(g: &GrayImage, q: &Quad) -> usize {
+    let bb = quad_bbox(q);
+    let x0 = (bb[0].floor() as i32).max(0) as usize;
+    let y0 = (bb[1].floor() as i32).max(0) as usize;
+    let x1 = (bb[2].ceil() as i32).clamp(0, g.w as i32) as usize;
+    let y1 = (bb[3].ceil() as i32).clamp(0, g.h as i32) as usize;
+    if y1 <= y0 || x1 <= x0 {
+        return 0;
+    }
+    let cw = x1 - x0;
+    let mut sub = Vec::with_capacity((y1 - y0) * cw);
+    for y in y0..y1 {
+        sub.extend_from_slice(&g.data[y * g.w + x0..y * g.w + x1]);
+    }
+    let med = median_u8(&sub).floor();
+    let d: Vec<f32> = sub.iter().map(|&v| (v as f32 - med).abs()).collect();
+    let thr = 24.0f32.max(0.45 * quantile_f32(&d, 0.98));
+    let mut first = None;
+    let mut last = 0usize;
+    for r in 0..(y1 - y0) {
+        if d[r * cw..(r + 1) * cw].iter().any(|&v| v > thr) {
+            if first.is_none() {
+                first = Some(r);
+            }
+            last = r;
+        }
+    }
+    match first {
+        Some(f) => last - f + 1,
+        None => 0,
+    }
+}
+
 pub fn find_stuck_cuts(g: &GrayImage, q: &Quad, min_band_h: usize) -> (bool, Vec<usize>) {
     let bb = quad_bbox(q);
     let x0 = (bb[0].floor() as i32).max(0) as usize;
@@ -622,6 +656,10 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         let (w, h) = quad_w_h(q);
         if h >= min_stuck_h && (w > 1.2 * h || w >= 32.0) {
             let (ok, cuts) = find_stuck_cuts(g, q, min_band_h);
+            // 幅の狭い枠で、インクの高さがこのページの 1 行分しか無い = 1 字のセル(「高」「言」など)。2 段の行ではないので割らない(Python: split_stuck)
+            if ok && w <= 1.25 * h && q1.len() >= 5 && (ink_height(g, q) as f32) < 1.15 * base_h {
+                continue;
+            }
             if ok {
                 cand.push((i, h, cuts));
             }
