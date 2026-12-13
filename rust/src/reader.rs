@@ -1394,6 +1394,12 @@ pub fn extract_icon_spans_shifted(crop_img: &GrayImage, icon_prob: &[f32], px_sh
     spans
 }
 
+/// Returns true if character `i0` has an immediate ASCII alphanumeric or `punct` neighbor.
+fn has_ascii_neighbor(chars: &[char], i0: usize, punct: &str) -> bool {
+    let is_adj = |c: char| c.is_ascii() && (c.is_ascii_alphanumeric() || punct.contains(c));
+    (i0 > 0 && is_adj(chars[i0 - 1])) || (i0 + 1 < chars.len() && is_adj(chars[i0 + 1]))
+}
+
 pub fn resolve_icon_line(
     text: &str,
     raw_ids: &[usize],
@@ -1572,6 +1578,16 @@ pub fn resolve_icon_line(
         for &i0 in &ov_idx {
             let ch0 = t_chars[i0];
             if ch0.is_ascii() && (ch0.is_ascii_alphanumeric() || matches!(ch0, '+' | '-' | '.' | ',')) && !matches!(ch0, '0' | 'O') {
+                if ov_idx.len() == 1
+                    && (non_ws_cnt >= 2 || !ch0.is_ascii_digit())
+                    && !has_ascii_neighbor(&t_chars, i0, "-_.,")
+                    && cprobs[i0] < 0.50
+                    && w_sp >= 16
+                    && pk >= 0.96
+                    && mn >= 0.90
+                {
+                    continue;
+                }
                 all_ok = false;
                 break;
             }
@@ -1602,13 +1618,9 @@ pub fn resolve_icon_line(
                         (0.92f32, 0.82f32)
                     };
                     if pk >= req_pk && mn >= req_mn {
-                        if ch0 == 'O' {
-                            let adj_l = i0 > 0 && (t_chars[i0 - 1].is_ascii_alphanumeric() || matches!(t_chars[i0 - 1], '-' | '_'));
-                            let adj_r = i0 + 1 < t_chars.len() && (t_chars[i0 + 1].is_ascii_alphanumeric() || matches!(t_chars[i0 + 1], '-' | '_'));
-                            if adj_l || adj_r {
-                                all_ok = false;
-                                break;
-                            }
+                        if ch0 == 'O' && has_ascii_neighbor(&t_chars, i0, "-_") {
+                            all_ok = false;
+                            break;
                         }
                         continue;
                     }
@@ -1620,12 +1632,13 @@ pub fn resolve_icon_line(
                 if non_ws_cnt == 1 && cprobs[i0] < 0.78 && w_sp >= 16 && pk >= 0.88 && mn >= 0.78 {
                     continue;
                 }
-                if cprobs[i0] < 0.84 && w_sp >= 16 && pk >= 0.92 && mn >= 0.82 {
-                    let adj_l = i0 > 0 && (t_chars[i0 - 1].is_ascii_alphanumeric() || matches!(t_chars[i0 - 1], '-' | '_'));
-                    let adj_r = i0 + 1 < t_chars.len() && (t_chars[i0 + 1].is_ascii_alphanumeric() || matches!(t_chars[i0 + 1], '-' | '_'));
-                    if !(adj_l || adj_r) {
-                        continue;
-                    }
+                if cprobs[i0] < 0.84
+                    && w_sp >= 16
+                    && pk >= 0.92
+                    && mn >= 0.82
+                    && !has_ascii_neighbor(&t_chars, i0, "-_")
+                {
+                    continue;
                 }
                 all_ok = false;
                 break;
@@ -1671,12 +1684,25 @@ pub fn resolve_icon_line(
             let max_pk = spans.iter().map(|s| s.2).fold(0.0f32, f32::max);
             let is_rule_punct = !t_strip.is_empty()
                 && t_strip.chars().all(|c| matches!(c, '-' | 'ー' | '―' | '─' | '━' | '_' | '=' | '~' | '〜' | '・' | '.'));
-            let is_ascii_alnum_tok = !t_strip.is_empty()
+            let mut is_ascii_alnum_tok = !t_strip.is_empty()
                 && t_strip
                     .chars()
                     .all(|c| c.is_ascii() && (c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ',')))
                 && t_strip != "0"
                 && t_strip != "O";
+            if is_ascii_alnum_tok && t_strip_chars == 1 && max_pk >= 0.96 {
+                let mut max_cp = f32::NEG_INFINITY;
+                let mut any_cp = false;
+                for (&ch, &cp) in t_chars.iter().zip(cprobs.iter()) {
+                    if !ch.is_whitespace() && ch != '□' {
+                        max_cp = max_cp.max(cp);
+                        any_cp = true;
+                    }
+                }
+                if any_cp && max_cp < 0.50 {
+                    is_ascii_alnum_tok = false;
+                }
+            }
             let req_pk_only = if is_hand { 0.88 } else { 0.84 };
             let req_cov_only = if is_hand { 0.38 } else { 0.32 };
             if !(is_hand && t_strip_chars >= 3)
@@ -2399,6 +2425,71 @@ mod tests {
                 assert!(!has_unknown);
             }
             _ => panic!("Expected high-conf 池田恒 to be preserved"),
+        }
+
+        // U3_trail_bell: trailing icon misdecoded as low-conf ASCII 'A' after CJK char -> replaced with ■
+        let crop_u3 = make_dark_box_crop(100, 32, 74, 98);
+        let mut icon_u3 = vec![0.05f32; 25];
+        for v in &mut icon_u3[18..25] {
+            *v = 0.99;
+        }
+        // 5 characters: '添', '付', '参', '照', 'A'
+        let raw_ids_u3 = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut raw_probs_u3 = vec![0.99f32; 25];
+        // Map last char directly over icon span using equal-length tokens
+        let raw_ids_u3_eq = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0];
+        let _ = raw_ids_u3;
+        raw_probs_u3[20] = 0.397;
+        raw_probs_u3[21] = 0.397;
+        raw_probs_u3[22] = 0.397;
+        match resolve_icon_line("添付参照A", &raw_ids_u3_eq, &raw_probs_u3, &crop_u3, &icon_u3, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "添付参照■");
+                assert!(has_unknown);
+            }
+            _ => panic!("Expected 添付参照A with low-conf A to become 添付参照■"),
+        }
+
+        // ASCII-flanked low-conf 'A' ("CTL-0A", "添付参照1A", "添付参照-A") must be preserved
+        let raw_ids_fl = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 5, 5, 0, 0, 0, 0, 0, 6, 6, 6, 0, 0];
+        let mut raw_probs_fl = vec![0.99f32; 25];
+        raw_probs_fl[20] = 0.35;
+        raw_probs_fl[21] = 0.35;
+        raw_probs_fl[22] = 0.35;
+        for flanked in ["添付参照1A", "添付参照-A", "CTL-0A"] {
+            match resolve_icon_line(flanked, &raw_ids_fl, &raw_probs_fl, &crop_u3, &icon_u3, false, None) {
+                IconResolveResult::Line { text, has_unknown, .. } => {
+                    assert_eq!(text, flanked);
+                    assert!(!has_unknown);
+                }
+                _ => panic!("Expected flanked {flanked} to be preserved"),
+            }
+        }
+
+        // Standalone single low-conf non-digit 'A' (< 0.50, pk >= 0.96) -> IconOnly;
+        // standalone high-conf 'A' (0.92) or low-conf digit '9' (0.30) -> preserved.
+        let crop_s1 = make_dark_box_crop(40, 32, 8, 36);
+        let icon_s1 = vec![0.98f32; 10];
+        let raw_ids_s1 = vec![0, 0, 0, 1, 1, 1, 0, 0, 0, 0];
+        let raw_probs_lo = vec![0.99, 0.99, 0.99, 0.38, 0.38, 0.38, 0.99, 0.99, 0.99, 0.99];
+        match resolve_icon_line("A", &raw_ids_s1, &raw_probs_lo, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::IconOnly { p_icon } => assert!(p_icon >= 0.96),
+            _ => panic!("Expected standalone low-conf 'A' to become IconOnly"),
+        }
+        match resolve_icon_line("9", &raw_ids_s1, &raw_probs_lo, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "9");
+                assert!(!has_unknown);
+            }
+            _ => panic!("Expected standalone low-conf digit '9' to be preserved"),
+        }
+        let raw_probs_hi = vec![0.99, 0.99, 0.99, 0.92, 0.92, 0.92, 0.99, 0.99, 0.99, 0.99];
+        match resolve_icon_line("A", &raw_ids_s1, &raw_probs_hi, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "A");
+                assert!(!has_unknown);
+            }
+            _ => panic!("Expected standalone high-conf 'A' to be preserved"),
         }
     }
 }
