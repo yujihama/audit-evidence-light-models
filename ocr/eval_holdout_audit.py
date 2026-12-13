@@ -259,9 +259,11 @@ def evaluate_holdout(
 
     crops = [it[2] for it in all_items]
     t0 = time.time()
-    preds, confs, _, topks = reader.run(crops, return_topk=4 if rescorer is not None else 0)
     if rescorer is not None:
+        preds, confs, _, topks = reader.run(crops, return_topk=4)
         preds = rescorer.rescore_lines(preds, topks)
+    else:
+        preds, confs, _ = reader.run(crops, return_topk=0)
     elapsed_ms = (time.time() - t0) * 1000.0
 
     cat_stats: Dict[str, Dict[str, object]] = {}

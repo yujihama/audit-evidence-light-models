@@ -1,6 +1,7 @@
 {
   "remote_git_clone": true,
-  "bench_cmd": "python3 colab/run_qat_v2_bench.py /tmp/qat_v2_work --qat-steps 6500 --target-forms-pct 97.7 --out-tar colab_artifacts/clean_qat_v2_models.tar.gz",
+  "gpu_cascade": "L4",
+  "bench_cmd": "python3 colab/run_lite_v2_bench.py /tmp/lite_v2_work --distill-steps 6000 --qat-steps 2200 --out-tar colab_artifacts/clean_lite_v2_models.tar.gz",
   "requirements_file": "requirements.txt",
   "pip_packages": [
     "onnx",
@@ -13,7 +14,6 @@
   "require_gpu": true,
   "timeout_sec": 2400,
   "artifact_paths": [
-    "colab_artifacts/clean_qat_v2_models.tar.gz"
-  ],
-  "gpu_cascade": "L4"
+    "colab_artifacts/clean_lite_v2_models.tar.gz"
+  ]
 }
