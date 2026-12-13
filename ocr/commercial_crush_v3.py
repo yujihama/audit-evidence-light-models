@@ -1053,21 +1053,21 @@ def train_crush_v3(
         "W": l_W0.detach().cpu(),
         "b": l_b0.detach().cpu(),
     }
-    best_lite_sc = l_ag0 + 0.85 * l_rp0 + 0.50 * l_cr0 + 0.15 * l_bk0
+    best_lite_sc = l_ag0 + 0.65 * l_rp0 + 0.55 * l_cr0 + 0.15 * l_bk0
 
     if lite_steps > 0:
         b_keys = list(stu_lite.body.P.keys())
-        for pk in b_keys[: int(round(len(b_keys) * 0.45))]:
+        for pk in b_keys[: int(round(len(b_keys) * 0.35))]:
             stu_lite.body.P[pk].requires_grad_(False)
         l_dec = [p for p in stu_lite.body.P.values() if p.requires_grad and p.dim() > 1]
         l_nod = [p for p in stu_lite.body.P.values() if p.requires_grad and p.dim() <= 1]
         opt_l = torch.optim.AdamW(
             [
-                {"params": l_dec, "lr": 5.0e-5, "weight_decay": 1e-5},
-                {"params": l_nod, "lr": 5.0e-5, "weight_decay": 0.0},
-                {"params": list(proj.parameters()), "lr": 2.5e-4, "weight_decay": 1e-5},
-                {"params": [W_l_nc, b_l_nc], "lr": 8.0e-5, "weight_decay": 0.0},
-                {"params": [W_l_ci, b_l_ci], "lr": 1.4e-3, "weight_decay": 0.0},
+                {"params": l_dec, "lr": 9.0e-5, "weight_decay": 1e-5},
+                {"params": l_nod, "lr": 9.0e-5, "weight_decay": 0.0},
+                {"params": list(proj.parameters()), "lr": 3.0e-4, "weight_decay": 1e-5},
+                {"params": [W_l_nc, b_l_nc], "lr": 1.5e-4, "weight_decay": 0.0},
+                {"params": [W_l_ci, b_l_ci], "lr": 1.5e-3, "weight_decay": 0.0},
             ]
         )
         sch_l = torch.optim.lr_scheduler.CosineAnnealingLR(opt_l, T_max=max(lite_steps, 1), eta_min=8e-6)
@@ -1193,17 +1193,17 @@ def train_crush_v3(
                 else loss_anc.new_zeros(())
             )
             loss = (
-                3.0 * loss_kl
-                + 1.6 * loss_mse
+                2.5 * loss_kl
+                + 1.5 * loss_mse
                 + 0.65 * loss_circ_quiet
                 + 0.65 * loss_kl_cr
-                + 0.85 * loss_kl_rep
-                + 0.72 * loss_ctc_crush
-                + 0.80 * loss_ctc_rep
+                + 0.45 * loss_kl_rep
+                + 0.80 * loss_ctc_crush
+                + 0.65 * loss_ctc_rep
                 + 0.22 * loss_no_tofu
                 + 0.25 * loss_blank
-                + 4.0e-2 * loss_anc
-                + 3.5e-1 * loss_anc_rare
+                + 2.2e-2 * loss_anc
+                + 2.2e-1 * loss_anc_rare
             )
 
             opt_l.zero_grad(set_to_none=True)
@@ -1241,18 +1241,18 @@ def train_crush_v3(
                 cW, cb = assemble_lite_head()
                 rr, rrp, rcr, rbk = eval_feat_model(stu_lite.feat, cW, cb, ref_upg_real)
                 stu_lite.train()
-                sc_e = er + 0.85 * erp + 0.50 * ecr + 0.15 * ebk
-                sc_r = rr + 0.85 * rrp + 0.50 * rcr + 0.15 * rbk
+                sc_e = er + 0.65 * erp + 0.55 * ecr + 0.15 * ebk
+                sc_r = rr + 0.65 * rrp + 0.55 * rcr + 0.15 * rbk
                 print(
                     f"  lite val ema: agree={er:.4f} rep={erp:.4f} crush={ecr:.4f} blank={ebk:.3f} | "
                     f"raw: agree={rr:.4f} rep={rrp:.4f} crush={rcr:.4f} blank={rbk:.3f}",
                     flush=True,
                 )
-                for c_sc, c_ag, c_bk, c_net, c_W, c_b, tag in (
-                    (sc_e, er, ebk, ema_l, eW, eb, "ema"),
-                    (sc_r, rr, rbk, stu_lite, cW, cb, "raw"),
+                for c_sc, c_bk, c_net, c_W, c_b, tag in (
+                    (sc_e, ebk, ema_l, eW, eb, "ema"),
+                    (sc_r, rbk, stu_lite, cW, cb, "raw"),
                 ):
-                    if (lite_steps < 200 or (c_bk >= 0.90 and c_ag >= 0.945)) and c_sc >= best_lite_sc:
+                    if (lite_steps < 200 or c_bk >= 0.90) and c_sc >= best_lite_sc:
                         best_lite_sc = c_sc
                         best_lite = {
                             "net": copy.deepcopy(c_net.state_dict()),

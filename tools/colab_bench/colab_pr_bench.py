@@ -42,7 +42,9 @@ from typing import Any, Dict, List, Optional, Tuple
 VALID_GPUS = {"H100", "A100", "G4", "L4", "T4", "CPU"}
 DEFAULT_REPORTS_FOLDER_ID = "1Ya_osxuxjIPWegV0hCgzXDXfs3Ep9MBL"
 DEFAULT_ARTIFACTS_FOLDER_ID = "11fRzeAHbOhw6Tb_iGv934J5fMeszOrbH"
-MAX_SINK_INLINE_ARTIFACT_BYTES = 30 * 1024 * 1024  # 30 MB raw (~40 MB base64, under 45 MB GAS v2.0 cap)
+MAX_SINK_INLINE_ARTIFACT_BYTES = 30 * 1024 * 1024  # 30 MB raw per single GAS POST (~40 MB base64, under 45 MB GAS cap)
+MAX_MCP_DRIVE_PART_BYTES = 7 * 1024 * 1024 + 512 * 1024  # 7.5 MB per Drive file (strictly under 10 MB MCP download cap)
+MAX_TOTAL_CHUNKED_ARTIFACT_BYTES = 240 * 1024 * 1024  # 240 MB total across <= 32 chunked POSTs
 DEFAULT_SINK_URL = "https://script.google.com/macros/s/AKfycby9jkBu1mlUprJ838TujOVPuWM3zNAXvOLJccwMvcQBFHmhNxIyqTFXZbd0Pr6Ik_ao/exec"
 MAX_ITERATIONS_DEFAULT = 3
 PROXY_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MB chunks avoid Colab Jupyter proxy write timeouts
@@ -310,34 +312,8 @@ def bundle_returned_artifacts(art_dir: pathlib.Path) -> Optional[Tuple[str, byte
     return "colab_artifacts.tar.gz", raw, "application/gzip"
 
 
-def upload_report_via_colab_sink(
-    sink_url: str,
-    report_token: str,
-    report_filename: str,
-    report_obj: Dict[str, Any],
-    artifact_tuple: Optional[Tuple[str, bytes, str]] = None,
-) -> Dict[str, Any]:
-    req_dict: Dict[str, Any] = {
-        "report_token": report_token,
-        "report_filename": report_filename,
-        "report": report_obj,
-    }
-    if artifact_tuple is not None:
-        art_name, art_bytes, art_mime = artifact_tuple
-        if len(art_bytes) <= MAX_SINK_INLINE_ARTIFACT_BYTES:
-            req_dict["artifact"] = {
-                "filename": art_name,
-                "mime_type": art_mime,
-                "sha256": hashlib.sha256(art_bytes).hexdigest(),
-                "content_b64": base64.b64encode(art_bytes).decode("ascii"),
-            }
-        else:
-            print(
-                f"[drive] Artifact {art_name} ({len(art_bytes)} bytes) exceeds 30 MB GAS inline cap; uploading report JSON only.",
-                flush=True,
-            )
+def _post_json_to_sink(sink_url: str, req_dict: Dict[str, Any], timeout_sec: int = 180) -> Dict[str, Any]:
     payload = json.dumps(req_dict, ensure_ascii=False).encode("utf-8")
-
     curl_bin = shutil.which("curl")
     if curl_bin:
         proc = run_proc(
@@ -347,9 +323,9 @@ def upload_report_via_colab_sink(
                 "-sS",
                 "-L",
                 "--max-time",
-                "180",
+                str(timeout_sec),
                 "-A",
-                "colab-gpu-bench/1.1",
+                "colab-gpu-bench/1.4",
                 "-H",
                 "Content-Type: application/json; charset=utf-8",
                 "-H",
@@ -369,8 +345,141 @@ def upload_report_via_colab_sink(
         method="POST",
     )
     opener = urllib.request.build_opener(_PostToGetRedirectHandler())
-    with opener.open(req, timeout=180) as resp:
+    with opener.open(req, timeout=timeout_sec) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _probe_sink_supports_chunk_api(sink_url: str) -> bool:
+    try:
+        curl_bin = shutil.which("curl")
+        if curl_bin:
+            p = run_proc([curl_bin, "-4", "-sS", "-L", "--max-time", "20", "-A", "colab-gpu-bench/1.4", sink_url], check=False)
+            if p.returncode == 0:
+                info = json.loads(p.stdout.decode("utf-8", errors="replace"))
+                return bool(info.get("supports_chunk_api"))
+        else:
+            with urllib.request.urlopen(sink_url, timeout=20) as resp:
+                info = json.loads(resp.read().decode("utf-8", errors="replace"))
+                return bool(info.get("supports_chunk_api"))
+    except Exception:
+        return False
+    return False
+
+
+def upload_report_via_colab_sink(
+    sink_url: str,
+    report_token: str,
+    report_filename: str,
+    report_obj: Dict[str, Any],
+    artifact_tuple: Optional[Tuple[str, bytes, str]] = None,
+) -> Dict[str, Any]:
+    req_dict: Dict[str, Any] = {
+        "report_token": report_token,
+        "report_filename": report_filename,
+        "report": report_obj,
+    }
+    if artifact_tuple is not None:
+        art_name, art_bytes, art_mime = artifact_tuple
+        full_sha = hashlib.sha256(art_bytes).hexdigest()
+        if len(art_bytes) <= MAX_MCP_DRIVE_PART_BYTES:
+            req_dict["artifact"] = {
+                "filename": art_name,
+                "mime_type": art_mime,
+                "sha256": full_sha,
+                "content_b64": base64.b64encode(art_bytes).decode("ascii"),
+            }
+        elif len(art_bytes) <= MAX_TOTAL_CHUNKED_ARTIFACT_BYTES:
+            n_parts = (len(art_bytes) + MAX_MCP_DRIVE_PART_BYTES - 1) // MAX_MCP_DRIVE_PART_BYTES
+            has_native_part_api = _probe_sink_supports_chunk_api(sink_url)
+            mode_str = "GAS v2.1 upload_part" if has_native_part_api else "GAS v2.0 skip_email carrier"
+            print(
+                f"[drive] Splitting {art_name} ({len(art_bytes)} bytes) into {n_parts} x <=7.5MB MCP-safe Drive parts ({mode_str}) ...",
+                flush=True,
+            )
+            parts_meta: List[Dict[str, Any]] = []
+            carrier_reports: List[str] = []
+            repo_name = str(report_obj.get("repo") or "owner/repo")
+            pr_num = int(report_obj.get("pr_number") or 0)
+            iter_num = int(report_obj.get("iteration") or 1)
+            stem_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", report_filename[:-5])
+
+            for idx in range(n_parts):
+                chunk = art_bytes[idx * MAX_MCP_DRIVE_PART_BYTES : (idx + 1) * MAX_MCP_DRIVE_PART_BYTES]
+                c_sha = hashlib.sha256(chunk).hexdigest()
+                part_fname = f"{art_name}.part{idx:04d}"
+                art_payload = {
+                    "filename": part_fname,
+                    "mime_type": "application/octet-stream",
+                    "sha256": c_sha,
+                    "content_b64": base64.b64encode(chunk).decode("ascii"),
+                }
+                if has_native_part_api:
+                    part_req = {
+                        "report_token": report_token,
+                        "action": "upload_part",
+                        "repo": repo_name,
+                        "pr_number": pr_num,
+                        "iteration": iter_num,
+                        "part_index": idx,
+                        "total_parts": n_parts,
+                        "artifact": art_payload,
+                    }
+                else:
+                    carrier_name = f"_partcarrier_{stem_slug}_p{idx:04d}.json"
+                    part_req = {
+                        "report_token": report_token,
+                        "skip_email": True,
+                        "report_filename": carrier_name,
+                        "report": {
+                            "schema_version": "1.0",
+                            "is_artifact_part_carrier": True,
+                            "parent_report_filename": report_filename,
+                            "repo": repo_name,
+                            "pr_number": pr_num,
+                            "iteration": iter_num,
+                            "part_index": idx,
+                            "total_parts": n_parts,
+                        },
+                        "artifact": art_payload,
+                    }
+                p_res = _post_json_to_sink(sink_url, part_req)
+                if not p_res.get("ok") or not p_res.get("artifact"):
+                    raise RuntimeError(f"Failed uploading artifact part {idx + 1}/{n_parts}: {p_res}")
+                am = dict(p_res["artifact"])
+                am["part_index"] = idx
+                parts_meta.append(am)
+                if p_res.get("report_file_name"):
+                    carrier_reports.append(str(p_res["report_file_name"]))
+                print(
+                    f"[drive]   uploaded part {idx + 1}/{n_parts}: id={am.get('file_id')} ({len(chunk)} bytes)",
+                    flush=True,
+                )
+
+            chunked_manifest: Dict[str, Any] = {
+                "is_chunked": True,
+                "file_id": "",
+                "file_name": art_name,
+                "view_url": parts_meta[0].get("view_url", "") if parts_meta else "",
+                "size_bytes": len(art_bytes),
+                "total_bytes": len(art_bytes),
+                "sha256": full_sha,
+                "num_parts": n_parts,
+                "max_part_bytes": MAX_MCP_DRIVE_PART_BYTES,
+                "parts": parts_meta,
+            }
+            if carrier_reports:
+                chunked_manifest["carrier_report_filenames"] = carrier_reports
+            report_obj["drive_artifact"] = chunked_manifest
+        else:
+            print(
+                f"[drive] Artifact {art_name} ({len(art_bytes)} bytes) exceeds {MAX_TOTAL_CHUNKED_ARTIFACT_BYTES} byte cap; uploading report JSON only.",
+                flush=True,
+            )
+
+    res = _post_json_to_sink(sink_url, req_dict)
+    if "drive_artifact" in report_obj and not res.get("artifact"):
+        res["artifact"] = report_obj["drive_artifact"]
+    return res
 
 
 def upload_file_via_gdrive_api(
@@ -422,9 +531,15 @@ def format_pr_markdown_comment(report: Dict[str, Any], drive_url: str) -> str:
         )
     if drive_url:
         lines.append(f"- **Drive Handoff Report**: [handoff_report.json]({drive_url})")
-    if report.get("drive_artifact") and report["drive_artifact"].get("view_url"):
+    if report.get("drive_artifact"):
         da = report["drive_artifact"]
-        lines.append(f"- **Drive Trained Artifact**: [{da.get('file_name', 'artifact.tar.gz')}]({da['view_url']}) (`{da.get('size_bytes', 0)} bytes`)")
+        if da.get("is_chunked") and da.get("parts"):
+            lines.append(
+                f"- **Drive Trained Artifact (MCP-Chunked)**: `{da.get('file_name', 'artifact.tar.gz')}` "
+                f"(`{da.get('size_bytes', 0)} bytes` across `{da.get('num_parts', len(da['parts']))}` <=7.5MB parts, sha256 `{str(da.get('sha256', ''))[:12]}...`)"
+            )
+        elif da.get("view_url"):
+            lines.append(f"- **Drive Trained Artifact**: [{da.get('file_name', 'artifact.tar.gz')}]({da['view_url']}) (`{da.get('size_bytes', 0)} bytes`)")
 
     metrics = report.get("metrics") or {}
     if metrics:
@@ -715,20 +830,56 @@ def main() -> int:
             print("[drive] Uploading handoff report via Google Drive v3 API ...", flush=True)
             if art_tuple is not None:
                 art_name, art_bytes, art_mime = art_tuple
-                art_drv = upload_file_via_gdrive_api(
-                    access_token=gdrive_token,
-                    folder_id=args.artifacts_folder_id,
-                    filename=f"artifact_{ts_slug}_{repo_slug}_pr{args.pr_number}_iter{args.iteration}_{art_name}",
-                    raw_bytes=art_bytes,
-                    mime_type=art_mime,
-                )
-                handoff_report["drive_artifact"] = {
-                    "file_id": art_drv.get("id", ""),
-                    "file_name": art_drv.get("name", art_name),
-                    "view_url": art_drv.get("webViewLink", ""),
-                    "size_bytes": len(art_bytes),
-                    "sha256": hashlib.sha256(art_bytes).hexdigest(),
-                }
+                full_sha = hashlib.sha256(art_bytes).hexdigest()
+                if len(art_bytes) <= MAX_MCP_DRIVE_PART_BYTES:
+                    art_drv = upload_file_via_gdrive_api(
+                        access_token=gdrive_token,
+                        folder_id=args.artifacts_folder_id,
+                        filename=f"artifact_{ts_slug}_{repo_slug}_pr{args.pr_number}_iter{args.iteration}_{art_name}",
+                        raw_bytes=art_bytes,
+                        mime_type=art_mime,
+                    )
+                    handoff_report["drive_artifact"] = {
+                        "is_chunked": False,
+                        "file_id": art_drv.get("id", ""),
+                        "file_name": art_drv.get("name", art_name),
+                        "view_url": art_drv.get("webViewLink", ""),
+                        "size_bytes": len(art_bytes),
+                        "sha256": full_sha,
+                    }
+                else:
+                    n_parts = (len(art_bytes) + MAX_MCP_DRIVE_PART_BYTES - 1) // MAX_MCP_DRIVE_PART_BYTES
+                    parts_meta = []
+                    for idx in range(n_parts):
+                        chunk = art_bytes[idx * MAX_MCP_DRIVE_PART_BYTES : (idx + 1) * MAX_MCP_DRIVE_PART_BYTES]
+                        c_sha = hashlib.sha256(chunk).hexdigest()
+                        p_drv = upload_file_via_gdrive_api(
+                            access_token=gdrive_token,
+                            folder_id=args.artifacts_folder_id,
+                            filename=f"artifact_{ts_slug}_{repo_slug}_pr{args.pr_number}_iter{args.iteration}_{art_name}.part{idx:04d}",
+                            raw_bytes=chunk,
+                            mime_type="application/octet-stream",
+                        )
+                        parts_meta.append({
+                            "part_index": idx,
+                            "file_id": p_drv.get("id", ""),
+                            "file_name": p_drv.get("name", f"{art_name}.part{idx:04d}"),
+                            "view_url": p_drv.get("webViewLink", ""),
+                            "size_bytes": len(chunk),
+                            "sha256": c_sha,
+                        })
+                    handoff_report["drive_artifact"] = {
+                        "is_chunked": True,
+                        "file_id": "",
+                        "file_name": art_name,
+                        "view_url": parts_meta[0]["view_url"] if parts_meta else "",
+                        "size_bytes": len(art_bytes),
+                        "total_bytes": len(art_bytes),
+                        "sha256": full_sha,
+                        "num_parts": n_parts,
+                        "max_part_bytes": MAX_MCP_DRIVE_PART_BYTES,
+                        "parts": parts_meta,
+                    }
                 report_bytes = (json.dumps(handoff_report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
                 out_report_path.write_bytes(report_bytes)
             drv_res = upload_file_via_gdrive_api(
