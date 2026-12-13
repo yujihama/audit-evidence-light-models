@@ -2177,8 +2177,9 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
     let n_px = w * h;
 
     // (1) 1-bit Bilevel FAX scanline 1px dropout bridge
-    let mid_cnt = g.data.iter().filter(|&&v| v > 24 && v < 231).count();
-    if (mid_cnt as f32 / n_px as f32) <= 0.015 {
+    let non_bg_cnt = g.data.iter().filter(|&&v| v < 238).count();
+    let mid_cnt = if non_bg_cnt > 0 { g.data.iter().filter(|&&v| v > 24 && v < 231).count() } else { 0 };
+    if non_bg_cnt > 0 && (mid_cnt as f32 / n_px as f32) <= 0.015 && (mid_cnt as f32 / non_bg_cnt as f32) <= 0.12 {
         let dark_cnt = g.data.iter().filter(|&&v| v <= 128).count();
         let dark_frac = dark_cnt as f32 / n_px as f32;
         if (0.002..=0.25).contains(&dark_frac) {
@@ -2274,9 +2275,31 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
         let bw_s = ((w as f32 * f_b).round() as usize).max(32);
         let bh_s = ((h as f32 * f_b).round() as usize).max(32);
         let gb = if f_b < 1.0 { resize_area_u8(&out, bw_s, bh_s) } else { out.clone() };
+        let gb_pk = if f_b < 0.85 {
+            let mut er2 = out.data.clone();
+            for y in 0..h.saturating_sub(1) {
+                let r0 = y * w;
+                let r1 = (y + 1) * w;
+                for x in 0..w.saturating_sub(1) {
+                    er2[r0 + x] = out.data[r0 + x]
+                        .min(out.data[r0 + x + 1])
+                        .min(out.data[r1 + x])
+                        .min(out.data[r1 + x + 1]);
+                }
+            }
+            resize_area_u8(&GrayImage { w, h, data: er2 }, bw_s, bh_s)
+        } else {
+            gb.clone()
+        };
         let bg_cl = morph_close_u8_rect(&gb.data, bw_s, bh_s, 11, 11);
         let bg_loc_u8 = gaussian_blur_u8_sigma(&bg_cl, bw_s, bh_s, 3.0);
         let od: Vec<f32> = gb
+            .data
+            .iter()
+            .zip(bg_loc_u8.iter())
+            .map(|(&v, &b)| (b as f32 - v as f32) / (b as f32).max(60.0))
+            .collect();
+        let od_pk: Vec<f32> = gb_pk
             .data
             .iter()
             .zip(bg_loc_u8.iter())
@@ -2292,7 +2315,7 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
                     let mut pk = 0.0f32;
                     for yy in (y_c as usize)..((y_c + h_c) as usize).min(bh_s) {
                         for xx in (x_c as usize)..((x_c + w_c) as usize).min(bw_s) {
-                            pk = pk.max(od[yy * bw_s + xx]);
+                            pk = pk.max(od_pk[yy * bw_s + xx]);
                         }
                     }
                     peaks.push(pk);
@@ -2318,7 +2341,19 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
                     for i in 0..n_px {
                         let bf = bg_f.data[i] as f32;
                         let odf = (bf - out.data[i] as f32) / bf.max(60.0);
-                        let mut kc = odf >= 0.34;
+                        let yy = i / w;
+                        let xx = i % w;
+                        let mut mn3 = out.data[i];
+                        let mut mx3 = out.data[i];
+                        for ny in yy.saturating_sub(1)..=(yy + 1).min(h - 1) {
+                            let row_o = ny * w;
+                            for nx in xx.saturating_sub(1)..=(xx + 1).min(w - 1) {
+                                let v = out.data[row_o + nx];
+                                mn3 = mn3.min(v);
+                                mx3 = mx3.max(v);
+                            }
+                        }
+                        let mut kc = odf >= 0.34 || (odf >= 0.13 && mx3.saturating_sub(mn3) >= 42);
                         if !kc && has_rgb {
                             let rgb = rgb_opt.unwrap();
                             let px = &rgb.data[i * 3..i * 3 + 3];
@@ -2407,8 +2442,9 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
         let noise = if n_on > 0 { speck as f32 / n_on as f32 } else { 0.0 };
         if noise < 0.08 {
             let (n_cc, _, st) = connected_components_8(&b, ws, hs);
-            if n_cc > 180 {
+            if n_cc > 45 {
                 let mut ok_pts: Vec<(f32, f32, bool, f32)> = Vec::new();
+                let mut band_pts: Vec<(f32, bool, f32)> = Vec::new();
                 for k in 1..n_cc {
                     let [x0, y0, cw_i, ch_i, ar] = st[k];
                     let cw = cw_i as f32;
@@ -2419,10 +2455,35 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                         let cx = x0 as f32 + 0.5 * cw;
                         let cy = y0 as f32 + 0.5 * ch;
                         let sm_t = big < 7.0 || (ch <= 6.5 && cw <= 22.0 && cw >= 1.35 * ch);
+                        let sm_b = big < 7.5 || (ch <= 7.0 && cw <= 24.0 && cw >= 1.30 * ch);
                         ok_pts.push((cx, cy, sm_t, big));
+                        band_pts.push((cy, sm_b, big));
                     }
                 }
                 let n_ok = ok_pts.len();
+                if n_ok >= 45 {
+                    for bi in 0..6usize {
+                        let by0 = bi as f32 * hs as f32 / 6.0;
+                        let by1 = (bi + 1) as f32 * hs as f32 / 6.0;
+                        let mut b_bigs = Vec::new();
+                        let mut b_smc = 0usize;
+                        for &(cy, sm_b, big) in &band_pts {
+                            if cy >= by0 && cy < by1 {
+                                b_bigs.push(big);
+                                if sm_b {
+                                    b_smc += 1;
+                                }
+                            }
+                        }
+                        if b_bigs.len() >= 22
+                            && (b_smc as f32 / b_bigs.len() as f32) >= 0.55
+                            && median_f32(&b_bigs) <= 6.8
+                        {
+                            det_lim = det_lim.max(m_max.max(1600).min(2048));
+                            break;
+                        }
+                    }
+                }
                 if n_ok >= 180 {
                     let glob_sm = ok_pts.iter().filter(|p| p.2).count() as f32 / n_ok as f32;
                     let all_bigs: Vec<f32> = ok_pts.iter().map(|p| p.3).collect();
@@ -2660,6 +2721,43 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
 
     let gb = blur_box_u8(&gs, 3, 3);
     let mut b = adaptive_threshold_mean_inv(&gb, 25, 15);
+    let b_fine = adaptive_threshold_mean_inv(&gs, 19, 10);
+    let mut f_conn = vec![0u8; sw * sh];
+    for y in 0..sh {
+        for x in 0..sw {
+            if b_fine[y * sw + x] == 0 {
+                continue;
+            }
+            let mut nb = 0u8;
+            for ny in y.saturating_sub(1)..=(y + 1).min(sh - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(sw - 1) {
+                    if b_fine[ny * sw + nx] > 0 {
+                        nb += 1;
+                    }
+                }
+            }
+            if nb >= 2 {
+                f_conn[y * sw + x] = 255;
+            }
+        }
+    }
+    let f_line = morph_close_bin(&f_conn, sw, sh, 9, 1);
+    let (nf_cc, lf_cc, sf_cc) = connected_components_8(&f_line, sw, sh);
+    if nf_cc > 1 {
+        let mut keep_f = vec![false; nf_cc];
+        for k in 1..nf_cc {
+            let [_, _, cw, ch, area] = sf_cc[k];
+            if area >= 12 && cw >= 10 && ch <= 18 {
+                keep_f[k] = true;
+            }
+        }
+        for i in 0..(sw * sh) {
+            let l = lf_cc[i] as usize;
+            if l > 0 && keep_f[l] {
+                b[i] = 255;
+            }
+        }
+    }
     let cs_s = resize_area_rgb(&persp_rgb, sw, sh);
     for (i, px) in cs_s.data.chunks_exact(3).enumerate() {
         let sat = px[0].max(px[1]).max(px[2]) as i16 - px[0].min(px[1]).min(px[2]) as i16;

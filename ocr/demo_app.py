@@ -63,7 +63,7 @@ _relm = lambda v: ", ".join(os.path.relpath(x, HERE).replace("\\", "/") for x in
 PHYS_CORES, LOGICAL_CPUS = detect_cpu_topology()
 MAX_WORKERS = min(max(LOGICAL_CPUS, WORKERS, 4), 12)
 DEFAULT_WORKERS = min(MAX_WORKERS, WORKERS if WORKERS > 0 else min(8, max(1, PHYS_CORES)))
-PDF_DPI = 180
+PDF_DPI = 216
 MAX_UPLOAD = 120 * 2 ** 20
 _models = demo_models_dict
 PP = DemoPool(initial_workers=WORKERS if WORKERS >= 2 else 0, max_workers=MAX_WORKERS) if not RUST_URL else None

@@ -619,8 +619,10 @@ def preprocess_page_gray(g, bgr=None):
         return g
     out = g
     # (1) 1-bit Bilevel FAX scanline 1px dropout bridge
-    mid_frac = float(((out > 24) & (out < 231)).mean())
-    if mid_frac <= 0.015:
+    # ページ面積全体ではなく非白紙インク領域(out < 238)に対する中間階調比率で判定し、余白の広いアンチエイリアスPDF/小文字ページの誤2値化破壊を防ぐ
+    non_bg_cnt = int((out < 238).sum())
+    mid_cnt = int(((out > 24) & (out < 231)).sum()) if non_bg_cnt > 0 else 0
+    if non_bg_cnt > 0 and (mid_cnt / float(W * H)) <= 0.015 and (mid_cnt / float(non_bg_cnt)) <= 0.12:
         dark_frac = float((out <= 128).mean())
         if 0.002 <= dark_frac <= 0.25:
             b = out <= 128
@@ -656,14 +658,17 @@ def preprocess_page_gray(g, bgr=None):
         f_b = min(1.0, 1200.0 / max(H, W))
         bw_s, bh_s = max(32, int(round(W * f_b))), max(32, int(round(H * f_b)))
         gb = cv2.resize(out, (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 1.0 else out
+        # 縮小時の INTER_AREA 平均化で極小文字(3.8〜7pt)の細線が薄まり裏写りゴースト帯(0.12..0.28)へ誤分類されるのを防ぐため、ピーク濃度計測には 2x2 最小値保持縮小を使う
+        gb_pk = cv2.resize(cv2.erode(out, np.ones((2, 2), np.uint8)), (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 0.85 else gb
         bg_loc = cv2.GaussianBlur(cv2.morphologyEx(gb, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8)), (0, 0), 3.0).astype(np.float32)
         od = (bg_loc - gb.astype(np.float32)) / np.maximum(bg_loc, 60.0)
+        od_pk = (bg_loc - gb_pk.astype(np.float32)) / np.maximum(bg_loc, 60.0)
         fg_all = (od >= 0.11).astype(np.uint8)
         n_cc, lab_cc, st_cc, _ = cv2.connectedComponentsWithStats(fg_all, connectivity=8)
         if n_cc >= 25:
             lim_cc = min(n_cc, 1500)
             pk_all = np.zeros(n_cc, np.float32)
-            np.maximum.at(pk_all, lab_cc.ravel(), od.ravel())
+            np.maximum.at(pk_all, lab_cc.ravel(), od_pk.ravel())
             sub_st = st_cc[1:lim_cc]
             valid_cc = (sub_st[:, 4] >= 6) & (sub_st[:, 4] <= 2500) & (sub_st[:, 2] >= 3) & (sub_st[:, 2] <= 160) & (sub_st[:, 3] >= 3) & (sub_st[:, 3] <= 160)
             peaks = pk_all[1:lim_cc][valid_cc]
@@ -676,7 +681,8 @@ def preprocess_page_gray(g, bgr=None):
                     # 二峰性裏写り確定: 表面濃インクと彩度画素の 5px ハローを保護し、低濃度ゴースト画素を紙色へ引き上げる
                     bg_f = cv2.resize(bg_loc, (W, H), interpolation=cv2.INTER_LINEAR) if f_b < 1.0 else bg_loc
                     od_f = (bg_f - out.astype(np.float32)) / np.maximum(bg_f, 60.0)
-                    keep_core = (od_f >= 0.34).astype(np.uint8)
+                    grad3 = cv2.subtract(cv2.dilate(out, np.ones((3, 3), np.uint8)), cv2.erode(out, np.ones((3, 3), np.uint8)))
+                    keep_core = ((od_f >= 0.34) | ((od_f >= 0.13) & (grad3 >= 42))).astype(np.uint8)
                     if bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == out.shape[:2]:
                         bb, bg_, br = cv2.split(bgr)
                         sat_f = cv2.subtract(cv2.max(cv2.max(bb, bg_), br), cv2.min(cv2.min(bb, bg_), br))
@@ -729,8 +735,15 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
                 big = np.maximum(cw, ch); thin = np.minimum(cw, ch)
                 ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)
                 n_ok = int(ok.sum())
+                sm_t = (big < 7.0) | ((ch <= 6.5) & (cw <= 22.0) & (cw >= 1.35 * ch))
+                if n_ok >= 45:
+                    for bi in range(6):
+                        by0, by1 = bi * hs / 6.0, (bi + 1) * hs / 6.0
+                        mb = ok & (cy >= by0) & (cy < by1)
+                        if int(mb.sum()) >= 22 and float(sm_t[mb].mean()) >= 0.55 and float(np.median(big[mb])) <= 6.8:
+                            det_lim = max(det_lim, min(2048, max(1600, m_max)))
+                            break
                 if n_ok >= 180:
-                    sm_t = (big < 7.0) | ((ch <= 6.5) & (cw <= 22.0) & (cw >= 1.35 * ch))
                     glob_sm = float(sm_t[ok].mean())
                     med_big = float(np.median(big[ok]))
                     ny, nx = (3, 2) if hs >= ws else (2, 3)
@@ -779,6 +792,16 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
 
     gb = cv2.blur(gs, (3, 3))
     b = cv2.adaptiveThreshold(gb, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
+    # 欄外の極小注記行(3.5〜6pt)が 640px 縮小 + 3x3 ブラーで消えてクロップ除外されるのを防ぐ(孤立1px砂嵐ノイズは除外)
+    b_fine = cv2.adaptiveThreshold(gs, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 19, 10)
+    f_on = (b_fine > 0).astype(np.uint8)
+    f_conn = ((f_on > 0) & (cv2.boxFilter(f_on, cv2.CV_8U, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) >= 2)).astype(np.uint8) * 255
+    f_line = cv2.morphologyEx(f_conn, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+    nf_cc, lf_cc, sf_cc, _ = cv2.connectedComponentsWithStats(f_line, connectivity=8)
+    if nf_cc > 1:
+        lf_lut = np.zeros(nf_cc, np.uint8)
+        lf_lut[1:][(sf_cc[1:, 4] >= 12) & (sf_cc[1:, 2] >= 10) & (sf_cc[1:, 3] <= 18)] = 255
+        b = b | lf_lut[lf_cc]
     if src_img.ndim == 3:
         cs_s = cv2.resize(src_img, (gs.shape[1], gs.shape[0]), interpolation=cv2.INTER_AREA)
         cb, cg, cr = cv2.split(cs_s)
