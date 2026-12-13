@@ -343,13 +343,108 @@ def split_stuck(det, g, Q1, limit=None):
     return np.concatenate([base_q, new_q], 0).astype(np.float32)
 
 
+def _has_vline_sep(g, gx0, gx1, gy0, gy1, ch):
+    H, W = g.shape[:2]
+    if gx1 > gx0 and gy1 - gy0 >= 8:
+        strip = g[gy0:gy1, gx0:gx1]
+        bg_s = float(np.percentile(strip, 85))
+        if float(((strip < bg_s - 26.0).mean(0)).max()) >= 0.78:
+            return True
+        ext_y = max(4, int(round(0.35 * ch)))
+        ey0 = max(0, gy0 - ext_y)
+        ey1 = min(H, gy1 + ext_y)
+        if ey1 - ey0 >= gy1 - gy0 + 4:
+            strip_ext = g[ey0:ey1, gx0:gx1]
+            bg_ext = float(np.percentile(strip_ext, 85))
+            if float(((strip_ext < bg_ext - 10.0).mean(0)).max()) >= 0.76:
+                return True
+    return False
+
+
+def _merge_quad_along_axis(q_host, q_sub):
+    dx = float(q_host[1, 0] - q_host[0, 0])
+    dy = float(q_host[1, 1] - q_host[0, 1])
+    L = math.hypot(dx, dy)
+    ux, uy = (dx / L, dy / L) if L > 1e-3 else (1.0, 0.0)
+    vx, vy = -uy, ux
+    pts = np.concatenate([q_host, q_sub], 0)
+    us = pts[:, 0] * ux + pts[:, 1] * uy
+    vs = pts[:, 0] * vx + pts[:, 1] * vy
+    u0, u1 = float(us.min()), float(us.max())
+    v0, v1 = float(vs.min()), float(vs.max())
+    return np.array([
+        [u0 * ux + v0 * vx, u0 * uy + v0 * vy],
+        [u1 * ux + v0 * vx, u1 * uy + v0 * vy],
+        [u1 * ux + v1 * vx, u1 * uy + v1 * vy],
+        [u0 * ux + v1 * vx, u0 * uy + v1 * vy],
+    ], np.float32)
+
+
 def coalesce_inline_boxes(g, Q):
-    """高密度ダンプ等で同一行の横方向に細切れ分裂した水平小枠を、縦罫線境界を跨がない範囲で結合する。"""
-    if len(Q) < 8:
+    """分離した先頭/末尾アイコン小枠を隣接水平行へ統合し、高密度ダンプ等の細切れ水平小枠も罫線跨ぎ無しで結合する。"""
+    if len(Q) < 2:
         return Q
     H, W = g.shape[:2]
     B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
     bw = B[:, 2] - B[:, 0]; bh = B[:, 3] - B[:, 1]
+    is_sq = (bw <= 72.0) & (bw >= 0.55 * bh) & (bw <= 2.15 * bh) & (bh >= 10.0)
+    is_hl = (bw >= 2.0 * bh) & (bh >= 10.0)
+    if is_sq.any() and is_hl.any():
+        Q = Q.copy()
+        absorbed = np.zeros(len(Q), bool)
+        hl_idxs = np.where(is_hl)[0].tolist()
+        for s in np.where(is_sq)[0]:
+            s = int(s)
+            sx0, sy0, sx1, sy1 = float(B[s, 0]), float(B[s, 1]), float(B[s, 2]), float(B[s, 3])
+            sh = sy1 - sy0; scy = 0.5 * (sy0 + sy1)
+            best_h = None; best_ag = 1e9
+            for h in hl_idxs:
+                hx0, hy0, hx1, hy1 = float(B[h, 0]), float(B[h, 1]), float(B[h, 2]), float(B[h, 3])
+                hh = hy1 - hy0; hcy = 0.5 * (hy0 + hy1)
+                hr = sh / max(hh, 1.0)
+                if hr < 0.62 or hr > 1.55:
+                    continue
+                mh = min(sh, hh)
+                if abs(scy - hcy) > 0.30 * mh:
+                    continue
+                g_lead = hx0 - sx1
+                g_trail = sx0 - hx1
+                cands_g = [gp for gp in (g_lead, g_trail) if -0.65 * mh <= gp <= 0.58 * mh]
+                if not cands_g:
+                    continue
+                gap = min(cands_g, key=abs)
+                if abs(gap) >= best_ag:
+                    continue
+                is_lead = (gap == g_lead)
+                e0 = min(sx1, hx0) if is_lead else min(hx1, sx0)
+                e1 = max(sx1, hx0) if is_lead else max(hx1, sx0)
+                gx0 = max(0, int(math.floor(e0)) - 2)
+                gx1 = min(W, int(math.ceil(e1)) + 2)
+                gy0 = max(0, int(math.floor(min(sy0, hy0))))
+                gy1 = min(H, int(math.ceil(max(sy1, hy1))))
+                if _has_vline_sep(g, gx0, gx1, gy0, gy1, hh):
+                    continue
+                if gap >= -2.0:
+                    ax0, ay0, ax1, ay1 = max(0, int(sx0)), max(0, int(sy0)), min(W, int(math.ceil(sx1))), min(H, int(math.ceil(sy1)))
+                    bx0, by0, bx1, by1 = max(0, int(hx0)), max(0, int(hy0)), min(W, int(math.ceil(hx1))), min(H, int(math.ceil(hy1)))
+                    if ax1 - ax0 >= 4 and ay1 - ay0 >= 4 and bx1 - bx0 >= 4 and by1 - by0 >= 4:
+                        bga = float(np.percentile(g[ay0:ay1, ax0:ax1], 78))
+                        bgb = float(np.percentile(g[by0:by1, bx0:bx1], 78))
+                        if abs(bga - bgb) >= 10.0:
+                            continue
+                best_ag = abs(gap); best_h = h
+            if best_h is not None:
+                merged_q = _merge_quad_along_axis(Q[best_h], Q[s])
+                Q[best_h] = merged_q
+                B[best_h] = [float(merged_q[:, 0].min()), float(merged_q[:, 1].min()), float(merged_q[:, 0].max()), float(merged_q[:, 1].max())]
+                absorbed[s] = True
+        if absorbed.any():
+            Q = Q[~absorbed]
+            if len(Q) < 2:
+                return Q
+            B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
+            bw = B[:, 2] - B[:, 0]; bh = B[:, 3] - B[:, 1]
+
     is_horiz = (bw >= 0.75 * bh) & (bh >= 8.0)
     # 細切れ枠が多くない通常ページでは枠形状を一切変えない(既存回帰ゼロ保証)
     short_cnt = int(((bw < 3.2 * bh) & is_horiz).sum())
@@ -434,6 +529,7 @@ def merge_vertical_fragments(g, Q):
     cxs = 0.5 * (B[:, 0] + B[:, 2])
     cys = 0.5 * (B[:, 1] + B[:, 3])
     is_hcell = bw >= 1.15 * bh
+    is_hline = bw >= 2.0 * bh
     row_flanked = np.zeros(len(Q), bool)
     for idx_e in np.where(elig)[0]:
         ie = int(idx_e)
@@ -444,6 +540,14 @@ def merge_vertical_fragments(g, Q):
             has_l = bool(((B[same_r, 2] <= B[ie, 0] + 0.5 * he) & (B[ie, 0] - B[same_r, 2] <= 8.5 * he)).any())
             has_r = bool(((B[same_r, 0] >= B[ie, 2] - 0.5 * he) & (B[same_r, 0] - B[ie, 2] <= 8.5 * he)).any())
             if has_l and has_r:
+                row_flanked[ie] = True
+                continue
+        adj_h = is_hline & (np.abs(cys - cys[ie]) <= 0.38 * he)
+        adj_h[ie] = False
+        if adj_h.any():
+            gl = B[ie, 0] - B[adj_h, 2]
+            gr = B[adj_h, 0] - B[ie, 2]
+            if bool((((gl >= -0.65 * he) & (gl <= 0.75 * he)) | ((gr >= -0.65 * he) & (gr <= 0.75 * he))).any()):
                 row_flanked[ie] = True
     elig = elig & (~row_flanked)
     if int(elig.sum()) < 2:
@@ -468,7 +572,10 @@ def merge_vertical_fragments(g, Q):
             if ov_x < 0.65 * min(gw, jw) or max(gw, jw) > 1.65 * min(gw, jw):
                 continue
             v_gap = jy0 - gy1
-            if v_gap < -0.45 * min(gy1 - gy0, jy1 - jy0) or v_gap > 1.35 * max(gw, jw):
+            gh_cur = gy1 - gy0
+            jh_cur = jy1 - jy0
+            max_v_gap = (0.55 if (gh_cur < 1.25 * gw and jh_cur < 1.25 * jw) else 1.35) * max(gw, jw)
+            if v_gap < -0.45 * min(gh_cur, jh_cur) or v_gap > max_v_gap:
                 continue
             # 境界に表の横罫線(淡色グレー細線を含む)があれば別セルなので統合しない
             sy0 = max(0, int(math.floor(min(gy1, jy0))) - 2)
@@ -644,10 +751,21 @@ def preprocess_page_gray(g, bgr=None):
     core_e = env_s[eh // 8:eh - eh // 8, ew // 8:ew - ew // 8]
     if core_e.size >= 32:
         p10, p90 = float(np.percentile(core_e, 10)), float(np.percentile(core_e, 90))
-        # (3) 強い片側照明影グラデーション平坦化 (輝度 240 → 85 等)
+        # (3) 強い片側照明影グラデーション平坦化 (輝度 240 → 85 等)。白紙上の離散的な濃色/有彩色カードは平坦化しない
         if p90 >= 208.0 and 45.0 <= p10 <= 136.0 and (p90 - p10) >= 75.0:
-            bg_full = cv2.resize(env_s, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32)
-            out = np.clip(out.astype(np.float32) * 246.0 / np.maximum(bg_full, 45.0), 0, 255).astype(np.uint8)
+            mid_env = float(((core_e > p10 + 22.0) & (core_e < p90 - 22.0)).mean())
+            dark_sat_ok = True
+            if bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == out.shape[:2]:
+                cs_e = cv2.resize(bgr, (ew, eh), interpolation=cv2.INTER_AREA)
+                cb_e, cg_e, cr_e = cv2.split(cs_e)
+                sat_e = cv2.subtract(cv2.max(cv2.max(cb_e, cg_e), cr_e), cv2.min(cv2.min(cb_e, cg_e), cr_e))
+                core_sat = sat_e[eh // 8:eh - eh // 8, ew // 8:ew - ew // 8]
+                dark_m = core_e <= (p10 + 16.0)
+                if dark_m.any() and float(core_sat[dark_m].mean()) >= 30.0:
+                    dark_sat_ok = False
+            if mid_env >= 0.20 and dark_sat_ok:
+                bg_full = cv2.resize(env_s, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+                out = np.clip(out.astype(np.float32) * 246.0 / np.maximum(bg_full, 45.0), 0, 255).astype(np.uint8)
 
     # (2) 両面印刷の裏写り抑制 (表面濃文字 d>=0.52 と裏写り薄文字 0.11<=d<=0.27 の明確な二峰性がある場合のみ)
     # 既に算出した縮小画像 gs と包絡線 env_s で中間濃度ゴースト画素の存在を事前判定し、通常白紙ページでの 1200px モルフォロジーを省略
@@ -932,8 +1050,8 @@ def map_box_view(box, view):
 
 def ocr_to_gray(bgr, pol="median"):
     """OCR専用のグレースケール変換(押印検出には使わない)。
-    (1) 濃色の複数色蛍光ペン(ピンク・緑・水色・黄)帯は、内部の黒文字を保ったまま局所的に max(R,G,B) へ透過させて塗り境界の縦線誤読を防ぐ。
-    (2) pol=='color' のとき、DPI不変スケール(長辺880基準)で背景色を推定し、色背景上の等輝度色文字のみコントラストを復元する。"""
+    (1) 黒インクを含む蛍光ペン帯のみ透過させ、白紙上の色文字や色バッジ上の白抜き文字の漂白を防ぐ。
+    (2) pol=='color' のとき、3x3 局所色包絡線 [bg_lo, bg_hi] との差分で色矩形エッジに偽輪郭を作らず色文字・等輝度文字のコントラストを復元する。"""
     if bgr.ndim == 2: return bgr
     Y = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     h, w = Y.shape
@@ -946,9 +1064,11 @@ def ocr_to_gray(bgr, pol="median"):
     sat = cv2.subtract(sm_max, sm_min)
     sm_y = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
 
-    # (1) 蛍光ペン強調帯の局所透過 (OpenCV uint8 SIMD + 有効バウンディングROI限定でフルページ axis=2 走査を排除)
+    # (1) 蛍光ペン強調帯の局所透過 (黒文字インクを含み白紙過多でない帯のみ透過)
     hl_cand = ((sm_max >= 170) & (sat >= 48) & (sm_y >= 95)).astype(np.uint8) * 255
     if cv2.countNonZero(hl_cand) >= 12:
+        dark_achrom = (sm_max < 105) & (sat < 42)
+        white_bg = (sm_min >= 225) & (sat < 20)
         hl_cl = cv2.morphologyEx(hl_cand, cv2.MORPH_CLOSE, np.ones((3, 7), np.uint8))
         n_hl, lab_hl, st_hl, _ = cv2.connectedComponentsWithStats(hl_cl, connectivity=8)
         valid_hl = np.zeros_like(hl_cl)
@@ -956,8 +1076,9 @@ def ocr_to_gray(bgr, pol="median"):
         for k in range(1, n_hl):
             hx, hy, hw, hh, harea = st_hl[k]
             if harea >= 14 and hw >= 1.45 * max(hh, 1):
-                valid_hl[lab_hl == k] = 255
-                any_hl = True
+                if float(dark_achrom[hy:hy + hh, hx:hx + hw].mean()) >= 0.025 and float(white_bg[hy:hy + hh, hx:hx + hw].mean()) < 0.45:
+                    valid_hl[lab_hl == k] = 255
+                    any_hl = True
         if any_hl:
             dil_hl = cv2.dilate(valid_hl, np.ones((3, 5), np.uint8))
             bx, by, bw_h, bh_h = cv2.boundingRect(dil_hl)
@@ -975,38 +1096,65 @@ def ocr_to_gray(bgr, pol="median"):
                 y_sub = Y[fy0:fy1, fx0:fx1]
                 y_sub[hl_bg] = np.maximum(y_sub[hl_bg], mx_r[hl_bg])
 
-    if float(((sat > 40) & (sm_y < 212)).mean()) < 0.0025:
+    if cv2.countNonZero((sat >= 24).astype(np.uint8)) < 4:
         return Y
 
-    # (2) DPI不変・暗色背景ROI限定の色背景等輝度コントラスト復元 (uint8 absdiff SIMD化で int16 全画面変換を排除)
-    f_bg = min(0.35, 440.0 / max(h, w, 1))
+    # (2) ステップ境界に不感な 3x3 色包絡線 [bg_lo, bg_hi] による色文字・等輝度文字コントラスト復元
+    f_bg = min(0.22, 320.0 / max(h, w, 1))
     bw_s, bh_s = max(16, int(round(w * f_bg))), max(16, int(round(h * f_bg)))
     bg_s = cv2.medianBlur(cv2.resize(bgr, (bw_s, bh_s), interpolation=cv2.INTER_AREA), 7)
+    k3 = np.ones((3, 3), np.uint8)
+    bg_lo_s = cv2.erode(bg_s, k3)
+    bg_hi_s = cv2.dilate(bg_s, k3)
+    sm_sat_m = cv2.resize((sat >= 28).astype(np.uint8), (bw_s, bh_s), interpolation=cv2.INTER_NEAREST) > 0
     bg_sy = cv2.cvtColor(bg_s, cv2.COLOR_BGR2GRAY)
-    dark_m = (bg_sy < 218).astype(np.uint8)
-    if not cv2.countNonZero(dark_m):
+    b_l, g_l, r_l = cv2.split(bg_lo_s)
+    b_h, g_h, r_h = cv2.split(bg_hi_s)
+    env_span = cv2.subtract(cv2.max(cv2.max(b_h, g_h), r_h), cv2.min(cv2.min(b_l, g_l), r_l))
+    act_m = (sm_sat_m | (bg_sy < 225) | (env_span >= 24)).astype(np.uint8)
+    if not cv2.countNonZero(act_m):
         return Y
-    bx, by, bw_d, bh_d = cv2.boundingRect(dark_m)
+    bx, by, bw_d, bh_d = cv2.boundingRect(act_m)
     bx0 = max(0, bx - 2); by0 = max(0, by - 2)
     bx1 = min(bw_s, bx + bw_d + 2); by1 = min(bh_s, by + bh_d + 2)
     fx0 = max(0, int(bx0 * w // bw_s)); fy0 = max(0, int(by0 * h // bh_s))
     fx1 = min(w, int((bx1 * w + bw_s - 1) // bw_s)); fy1 = min(h, int((by1 * h + bh_s - 1) // bh_s))
     bg_roi = cv2.resize(bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+    lo_roi = cv2.resize(bg_lo_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+    hi_roi = cv2.resize(bg_hi_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
     bg_y = cv2.cvtColor(bg_roi, cv2.COLOR_BGR2GRAY)
     y_roi = Y[fy0:fy1, fx0:fx1]
     bgr_roi = bgr[fy0:fy1, fx0:fx1]
     dy = cv2.absdiff(y_roi, bg_y)
-    db, dg, dr = cv2.split(cv2.absdiff(bgr_roi, bg_roi))
-    drgb = cv2.max(cv2.max(db, dg), dr)
-    cond = (bg_y < 212) & (dy <= 30) & (drgb >= 65)
+    d_env = cv2.max(cv2.subtract(bgr_roi, hi_roi), cv2.subtract(lo_roi, bgr_roi))
+    db, dg, dr = cv2.split(d_env)
+    d_chr = cv2.max(cv2.max(db, dg), dr)
+    d_chr_min = cv2.min(cv2.min(db, dg), dr)
+    b_c, g_c, r_c = cv2.split(bgr_roi)
+    mx_c = cv2.max(cv2.max(b_c, g_c), r_c)
+    mn_c = cv2.min(cv2.min(b_c, g_c), r_c)
+    sat_px = cv2.subtract(mx_c, mn_c)
+    bb_c, bg_c, br_c = cv2.split(bg_roi)
+    sat_bg = cv2.subtract(cv2.max(cv2.max(bb_c, bg_c), br_c), cv2.min(cv2.min(bb_c, bg_c), br_c))
+    is_chroma = (cv2.max(sat_px, sat_bg) >= 22) & ((d_chr.astype(np.int16) - d_chr_min.astype(np.int16)) >= 14)
+    dark_ink = ((mx_c < 105) & (sat_px < 42)).astype(np.uint8)
+    near_dark = cv2.dilate(dark_ink, np.ones((33, 55), np.uint8)) > 0
+    seal_guard = near_dark & (bg_y >= 195) & (cv2.subtract(r_c, g_c) >= 18)
+    cond_iso = (dy < 52) & (d_chr >= 32) & ((d_chr.astype(np.int16) + 8) > dy.astype(np.int16))
+    cond_warm_cyan = (bg_y >= 190) & (y_roi < bg_y) & (cv2.subtract(g_c, mn_c) >= 40) & (dy < 145) & (d_chr >= 90) & (d_chr.astype(np.int16) >= dy.astype(np.int16) + 32)
+    cond = (cond_iso | cond_warm_cyan) & is_chroma & (~seal_guard)
     if not cond.any():
         return Y
     ys_i, xs_i = np.nonzero(cond)
     yi_v = y_roi[ys_i, xs_i].astype(np.int16)
     bgy_v = bg_y[ys_i, xs_i].astype(np.int16)
-    ext_v = drgb[ys_i, xs_i].astype(np.int16) - (dy[ys_i, xs_i].astype(np.int16) * 2) - 24
+    dc_v = d_chr[ys_i, xs_i].astype(np.int16)
     out = Y.copy()
-    out[fy0:fy1, fx0:fx1][ys_i, xs_i] = np.where(yi_v > bgy_v + 12, np.minimum(255, yi_v + ext_v), np.maximum(0, yi_v - ext_v)).astype(np.uint8)
+    out[fy0:fy1, fx0:fx1][ys_i, xs_i] = np.where(
+        yi_v > bgy_v + 10,
+        np.minimum(255, yi_v + dc_v),
+        np.maximum(0, bgy_v - ((dc_v * 11) // 8)),
+    ).astype(np.uint8)
     return out
 
 
@@ -1129,12 +1277,127 @@ def is_tall(q):
     return bool(h > 1.6 * w and h > 48)
 
 
-def crop(g, q, pol="median", short_pad=False):
+def project_color_crop_u8(bgr_crop, gray_crop, pol="median"):
+    """色文字・色背景の切り抜きに対し、RGB 3D空間での線形色軸射影(背景=明、文字=暗)を適用した未リサイズ uint8 画像を返す。
+    Returns: (img_u8_or_None, trim_v, skip_empty)"""
+    h, w = gray_crop.shape[:2]
+    if pol != "color" or bgr_crop is None or bgr_crop.ndim != 3 or h < 6 or w < 6:
+        return _polar(gray_crop, pol), float(np.median(gray_crop)) < 165.0, False
+    cb, cg, cr_c = cv2.split(bgr_crop)
+    sat = cv2.subtract(cv2.max(cv2.max(cb, cg), cr_c), cv2.min(cv2.min(cb, cg), cr_c))
+    if float((sat >= 28).mean()) < 0.02:
+        return _polar(gray_crop, pol), float(np.median(gray_crop)) < 165.0, False
+
+    iy0 = int(round(h * 0.16))
+    iy1 = max(iy0 + 1, int(round(h * 0.84)))
+    if w >= 20:
+        ix0 = int(round(w * 0.04))
+        ix1 = max(ix0 + 1, int(round(w * 0.96)))
+    else:
+        ix0, ix1 = 0, w
+    core = bgr_crop[iy0:iy1, ix0:ix1].reshape(-1, 3).astype(np.float32)
+    if core.shape[0] < 8:
+        return _polar(gray_crop, pol), float(np.median(gray_crop)) < 165.0, False
+
+    ci = core.astype(np.int32)
+    q_idx = (ci[:, 0] >> 4) + ((ci[:, 1] >> 4) << 4) + ((ci[:, 2] >> 4) << 8)
+    top_bin = int(np.bincount(q_idx, minlength=4096).argmax())
+    c_bg0 = np.median(core[q_idx == top_bin], axis=0)
+    d0 = np.linalg.norm(core - c_bg0, axis=1)
+    in_bg = d0 <= 26.0
+    c_bg = np.median(core[in_bg], axis=0) if int(in_bg.sum()) >= 8 else c_bg0
+
+    bg_lum = float(0.114 * c_bg[0] + 0.587 * c_bg[1] + 0.299 * c_bg[2])
+    bg_sat = float(c_bg.max() - c_bg.min())
+    core_mx = core.max(1)
+    core_mn = core.min(1)
+    dark_neutral = float(((core_mx < 105.0) & ((core_mx - core_mn) < 40.0)).mean())
+    if bg_lum >= 180.0 and dark_neutral >= 0.018:
+        # 白地上の黒文字＋朱肉印影・蛍光ペン重なり: maxチャネル透過または原グレースケールで黒文字のみ保持
+        base = cv2.max(cv2.max(cb, cg), cr_c) if bg_sat >= 35.0 else gray_crop
+        return _polar(base, pol), False, False
+
+    fg_thr = max(28.0, float(np.percentile(d0, 88)))
+    fg_m = d0 >= fg_thr
+    if int(fg_m.sum()) < 6:
+        if bg_sat >= 35.0 or bg_lum < 180.0:
+            return None, False, True
+        return _polar(gray_crop, pol), False, False
+    c_fg = np.median(core[fg_m], axis=0)
+    vec = c_fg - c_bg
+    dist = float(np.linalg.norm(vec))
+    if dist < 26.0:
+        if bg_sat >= 35.0 or bg_lum < 180.0:
+            return None, False, True
+        return _polar(gray_crop, pol), False, False
+
+    u = vec / dist
+    proj = ((bgr_crop.astype(np.float32) - c_bg) @ u) / dist
+    gray_lin = np.clip(248.0 - np.clip(proj, -0.08, 1.08) * 224.0, 0, 255).astype(np.uint8)
+
+    mb = max(2, min(h // 3, int(round(0.11 * h))))
+    mb_x = max(2, min(w // 4, int(round(0.11 * h))))
+    if h > 2 * mb and w > 2 * mb_x:
+        bmask = (gray_lin < 185).astype(np.uint8)
+        n_cc, lab, st, _ = cv2.connectedComponentsWithStats(bmask, connectivity=8)
+        if n_cc > 1:
+            interior = np.zeros((h, w), bool)
+            interior[mb:h - mb, mb_x:w - mb_x] = True
+            in_cnt = np.bincount(lab[interior], minlength=n_cc)
+            tot_cnt = st[:, 4]
+            edge_mask = np.zeros(n_cc, bool)
+            edge_mask[np.unique(lab[0, :])] = True
+            edge_mask[np.unique(lab[h - 1, :])] = True
+            edge_mask[np.unique(lab[:, 0])] = True
+            edge_mask[np.unique(lab[:, w - 1])] = True
+            top_b = lab[:mb, :]
+            bot_b = lab[h - mb:, :]
+            lft_b = lab[:, :mb_x]
+            rgt_b = lab[:, w - mb_x:]
+            min_lr = max(4, int(0.45 * h))
+            min_tb = max(6, int(0.28 * w))
+            erase = np.zeros(n_cc, bool)
+            for cid in range(1, n_cc):
+                area_c = int(tot_cnt[cid])
+                if area_c == 0 or not edge_mask[cid]:
+                    continue
+                in_c = int(in_cnt[cid])
+                if in_c == 0:
+                    erase[cid] = True
+                elif in_c < 0.35 * area_c:
+                    lr_rows = max(int((lft_b == cid).any(1).sum()), int((rgt_b == cid).any(1).sum()))
+                    tb_cols = max(int((top_b == cid).any(0).sum()), int((bot_b == cid).any(0).sum()))
+                    if lr_rows >= min_lr or tb_cols >= min_tb:
+                        erase[cid] = True
+            if erase.any():
+                gray_lin[erase[lab]] = 248
+
+    inner_g = gray_lin[iy0:iy1, ix0:ix1]
+    if inner_g.size == 0 or float(np.percentile(inner_g, 96)) - float(np.percentile(inner_g, 4)) < 38.0:
+        return None, False, True
+    return gray_lin, (bg_lum < 165.0 or bg_sat >= 35.0), False
+
+
+def crop_color_linear(bgr_crop, gray_crop, pol="median"):
+    """色文字・色背景の切り抜きを線形色軸射影して高さ 32px に正規化する。空帯の場合は None を返す。"""
+    proj_u8, trim_v, skip = project_color_crop_u8(bgr_crop, gray_crop, pol=pol)
+    if skip or proj_u8 is None:
+        return None
+    return _finish(proj_u8, trim_v=trim_v)
+
+
+def crop(g, q, pol="median", short_pad=False, bgr=None):
     """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。縦長枠では常に短辺基準の余白(short_pad=True)を使い隣接列・バーコード混入を防ぐ。"""
     tall = is_tall(q)
-    a, w, h = _warp(g, q, bool(short_pad or tall))
+    use_short = bool(short_pad or tall)
+    a, w, h = _warp(g, q, use_short)
     if a is None: return None
     if tall: a = cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if pol == "color" and bgr is not None and bgr.ndim == 3:
+        b_w, _, _ = _warp(bgr, q, use_short)
+        if b_w is not None:
+            if tall: b_w = cv2.rotate(b_w, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            return crop_color_linear(b_w, a, pol)
     was_dark = float(np.median(a)) < 165.0
     return _finish(_polar(a, pol), trim_v=was_dark)
 
@@ -1223,11 +1486,19 @@ def restack(a):
     return cv2.copyMakeBorder(np.concatenate(cells, 1), 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=bg) if cells else None
 
 
-def crop_restack(g, q, pol="median"):
+def crop_restack(g, q, pol="median", bgr=None):
     """縦に長い枠 q を、縦組みの列とみて「字ごとに切って横に並べ直した」行画像(高さ 32)にする。"""
     if not is_tall(q): return None
     a, w, h = _warp(g, q, True)
     if a is None: return None
+    if pol == "color" and bgr is not None and bgr.ndim == 3:
+        b_w, _, _ = _warp(bgr, q, True)
+        if b_w is not None:
+            proj_u8, _, skip = project_color_crop_u8(b_w, a, pol=pol)
+            if skip or proj_u8 is None:
+                return None
+            st = restack(proj_u8)
+            return None if st is None else _finish(st)
     st = restack(_polar(a, pol)); return None if st is None else _finish(st)
 
 

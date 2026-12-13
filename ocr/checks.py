@@ -25,12 +25,17 @@ def _nz(s):
 class LineChecker:
     def __init__(self, onnx, threads=4):
         so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
+        self.icon_probs = []
 
     def __call__(self, crops):
-        """行の切り抜き(高さ 32)の一覧 → 確率 [N, 3](字・正しい向き / 字・上下逆 / 字ではない)"""
+        """行の切り抜き(高さ 32)の一覧 → 確率 [N, 3](字・正しい向き / 字・上下逆 / 字ではない)。9ch以上なら icon_probs も保持。"""
         n = len(crops)
-        if not n: self.last = np.zeros((0, 4), np.float32); return np.zeros((0, 3), np.float32)
+        if not n:
+            self.last = np.zeros((0, 4), np.float32)
+            self.icon_probs = []
+            return np.zeros((0, 3), np.float32)
         out = np.zeros((n, 3), np.float32); ex = np.zeros((n, 4), np.float32); ex[:, 1] = 1.0
+        icon_p = [np.zeros(0, np.float32) for _ in range(n)]
         widths = [c.shape[1] for c in crops]; o = np.argsort(widths, kind="stable"); inv255 = np.float32(1.0 / 255.0)
         idx = 0
         while idx < n:
@@ -44,7 +49,8 @@ class LineChecker:
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             lg = self.sess.run(None, {"image": x})[0]
             for k, i in enumerate(ids):
-                z = lg[k, :, :max(1, (widths[i] + 3) // 4)].mean(1)
+                t4 = max(1, (widths[i] + 3) // 4)
+                z = lg[k, :, :t4].mean(1)
                 if len(z) == 3:
                     e = np.exp(z - z.max()); out[i] = e / e.sum()
                 else:
@@ -52,7 +58,287 @@ class LineChecker:
                     e1 = np.exp(z[3:5] - z[3:5].max()); od = e1 / e1.sum()
                     e2 = np.exp(z[5:8] - z[5:8].max()); sc = e2 / e2.sum()
                     out[i] = [(1 - kd[2]) * od[0], (1 - kd[2]) * od[1], kd[2]]; ex[i] = [kd[1] / max(1 - kd[2], 1e-6), sc[0], sc[1], sc[2]]
-        self.last = ex; return out
+                    if lg.shape[1] >= 9:
+                        v8 = np.clip(lg[k, 8, :t4], -30.0, 30.0)
+                        icon_p[i] = (1.0 / (1.0 + np.exp(-v8))).astype(np.float32)
+        self.last = ex; self.icon_probs = icon_p; return out
+
+    def icon_prob_single(self, crop_u8):
+        """単一行クロップの 9ch アイコン確率配列 [W/4] をスレッドセーフに計算する。"""
+        if crop_u8 is None or crop_u8.size == 0 or crop_u8.shape[0] != 32:
+            return np.zeros(0, np.float32)
+        wi = int(crop_u8.shape[1])
+        w = (wi + 15) // 16 * 16
+        x = np.ones((1, 1, 32, w), np.float32)
+        np.multiply(crop_u8, np.float32(1.0 / 255.0), out=x[0, 0, :, :wi], casting="unsafe")
+        lg = self.sess.run(None, {"image": x})[0]
+        if lg.shape[1] < 9:
+            return np.zeros(0, np.float32)
+        t4 = max(1, (wi + 3) // 4)
+        v8 = np.clip(lg[0, 8, :t4], -30.0, 30.0)
+        return (1.0 / (1.0 + np.exp(-v8))).astype(np.float32)
+
+
+def _extract_icon_spans(crop_img, icon_prob, px_shift=0):
+    """9ch目の空間アイコン確率 [W/4] と実画像画素から検証済みアイコン区間 [(px0, px1, peak, mean)] を抽出する。"""
+    if icon_prob is None or len(icon_prob) == 0 or crop_img is None or crop_img.size == 0:
+        return []
+    W = int(crop_img.shape[1])
+    t4 = len(icon_prob)
+    raw = []
+    f = 0
+    while f < t4:
+        if float(icon_prob[f]) >= 0.50:
+            e = f + 1
+            while e < t4 and float(icon_prob[e]) >= 0.50:
+                e += 1
+            if (e - f) >= 2 and float(icon_prob[f:e].max()) >= 0.80:
+                raw.append([f, e])
+            f = e
+        else:
+            f += 1
+    if not raw:
+        return []
+    merged = [raw[0]]
+    for f0, f1 in raw[1:]:
+        pf0, pf1 = merged[-1]
+        if f0 - pf1 <= 1 and (f0 == pf1 or float(icon_prob[pf1:f0].min()) >= 0.32):
+            merged[-1][1] = f1
+        else:
+            merged.append([f0, f1])
+    spans = []
+    for f0, f1 in merged:
+        nf = f1 - f0
+        if nf < 2:
+            continue
+        seg_p = icon_prob[f0:f1]
+        pk = float(seg_p.max())
+        mn = float(seg_p.mean())
+        if nf == 2 and (pk < 0.88 or mn < 0.74):
+            continue
+        if nf == 3 and (pk < 0.86 or mn < 0.72):
+            continue
+        if nf >= 4 and (pk < 0.80 or mn < 0.65):
+            continue
+        px0 = max(0, min(W, int(4 * f0 - px_shift)))
+        px1 = max(0, min(W, int(4 * f1 - px_shift)))
+        if px1 <= px0:
+            continue
+        sub = crop_img[:, px0:px1]
+        if sub.size < 32:
+            continue
+        p04, p85, p96 = np.percentile(sub, (4.0, 85.0, 96.0))
+        if float(p96 - p04) < 48.0:
+            continue
+        thr = min(200.0, float(p85) - 38.0)
+        if int((sub < thr).sum()) < 20:
+            continue
+        spans.append((px0, px1, pk, mn))
+    return spans
+
+
+_ICON_SHAPE_ALIASES = frozenset("○●◎△▲▽▼◇◆☆★O口ロ図回田凹凸")
+_ICON_ENCLOSED_KANJI = frozenset("図回田凹凸")
+
+
+def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None):
+    """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
+    Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
+    text = text or ""
+    if is_hand:
+        if "□" not in text:
+            return "line", text, False, [], 0.0
+        collapsed = []
+        for ch in text:
+            is_unk = (ch == "□")
+            if is_unk and collapsed and collapsed[-1][1]:
+                continue
+            collapsed.append(("■" if is_unk else ch, is_unk))
+        final_text = "".join(c for c, _ in collapsed)
+        unk_spans = [[idx, idx + 1] for idx, (_, u) in enumerate(collapsed) if u]
+        return "line", final_text, bool(unk_spans), unk_spans, 0.0
+
+    used_phase_shift = False
+    raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
+    if (not raw_spans) and chk is not None and icon_prob is not None and len(icon_prob) > 0 and crop_img is not None and crop_img.size > 0 and crop_img.shape[0] == 32:
+        mx0 = float(np.max(icon_prob))
+        if 0.42 <= mx0 < 0.80:
+            for sh in (2, 3, 1):
+                c_pad = np.pad(crop_img, ((0, 0), (sh, 0)), mode="constant", constant_values=255)
+                ip2 = chk.icon_prob_single(c_pad)
+                cand = [(a, b, pk, mn) for a, b, pk, mn in _extract_icon_spans(crop_img, ip2, sh) if (b - a) >= 16 and pk >= 0.88 and mn >= 0.75]
+                if cand:
+                    raw_spans = cand
+                    used_phase_shift = True
+                    break
+    if not raw_spans and "□" not in text:
+        return "line", text, False, [], 0.0
+
+    W = int(crop_img.shape[1]) if (crop_img is not None and crop_img.size > 0) else 1
+    cxs = []
+    cprobs = []
+    if text:
+        chars_t = []
+        n_raw = 0
+        if raw_item is not None and len(raw_item) >= 2 and raw_item[0] is not None and raw_item[1] is not None:
+            row = raw_item[0]
+            rprs = raw_item[1]
+            n_raw = len(row)
+            t = 0
+            while t < n_raw:
+                cid = int(row[t])
+                if cid > 0:
+                    t0 = t
+                    pm = float(rprs[t])
+                    t += 1
+                    while t < n_raw and int(row[t]) == cid:
+                        if float(rprs[t]) > pm:
+                            pm = float(rprs[t])
+                        t += 1
+                    chars_t.append((t0, t, pm))
+                else:
+                    t += 1
+        if n_raw > 0 and len(chars_t) == len(text):
+            scale = float(W) / float(max(n_raw, 1))
+            cxs = [0.5 * float(a + b) * scale for a, b, _ in chars_t]
+            cprobs = [pm for _, _, pm in chars_t]
+        elif n_raw > 0 and len(chars_t) > 0:
+            scale = float(W) / float(max(n_raw, 1))
+            tc = [(0.5 * float(a + b) * scale, pm) for a, b, pm in chars_t]
+            cxs = [(i + 0.5) * float(W) / float(len(text)) for i in range(len(text))]
+            cprobs = [min(tc, key=lambda item: abs(item[0] - cx))[1] for cx in cxs]
+        else:
+            cxs = [(i + 0.5) * float(W) / float(len(text)) for i in range(len(text))]
+            cprobs = [0.0] * len(text)
+
+    non_ws_cnt = sum(1 for ch in text if (not ch.isspace()) and ch != "□")
+    ov_pad = 10.0 if (non_ws_cnt == 1 and W <= 68) else 3.0
+
+    spans = []
+    for px0, px1, pk, mn in raw_spans:
+        w_sp = px1 - px0
+        ov_idx = [
+            i for i, (ch, cx) in enumerate(zip(text, cxs))
+            if (not ch.isspace()) and ch != "□" and (px0 - ov_pad <= cx <= px1 + ov_pad)
+        ]
+        if used_phase_shift:
+            if len(ov_idx) != 1 or text[ov_idx[0]].isascii():
+                continue
+            other_cp = [cprobs[i] for i, ch in enumerate(text) if i not in ov_idx and (not ch.isspace()) and ch != "□"]
+            if (not other_cp) or (sum(other_cp) / float(len(other_cp)) < 0.82) or cprobs[ov_idx[0]] >= 0.70:
+                continue
+        if not ov_idx:
+            if w_sp >= 16 and pk >= 0.88:
+                spans.append((px0, px1, pk))
+            continue
+        # 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
+        if pk < 0.88:
+            continue
+        if len(ov_idx) >= 2 and float(w_sp) < 12.0 * float(len(ov_idx)):
+            continue
+        all_ok = True
+        for i0 in ov_idx:
+            ch0 = text[i0]
+            if ch0.isascii() and (ch0.isalnum() or ch0 in "+-.,") and ch0 not in ("0", "O"):
+                all_ok = False
+                break
+            has_num_prefix = (i0 > 0) and ((i0 - 1) not in ov_idx) and (
+                (text[i0 - 1].isascii() and text[i0 - 1].isdigit())
+                or text[i0 - 1] in "０１２３４５６７８９一二三四五六七八九十百千万第全各数何"
+            )
+            if has_num_prefix and cprobs[i0] >= 0.55 and pk < 0.94:
+                all_ok = False
+                break
+            if cprobs[i0] < 0.86:
+                continue
+            if w_sp >= 16 and (ch0 in _ICON_SHAPE_ALIASES or ch0 == "0"):
+                if ch0 in _ICON_ENCLOSED_KANJI and has_num_prefix:
+                    all_ok = False
+                    break
+                req_pk, req_mn = (0.94, 0.84) if ch0 in _ICON_ENCLOSED_KANJI else (0.92, 0.82)
+                if pk >= req_pk and mn >= req_mn:
+                    if ch0 in ("O", "0"):
+                        adj_l = i0 > 0 and (text[i0 - 1].isascii() and (text[i0 - 1].isalnum() or text[i0 - 1] in "-_"))
+                        adj_r = i0 + 1 < len(text) and (text[i0 + 1].isascii() and (text[i0 + 1].isalnum() or text[i0 + 1] in "-_"))
+                        if adj_l or adj_r:
+                            all_ok = False
+                            break
+                    continue
+            if non_ws_cnt == 1 and ch0 == "0" and w_sp >= 16 and pk >= 0.88 and mn >= 0.78:
+                continue
+            if len(ov_idx) == 1 and w_sp >= 16 and (not ch0.isascii()) and (not has_num_prefix) and (
+                (pk >= 0.94 and mn >= 0.82) or (used_phase_shift and pk >= 0.88 and mn >= 0.75)
+            ):
+                continue
+            all_ok = False
+            break
+        if all_ok:
+            spans.append((px0, px1, pk))
+
+    if not spans and "□" not in text:
+        return "line", text, False, [], 0.0
+
+    if spans:
+        uncovered_real = [
+            (i, ch, cx) for i, (ch, cx) in enumerate(zip(text, cxs))
+            if (not ch.isspace()) and ch != "□" and not any(px0 - ov_pad <= cx <= px1 + ov_pad for px0, px1, _ in spans)
+        ]
+        if not uncovered_real:
+            span_cov = sum(px1 - px0 for px0, px1, _ in spans) / float(max(W, 1))
+            max_pk = max(pk for _, _, pk in spans)
+            t_str = text.strip()
+            is_rule_punct = bool(t_str) and all(c in "-ー―─━_=~〜・." for c in t_str)
+            is_ascii_alnum_tok = bool(t_str) and all(c.isascii() and (c.isalnum() or c in "+-.,") for c in t_str) and t_str not in ("0", "O")
+            if max_pk >= 0.84 and span_cov >= 0.32 and (not is_rule_punct) and (not is_ascii_alnum_tok):
+                return "icon_only", "", False, [], max_pk
+            if "□" not in text:
+                return "line", text, False, [], 0.0
+
+    events = []
+    for i, (ch, cx) in enumerate(zip(text, cxs)):
+        if spans and any(px0 - ov_pad <= cx <= px1 + ov_pad for px0, px1, _ in spans):
+            continue
+        is_unk = (ch == "□")
+        events.append((cx, float(i), "■" if is_unk else ch, is_unk))
+    for si, (px0, px1, _) in enumerate(spans):
+        events.append((0.5 * float(px0 + px1), 1e6 + float(si), "■", True))
+    events.sort(key=lambda e: (e[0], 0 if not e[3] else 1, e[1]))
+
+    collapsed = []
+    for _, _, ch_s, is_unk in events:
+        if is_unk and collapsed and collapsed[-1][1]:
+            continue
+        collapsed.append((ch_s, is_unk))
+
+    final_text = "".join(c for c, _ in collapsed)
+    unk_spans = [[idx, idx + 1] for idx, (_, is_unk) in enumerate(collapsed) if is_unk]
+    return "line", final_text, bool(unk_spans), unk_spans, 0.0
+
+
+def _filter_seal_overlap_items(items, seals):
+    """確実印影(sure=True)の内部に包含されるアイコン誤検知を除外する。"""
+    if not items or not seals:
+        return items
+    sure_boxes = [s["box"] for s in seals if s.get("sure") and len(s.get("box", ())) == 4]
+    if not sure_boxes:
+        return items
+    kept = []
+    for o in items:
+        xs = [p[0] for p in o["box"]]; ys = [p[1] for p in o["box"]]
+        lx0, ly0, lx1, ly1 = min(xs), min(ys), max(xs), max(ys)
+        la = max(1.0, (lx1 - lx0) * (ly1 - ly0))
+        in_seal = False
+        for sx0, sy0, sx1, sy1 in sure_boxes:
+            sa = max(1.0, (sx1 - sx0) * (sy1 - sy0))
+            iw = max(0.0, min(lx1, sx1) - max(lx0, sx0))
+            ih = max(0.0, min(ly1, sy1) - max(ly0, sy0))
+            inter = iw * ih
+            if (inter / la >= 0.80) or (inter / sa >= 0.65):
+                in_seal = True
+                break
+        if not in_seal:
+            kept.append(o)
+    return kept
 
 
 def find_residual(g, boxes, max_cand=250, max_side=1400):
@@ -612,6 +898,11 @@ class CodeSpecialist:
         txts, cfs, _ = self.read.run(crops)
         return txts, cfs
 
+    def run_with_raw(self, crops):
+        if not crops:
+            return [], [], []
+        return self.read.run(crops)
+
 
 class CTCRescorer:
     """INT8 量子化文字単位双方向 Transformer による安全な CTC Top-K 候補リスコアラ。"""
@@ -760,6 +1051,9 @@ class OcrPlus:
                 o["box"] = map_quad_view(o["box"], view)
             if info.get("dropped"):
                 info["dropped"] = [map_quad_view(q, view) for q in info["dropped"]]
+            if info.get("icons"):
+                for ic in info["icons"]:
+                    ic["box"] = map_quad_view(ic["box"], view)
             if persp_only_view is not None and info.get("seals"):
                 for s_item in info["seals"]:
                     s_item["box"] = map_box_view(s_item["box"], persp_only_view)
@@ -770,7 +1064,11 @@ class OcrPlus:
                     s_item["box"] = map_box_view(s_item["box"], persp_only_view)
         if info.get("seals"):
             out = _filter_seal_noise_lines(out, info["seals"])
+            if info.get("icons"):
+                info["icons"] = _filter_seal_overlap_items(info["icons"], info["seals"])
             info["quality"] = page_quality(out, self.profile["quality"])
+        if info.get("icons"):
+            info["icons"] = _filter_line_overlap_icons(info["icons"], out)
         return out
 
     def _second(self, g, Q, limit=None):
@@ -828,22 +1126,25 @@ class OcrPlus:
             Q = Q[real_m]
         why = why and why[0]
         self.t[0] += time.time() - t
-        info.update(side=False, up=False, dropped=[], second_det=why)
+        info.update(side=False, up=False, dropped=[], icons=[], second_det=why)
         if len(Q) == 0: return None
 
         t = time.time()
         bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1); bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
         side = float(np.maximum(bw, bh)[bh > 1.5 * bw].sum()) > 0.6 * float(np.maximum(bw, bh).sum())
+        has_color = bool(bgr.ndim == 3 and bgr.shape[:2] == g.shape[:2])
         # 少数枠ページ(<= 4行)または縦長スリップ(H >= 1.8*W)では、実際に90度回転した読みと正立/縦組み読みの確信度を比較して誤横倒しを防ぐ
         if side and (len(Q) <= 4 or g.shape[0] >= 1.8 * g.shape[1]):
             G_rot = np.ascontiguousarray(np.rot90(g, 1))
+            B_rot = np.ascontiguousarray(np.rot90(bgr, 1)) if has_color else None
+            B_src = bgr if has_color else None
             R_rot = np.stack([order(np.stack([q[:, 1], g.shape[1] - 1 - q[:, 0]], 1)) for q in Q])
-            c_rot = [c for c in (crop(G_rot, q, self.pol, True) for q in R_rot[:8]) if c is not None]
+            c_rot = [c for c in (crop(G_rot, q, self.pol, True, bgr=B_rot) for q in R_rot[:8]) if c is not None]
             c_upr = []
             for q in Q[:8]:
-                cu = crop_restack(g, q, self.pol)
+                cu = crop_restack(g, q, self.pol, bgr=B_src)
                 if cu is None:
-                    cu = crop(g, q, self.pol, True)
+                    cu = crop(g, q, self.pol, True, bgr=B_src)
                 if cu is not None:
                     c_upr.append(cu)
             if c_rot and c_upr:
@@ -853,12 +1154,13 @@ class OcrPlus:
                     side = False
 
         G = g; R = Q; W0 = g.shape[1]
+        B_or = (np.ascontiguousarray(np.rot90(bgr, 1)) if side else bgr) if has_color else None
         if side:
             G = np.ascontiguousarray(np.rot90(g, 1))
             R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
         back = (lambda q: np.stack([W0 - 1 - q[:, 1], q[:, 0]], 1)) if side else (lambda q: q)
         sp = self.vertical == "restack"
-        cr = [crop(G, q, self.pol, sp) for q in R]
+        cr = [crop(G, q, self.pol, sp, bgr=B_or) for q in R]
         keep = [k for k, c in enumerate(cr) if c is not None]
         cs = [cr[k] for k in keep]
         self.t[1] += time.time() - t
@@ -867,6 +1169,7 @@ class OcrPlus:
         t = time.time()
         P = self.chk(cs)
         EX = self.chk.last.copy()
+        IC = [p.copy() for p in self.chk.icon_probs] if self.chk.icon_probs else [np.zeros(0, np.float32) for _ in range(len(cs))]
         wt = np.array([c.shape[1] for c in cs], np.float32)
         tall_flags = np.array([is_tall(R[keep[k]]) for k in range(len(cs))], bool)
         # 水平枠が存在するページでは、縦長枠(90度回転シリアルや縦書き列)をページ全体の上下逆判定から除外する
@@ -906,7 +1209,7 @@ class OcrPlus:
             if sp:
                 rst_cands = []
                 for k in tall_idx:
-                    a_r = crop_restack(G, R[keep[k]], self.pol)
+                    a_r = crop_restack(G, R[keep[k]], self.pol, bgr=B_or)
                     if a_r is not None:
                         if up:
                             a_r = np.ascontiguousarray(a_r[::-1, ::-1])
@@ -914,9 +1217,10 @@ class OcrPlus:
                 if rst_cands:
                     P_rst = self.chk([x[1] for x in rst_cands])
                     EX_rst = self.chk.last.copy()
+                    IC_rst = [p.copy() for p in self.chk.icon_probs] if self.chk.icon_probs else [np.zeros(0, np.float32) for _ in range(len(rst_cands))]
                     t_rst, cf_rst, _ = self.read.run([x[1] for x in rst_cands])
                     for idx_r, (k, a_r) in enumerate(rst_cands):
-                        rst_map[k] = (a_r, P_rst[idx_r], EX_rst[idx_r], t_rst[idx_r], float(cf_rst[idx_r]))
+                        rst_map[k] = (a_r, P_rst[idx_r], EX_rst[idx_r], IC_rst[idx_r], t_rst[idx_r], float(cf_rst[idx_r]))
             for i_t, k in enumerate(tall_idx):
                 sc_orig = float(cf_orig[i_t]) + 0.28 * float(P[k, 0] - P[k, 1]) if t_orig[i_t] else -1.0
                 sc_flip = float(cf_flip[i_t]) + 0.28 * float(P[k, 1] - P[k, 0]) if t_flip[i_t] else -1.0
@@ -925,10 +1229,13 @@ class OcrPlus:
                     cs[k] = rot_flip[i_t]; P[k] = P[k, [1, 0, 2]]; fl[k] = not fl[k]; nflip += 1
                     best_rot_cf = float(cf_flip[i_t])
                 if k in rst_map:
-                    r_img, r_P, r_EX, r_txt, r_cf = rst_map[k]
+                    r_img, r_P, r_EX, r_IC, r_txt, r_cf = rst_map[k]
                     if r_txt and r_cf > best_rot_cf:
-                        cs[k] = r_img; P[k] = r_P; EX[k] = r_EX; vert[k] = True
+                        cs[k] = r_img; P[k] = r_P; EX[k] = r_EX; IC[k] = r_IC; vert[k] = True
             info["vertical"] = [len(tall_idx), int(sum(vert))]
+        for k in range(len(cs)):
+            if (not vert[k]) and (bool(up) ^ bool(fl[k])) and len(IC[k]):
+                IC[k] = np.ascontiguousarray(IC[k][::-1])
         info["line_flips"] = nflip
 
         self.t[2] += time.time() - t
@@ -947,38 +1254,66 @@ class OcrPlus:
             t = time.time(); r = self.second.run(cs); self.t[5] += time.time() - t; return r
 
         def f_recover():
-            if not self.recover: return []
-            t = time.time(); C = find_residual(G, R[keep]); res = []
+            if not self.recover: return [], []
+            t = time.time(); C = find_residual(G, R[keep]); res = []; rec_icons = []
             if len(C):
                 C = np.array([q for q in C if _crop_has_real_contrast(G, q, 28.0)], np.float32).reshape(-1, 4, 2)
             if len(C):
-                cc = [crop(G, q, self.pol, sp) for q in C]; ok = [k for k, c in enumerate(cc) if c is not None]; cc = [np.ascontiguousarray(cc[k][::-1, ::-1]) if up else cc[k] for k in ok]
+                cc = [crop(G, q, self.pol, sp, bgr=B_or) for q in C]; ok = [k for k, c in enumerate(cc) if c is not None]; cc = [np.ascontiguousarray(cc[k][::-1, ::-1]) if up else cc[k] for k in ok]
                 if cc:
-                    P2 = self.chk(cc); E2 = self.chk.last; sel = [k for k in range(len(cc)) if P2[k, 0] >= self.accept]
+                    P2 = self.chk(cc); E2 = self.chk.last; IC2 = [p.copy() for p in self.chk.icon_probs] if self.chk.icon_probs else [np.zeros(0, np.float32) for _ in range(len(cc))]
+                    sel = [k for k in range(len(cc)) if P2[k, 0] >= self.accept]
+                    sel_set = set(sel)
                     if sel:
-                        r3, c3, _ = self.read.run([cc[k] for k in sel]); res = [{"box": [[round(float(v), 1) for v in p] for p in back(C[ok[k]])], "text": r, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None, "diff": None, "vert": False} for k, r, c in zip(sel, r3, c3) if r and c >= 0.5]
-            self.t[4] += time.time() - t; return res
+                        r3, c3, rw3 = self.read.run([cc[k] for k in sel])
+                        for k, r, c, rw in zip(sel, r3, c3, rw3):
+                            q_bk = [[round(float(v), 1) for v in p] for p in back(C[ok[k]])]
+                            kind_ic, txt_u, has_unk, unk_sp, p_ic = resolve_icon_line(
+                                r, rw, cc[k], IC2[k], is_hand=bool(E2[k, 0] >= self.p_hand), chk=self.chk
+                            )
+                            if kind_ic == "icon_only":
+                                rec_icons.append({"box": q_bk, "p_icon": round(float(p_ic), 3)})
+                                continue
+                            if txt_u and c >= 0.5:
+                                res.append({"box": q_bk, "text": txt_u, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "has_unknown": has_unk, "unknown_spans": unk_sp, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None, "diff": None, "vert": False})
+                    for k in range(len(cc)):
+                        if k in sel_set or cc[k].shape[1] > 240 or not len(IC2[k]):
+                            continue
+                        q_bk = back(C[ok[k]])
+                        bw_r = float(q_bk[:, 0].max() - q_bk[:, 0].min())
+                        bh_r = float(q_bk[:, 1].max() - q_bk[:, 1].min())
+                        if bh_r < 10.0 or not (0.35 <= bw_r / max(bh_r, 1.0) <= 6.5):
+                            continue
+                        sp_r = _extract_icon_spans(cc[k], IC2[k])
+                        if sp_r and _crop_has_real_contrast(G, C[ok[k]], 48.0) and sum(px1 - px0 for px0, px1, _, _ in sp_r) >= 0.50 * cc[k].shape[1]:
+                            pk_r = max(pk for _, _, pk, _ in sp_r)
+                            if pk_r >= 0.92:
+                                rec_icons.append({"box": [[round(float(v), 1) for v in p] for p in q_bk], "p_icon": round(pk_r, 3)})
+            self.t[4] += time.time() - t; return res, rec_icons
 
         run_sec_par = bool(self.second and not defer_second and self.second_skip is None and not self.smart_skip)
         if self.par:
             if run_sec_par:
                 fm, fs_, fr = _POOL.submit(f_main), _POOL.submit(f_second), _POOL.submit(f_recover)
-                mres, sec, rec = fm.result(), fs_.result(), fr.result()
+                mres, sec, rec_pair = fm.result(), fs_.result(), fr.result()
             else:
                 fm, fr = _POOL.submit(f_main), _POOL.submit(f_recover)
-                mres, rec = fm.result(), fr.result(); sec = None
+                mres, rec_pair = fm.result(), fr.result(); sec = None
         else:
-            mres = f_main(); sec = f_second() if run_sec_par else None; rec = f_recover()
+            mres = f_main(); sec = f_second() if run_sec_par else None; rec_pair = f_recover()
+        rec, rec_icons = rec_pair
         if want_margin and want_topk: rd0, cf0, raw1, margins, topks = mres
         elif want_margin: rd0, cf0, raw1, margins = mres; topks = None
         elif want_topk: rd0, cf0, raw1, topks = mres; margins = None
         else: rd0, cf0, raw1 = mres; margins = None; topks = None
-        return dict(Q=Q, keep=keep, P=P, EX=EX, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, fseal=fseal, seal_fn=seal_fn, side=bool(side), up=bool(up))
+        return dict(Q=Q, keep=keep, G=G, R=R, P=P, EX=EX, IC=IC, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, rec_icons=rec_icons, fseal=fseal, seal_fn=seal_fn, side=bool(side), up=bool(up))
 
     def _run_stage2(self, st, info):
         if st is None: return []
         Q, keep, P, EX, cs, vert = st["Q"], st["keep"], st["P"], st["EX"], st["cs"], st["vert"]
+        IC = st.get("IC") or [np.zeros(0, np.float32) for _ in range(len(cs))]
         rd0, cf0, raw1, margins, topks, sec, rec, fseal = st["rd0"], st["cf0"], st["raw1"], st["margins"], st.get("topks"), st["sec"], st["rec"], st["fseal"]
+        rec_icons = list(st.get("rec_icons") or [])
         if sec is None and self.second:
             bad, need = self._select_second(cs, P, EX, rd0, cf0, raw1, margins, vert=vert)
             t = time.time(); r = self.second.run([cs[k] for k in need]) if need else ([], [], []); self.t[5] += time.time() - t
@@ -1070,16 +1405,16 @@ class OcrPlus:
                         span_jobs.append((j, a_i, b_i, sub_s, probs_s, pad_crop))
             all_crops = [cs[good[j]] for j in code_idx] + [x[5] for x in span_jobs]
             if all_crops:
-                ct, cc = self.code(all_crops)
+                ct, cc, craw = self.code.run_with_raw(all_crops)
                 n_full = len(code_idx)
-                for j, a, b in zip(code_idx, ct[:n_full], cc[:n_full]):
+                for j, a, b, rw_c in zip(code_idx, ct[:n_full], cc[:n_full], craw[:n_full]):
                     has_a = any(c.isascii() and c.isalpha() for c in rd[j])
                     if a and float(b) >= (cf[j] - 0.02 if has_a else cf[j] + 0.005):
                         if "," in rd[j] and "." in a and rd[j].replace(",", ".") == a:
                             continue
                         if "¥" in rd[j] and "¥" not in a and len(a) == len(rd[j]):
                             continue
-                        rd[j] = a; cf[j] = float(b); who[j] = "code"
+                        rd[j] = a; cf[j] = float(b); who[j] = "code"; raw_cur[j] = rw_c
                 if span_jobs:
                     by_line = {}
                     for (j, a_i, b_i, sub_s, probs_s, _), c_txt, c_cf in zip(span_jobs, ct[n_full:], cc[n_full:]):
@@ -1094,8 +1429,47 @@ class OcrPlus:
                         rd[j] = s_cur
                         who[j] = "code"
             self.t[5] += time.time() - t_c
-        out = [{"box": [[round(float(v), 1) for v in p] for p in Q[keep[k]]], "text": r, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3), "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())], "check": bool(c < self.flag_conf or differ(r, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5), "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(r, b)), "sim": sv, "min_conf": m, "diff": diff_spans(r, b, tr), "vert": vert[k]} for k, r, c, b, po, wh, m, sv in zip(good, rd, cf, r2, pok, who, mc, sm) if r]
-        info["dropped"] = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
+        out = []
+        det_icons = []
+        G_st, R_st = st.get("G"), st.get("R")
+        for k in range(len(cs)):
+            if not bad[k] or vert[k] or cs[k].shape[1] > 240 or not len(IC[k]):
+                continue
+            qb_b = Q[keep[k]]
+            bw_b = float(qb_b[:, 0].max() - qb_b[:, 0].min())
+            bh_b = float(qb_b[:, 1].max() - qb_b[:, 1].min())
+            if bh_b < 10.0 or not (0.35 <= bw_b / max(bh_b, 1.0) <= 6.5):
+                continue
+            if G_st is not None and R_st is not None and not _crop_has_real_contrast(G_st, R_st[keep[k]], 48.0):
+                continue
+            sp_b = _extract_icon_spans(cs[k], IC[k])
+            if sp_b and sum(px1 - px0 for px0, px1, _, _ in sp_b) >= 0.50 * cs[k].shape[1]:
+                pk_b = max(pk for _, _, pk, _ in sp_b)
+                if pk_b >= 0.92:
+                    det_icons.append({"box": [[round(float(v), 1) for v in p] for p in qb_b], "p_icon": round(pk_b, 3)})
+
+        dropped_boxes = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
+        for k, rw_u, r, c, b, po, wh, m, sv in zip(good, raw_cur, rd, cf, r2, pok, who, mc, sm):
+            qb_line = [[round(float(v), 1) for v in p] for p in Q[keep[k]]]
+            kind_ic, txt_u, has_unk, unk_sp, p_ic = resolve_icon_line(
+                r, rw_u, cs[k], IC[k], is_hand=bool(EX[k, 0] >= self.p_hand), chk=self.chk
+            )
+            if kind_ic == "icon_only":
+                det_icons.append({"box": qb_line, "p_icon": round(float(p_ic), 3)})
+                dropped_boxes.append(qb_line)
+                continue
+            if not txt_u:
+                continue
+            out.append({
+                "box": qb_line, "text": txt_u, "conf": round(float(c), 3), "p_text": round(float(1 - P[k, 2]), 3),
+                "src": "det", "kind": "手書き" if EX[k, 0] >= self.p_hand else "印字",
+                "script": ("日本語", "英数字", "その他")[int(EX[k, 1:].argmax())],
+                "check": bool(c < self.flag_conf or differ(txt_u, b, sv) or EX[k, 0] >= self.p_hand or EX[k, 3] >= 0.5 or has_unk),
+                "has_unknown": has_unk, "unknown_spans": unk_sp,
+                "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(txt_u, b)), "sim": sv, "min_conf": m, "diff": diff_spans(txt_u, b, tr), "vert": vert[k],
+            })
+        info["dropped"] = dropped_boxes
+        all_icons = det_icons + rec_icons
         if fseal is not None and "seals" not in info:
             info["seals"], info["t_seal"] = fseal.result()
         elif st.get("seal_fn") is not None and "seals" not in info:
@@ -1104,6 +1478,8 @@ class OcrPlus:
         all_out = out + rec
         if info.get("seals"):
             all_out = _filter_seal_noise_lines(all_out, info["seals"])
+            all_icons = _filter_seal_overlap_items(all_icons, info["seals"])
+        info["icons"] = _filter_line_overlap_icons(all_icons, all_out)
         try:
             from page_pool import reading_order, rot_pts
             rot_k = (1 if st.get("side") else 0) + (2 if st.get("up") else 0)
@@ -1123,6 +1499,40 @@ class OcrPlus:
         info = {} if info is None else info
         st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False, det_limit=det_limit, seal_bgr=seal_bgr, work_g_ready=work_g_ready)
         return self._run_stage2(st, info)
+
+
+def _filter_line_overlap_icons(icons, lines):
+    """確定テキスト行と重複するアイコン単独誤検出候補を除外する。"""
+    if not icons or not lines:
+        return icons
+    l_boxes = []
+    for o in lines:
+        if not (o.get("text") or "").strip():
+            continue
+        q = o.get("box")
+        if not q or len(q) < 4:
+            continue
+        xs = [float(p[0]) for p in q]
+        ys = [float(p[1]) for p in q]
+        lx0, ly0, lx1, ly1 = min(xs), min(ys), max(xs), max(ys)
+        l_boxes.append((lx0, ly0, lx1, ly1, max(1.0, (lx1 - lx0) * (ly1 - ly0))))
+    if not l_boxes:
+        return icons
+    kept = []
+    for ic in icons:
+        q = ic.get("box")
+        if not q or len(q) < 4:
+            continue
+        xs = [float(p[0]) for p in q]
+        ys = [float(p[1]) for p in q]
+        ix0, iy0, ix1, iy1 = min(xs), min(ys), max(xs), max(ys)
+        ia = max(1.0, (ix1 - ix0) * (iy1 - iy0))
+        if not any(
+            (max(0.0, min(ix1, lx1) - max(ix0, lx0)) * max(0.0, min(iy1, ly1) - max(iy0, ly0))) / min(ia, la) >= 0.55
+            for lx0, ly0, lx1, ly1, la in l_boxes
+        ):
+            kept.append(ic)
+    return kept
 
 
 def _is_red_decoy_crop(crop_bgr):

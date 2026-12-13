@@ -570,8 +570,106 @@ pub fn median_blur_rgb(src: &RgbImage, ksize: usize) -> RgbImage {
     RgbImage { w, h, data: out }
 }
 
+fn erode_rgb_3x3(src: &RgbImage) -> RgbImage {
+    let w = src.w;
+    let h = src.h;
+    let mut out = vec![0u8; w * h * 3];
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h.saturating_sub(1));
+        for x in 0..w {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w.saturating_sub(1));
+            for c in 0..3 {
+                let mut mn = 255u8;
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        mn = mn.min(src.data[(yy * w + xx) * 3 + c]);
+                    }
+                }
+                out[(y * w + x) * 3 + c] = mn;
+            }
+        }
+    }
+    RgbImage { w, h, data: out }
+}
+
+fn dilate_rgb_3x3(src: &RgbImage) -> RgbImage {
+    let w = src.w;
+    let h = src.h;
+    let mut out = vec![0u8; w * h * 3];
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h.saturating_sub(1));
+        for x in 0..w {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w.saturating_sub(1));
+            for c in 0..3 {
+                let mut mx = 0u8;
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        mx = mx.max(src.data[(yy * w + xx) * 3 + c]);
+                    }
+                }
+                out[(y * w + x) * 3 + c] = mx;
+            }
+        }
+    }
+    RgbImage { w, h, data: out }
+}
+
+fn resize_bilinear_rgb_roi(
+    src: &RgbImage,
+    dst_w: usize,
+    dst_h: usize,
+    fx0: usize,
+    fy0: usize,
+    fx1: usize,
+    fy1: usize,
+) -> RgbImage {
+    let rw = fx1.saturating_sub(fx0);
+    let rh = fy1.saturating_sub(fy0);
+    if rw == 0 || rh == 0 || src.w == 0 || src.h == 0 {
+        return RgbImage { w: rw, h: rh, data: Vec::new() };
+    }
+    let sx = src.w as f64 / dst_w.max(1) as f64;
+    let sy = src.h as f64 / dst_h.max(1) as f64;
+    let mut xs = Vec::with_capacity(rw);
+    for dx in fx0..fx1 {
+        let fx = (dx as f64 + 0.5) * sx - 0.5;
+        let x0 = fx.floor() as i32;
+        let wx = (fx - x0 as f64) as f32;
+        xs.push((
+            clamp_i(x0, 0, src.w as i32 - 1),
+            clamp_i(x0 + 1, 0, src.w as i32 - 1),
+            1.0 - wx,
+            wx,
+        ));
+    }
+    let mut out = vec![0u8; rw * rh * 3];
+    for (ry, dy) in (fy0..fy1).enumerate() {
+        let fy = (dy as f64 + 0.5) * sy - 0.5;
+        let y0 = fy.floor() as i32;
+        let wy = (fy - y0 as f64) as f32;
+        let wy0 = 1.0 - wy;
+        let iy0 = clamp_i(y0, 0, src.h as i32 - 1);
+        let iy1 = clamp_i(y0 + 1, 0, src.h as i32 - 1);
+        let r0 = &src.data[iy0 * src.w * 3..(iy0 + 1) * src.w * 3];
+        let r1 = &src.data[iy1 * src.w * 3..(iy1 + 1) * src.w * 3];
+        let orow = &mut out[ry * rw * 3..(ry + 1) * rw * 3];
+        for (rx, &(ix0, ix1, w0, w1)) in xs.iter().enumerate() {
+            for c in 0..3 {
+                let v0 = r0[ix0 * 3 + c] as f32 * w0 + r0[ix1 * 3 + c] as f32 * w1;
+                let v1 = r1[ix0 * 3 + c] as f32 * w0 + r1[ix1 * 3 + c] as f32 * w1;
+                orow[rx * 3 + c] = (v0 * wy0 + v1 * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    RgbImage { w: rw, h: rh, data: out }
+}
+
 /// Exact port of ocr_pipe.ocr_to_gray(bgr, pol) operating on RGB image,
-/// including highlighter transmission and DPI-invariant isoluminant color contrast restoration.
+/// including dark-ink-gated highlighter transmission and step-edge-immune chromatic stroke contrast.
 pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
     let mut y = rgb.to_gray();
     let h = y.h;
@@ -582,16 +680,28 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
 
     let sm = resize_area_rgb(rgb, (w / 8).max(16), (h / 8).max(16));
     let total_sm = sm.w * sm.h;
-    let mut hit = 0usize;
+    let mut sat_cnt_24 = 0usize;
+    let mut sm_sat_28 = vec![0u8; total_sm];
     let mut hl_cand = vec![0u8; total_sm];
+    let mut dark_achrom = vec![0u8; total_sm];
+    let mut white_bg = vec![0u8; total_sm];
     let mut hl_cnt = 0usize;
     for (idx, px) in sm.data.chunks_exact(3).enumerate() {
         let mx = px[0].max(px[1]).max(px[2]) as i16;
         let mn = px[0].min(px[1]).min(px[2]) as i16;
         let sat = mx - mn;
         let lum = ((4899u32 * px[0] as u32 + 9617u32 * px[1] as u32 + 1868u32 * px[2] as u32 + 8192) >> 14) as i16;
-        if sat > 40 && lum < 212 {
-            hit += 1;
+        if sat >= 24 {
+            sat_cnt_24 += 1;
+        }
+        if sat >= 28 {
+            sm_sat_28[idx] = 255;
+        }
+        if mx < 105 && sat < 42 {
+            dark_achrom[idx] = 1;
+        }
+        if mn >= 225 && sat < 20 {
+            white_bg[idx] = 1;
         }
         if mx >= 170 && sat >= 48 && lum >= 95 {
             hl_cand[idx] = 255;
@@ -599,19 +709,35 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         }
     }
 
-    // (1) Multi-color highlighter band local transmission
+    // (1) Dark-ink-gated highlighter band local transmission
     if hl_cnt >= 12 {
         let hl_cl = morph_close_bin(&hl_cand, sm.w, sm.h, 7, 3);
         let (n_hl, lab_hl, st_hl) = connected_components_8(&hl_cl, sm.w, sm.h);
         let mut valid_hl = vec![0u8; total_sm];
         let mut any_hl = false;
         for k in 1..n_hl {
-            let [_, _, hw, hh, harea] = st_hl[k];
+            let [hx, hy, hw, hh, harea] = st_hl[k];
             if harea >= 14 && (hw as f32) >= 1.45 * (hh.max(1) as f32) {
-                any_hl = true;
-                for (i, &l) in lab_hl.iter().enumerate() {
-                    if l == k as i32 {
-                        valid_hl[i] = 255;
+                let x0 = (hx.max(0) as usize).min(sm.w);
+                let y0 = (hy.max(0) as usize).min(sm.h);
+                let x1 = ((hx + hw).max(0) as usize).min(sm.w);
+                let y1 = ((hy + hh).max(0) as usize).min(sm.h);
+                let area_bb = ((x1 - x0) * (y1 - y0)).max(1);
+                let mut d_cnt = 0usize;
+                let mut w_cnt = 0usize;
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        let ii = yy * sm.w + xx;
+                        d_cnt += dark_achrom[ii] as usize;
+                        w_cnt += white_bg[ii] as usize;
+                    }
+                }
+                if (d_cnt as f32 / area_bb as f32) >= 0.025 && (w_cnt as f32 / area_bb as f32) < 0.45 {
+                    any_hl = true;
+                    for (i, &l) in lab_hl.iter().enumerate() {
+                        if l == k as i32 {
+                            valid_hl[i] = 255;
+                        }
                     }
                 }
             }
@@ -638,28 +764,35 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
         }
     }
 
-    if (hit as f64) / (total_sm.max(1) as f64) < 0.0025 {
+    if sat_cnt_24 < 4 {
         return y;
     }
 
-    // (2) DPI-invariant, dark-ROI bounded isoluminant color contrast restoration
-    let f_bg = (440.0f32 / (h.max(w).max(1) as f32)).min(0.35);
+    // (2) Step-edge-immune 3x3 chromatic envelope stroke contrast restoration
+    let f_bg = (320.0f32 / (h.max(w).max(1) as f32)).min(0.22);
     let bw_s = ((w as f32 * f_bg).round() as usize).max(16);
     let bh_s = ((h as f32 * f_bg).round() as usize).max(16);
     let bg_small = resize_area_rgb(rgb, bw_s, bh_s);
     let bg_s = median_blur_rgb(&bg_small, 7);
+    let bg_lo_s = erode_rgb_3x3(&bg_s);
+    let bg_hi_s = dilate_rgb_3x3(&bg_s);
+
     let mut min_bx = bw_s;
     let mut min_by = bh_s;
     let mut max_bx = 0usize;
     let mut max_by = 0usize;
     for sy in 0..bh_s {
+        let sm_y_nn = (sy * sm.h / bh_s).min(sm.h - 1);
         for sx in 0..bw_s {
+            let sm_x_nn = (sx * sm.w / bw_s).min(sm.w - 1);
             let idx = (sy * bw_s + sx) * 3;
             let br = bg_s.data[idx] as i32;
             let bg_ = bg_s.data[idx + 1] as i32;
             let bb = bg_s.data[idx + 2] as i32;
             let by_s = (4899 * br + 9617 * bg_ + 1868 * bb + 8192) >> 14;
-            if by_s < 218 {
+            let h_mx = bg_hi_s.data[idx].max(bg_hi_s.data[idx + 1]).max(bg_hi_s.data[idx + 2]) as i32;
+            let l_mn = bg_lo_s.data[idx].min(bg_lo_s.data[idx + 1]).min(bg_lo_s.data[idx + 2]) as i32;
+            if sm_sat_28[sm_y_nn * sm.w + sm_x_nn] > 0 || by_s < 225 || (h_mx - l_mn) >= 24 {
                 min_bx = min_bx.min(sx);
                 min_by = min_by.min(sy);
                 max_bx = max_bx.max(sx + 1);
@@ -678,30 +811,79 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
     let fy0 = by0 * h / bh_s;
     let fx1 = ((bx1 * w + bw_s - 1) / bw_s).min(w);
     let fy1 = ((by1 * h + bh_s - 1) / bh_s).min(h);
-    let bg = resize_bilinear_rgb(&bg_s, w, h);
+    let rw = fx1.saturating_sub(fx0);
+    let rh = fy1.saturating_sub(fy0);
+    if rw == 0 || rh == 0 {
+        return y;
+    }
+
+    let bg_roi = resize_bilinear_rgb_roi(&bg_s, w, h, fx0, fy0, fx1, fy1);
+    let lo_roi = resize_bilinear_rgb_roi(&bg_lo_s, w, h, fx0, fy0, fx1, fy1);
+    let hi_roi = resize_bilinear_rgb_roi(&bg_hi_s, w, h, fx0, fy0, fx1, fy1);
+
+    let mut dark_ink_roi = vec![0u8; rw * rh];
+    for ry in 0..rh {
+        let yy = fy0 + ry;
+        for rx in 0..rw {
+            let xx = fx0 + rx;
+            let i = (yy * w + xx) * 3;
+            let r = rgb.data[i];
+            let g_c = rgb.data[i + 1];
+            let b = rgb.data[i + 2];
+            let mx_c = r.max(g_c).max(b);
+            let mn_c = r.min(g_c).min(b);
+            if mx_c < 105 && (mx_c - mn_c) < 42 {
+                dark_ink_roi[ry * rw + rx] = 255;
+            }
+        }
+    }
+    let near_dark = dilate_rect_bin(&dark_ink_roi, rw, rh, 55, 33);
+
     let mut out = y.data.clone();
     let mut any_cond = false;
-    for yy in fy0..fy1 {
-        let row_off = yy * w;
-        for xx in fx0..fx1 {
-            let i = row_off + xx;
-            let yi = y.data[i] as i16;
-            let br = bg.data[i * 3] as i16;
-            let bg_ = bg.data[i * 3 + 1] as i16;
-            let bb = bg.data[i * 3 + 2] as i16;
-            let by = ((4899i32 * br as i32 + 9617i32 * bg_ as i32 + 1868i32 * bb as i32 + 8192) >> 14) as i16;
+    for ry in 0..rh {
+        let yy = fy0 + ry;
+        for rx in 0..rw {
+            let xx = fx0 + rx;
+            let i_full = yy * w + xx;
+            let i_roi = ry * rw + rx;
+            let p_full = &rgb.data[i_full * 3..i_full * 3 + 3];
+            let p_bg = &bg_roi.data[i_roi * 3..i_roi * 3 + 3];
+            let p_lo = &lo_roi.data[i_roi * 3..i_roi * 3 + 3];
+            let p_hi = &hi_roi.data[i_roi * 3..i_roi * 3 + 3];
+
+            let by = ((4899i32 * p_bg[0] as i32 + 9617i32 * p_bg[1] as i32 + 1868i32 * p_bg[2] as i32 + 8192) >> 14) as i16;
+            let yi = y.data[i_full] as i16;
             let dy = (yi - by).abs();
-            let drgb = (rgb.data[i * 3] as i16 - br)
-                .abs()
-                .max((rgb.data[i * 3 + 1] as i16 - bg_).abs())
-                .max((rgb.data[i * 3 + 2] as i16 - bb).abs());
-            if by < 212 && dy <= 30 && drgb >= 65 {
+
+            let mut d_chr = 0i16;
+            let mut d_chr_min = i16::MAX;
+            for c in 0..3 {
+                let da = p_full[c].saturating_sub(p_hi[c]);
+                let db = p_lo[c].saturating_sub(p_full[c]);
+                let dv = da.max(db) as i16;
+                d_chr = d_chr.max(dv);
+                d_chr_min = d_chr_min.min(dv);
+            }
+            let mn_px = p_full[0].min(p_full[1]).min(p_full[2]) as i16;
+            let sat_px = p_full[0].max(p_full[1]).max(p_full[2]) as i16 - mn_px;
+            let sat_bg = p_bg[0].max(p_bg[1]).max(p_bg[2]) as i16
+                - p_bg[0].min(p_bg[1]).min(p_bg[2]) as i16;
+            let is_chroma = sat_px.max(sat_bg) >= 22 && (d_chr - d_chr_min) >= 14;
+            let seal_guard = near_dark[i_roi] > 0 && by >= 195 && (p_full[0] as i16 - p_full[1] as i16) >= 18;
+            let cond_iso = dy < 52 && d_chr >= 32 && (d_chr + 8) > dy;
+            let cond_warm_cyan = by >= 190
+                && yi < by
+                && (p_full[1] as i16 - mn_px) >= 40
+                && dy < 145
+                && d_chr >= 90
+                && d_chr >= dy + 32;
+            if (cond_iso || cond_warm_cyan) && is_chroma && !seal_guard {
                 any_cond = true;
-                let extra = drgb - dy * 2 - 24;
-                out[i] = if yi > by + 12 {
-                    (yi + extra).min(255) as u8
+                out[i_full] = if yi > by + 10 {
+                    (yi + d_chr).min(255) as u8
                 } else {
-                    (yi - extra).max(0) as u8
+                    (by - ((d_chr * 11) >> 3)).max(0) as u8
                 };
             }
         }
@@ -1332,6 +1514,235 @@ pub fn copy_make_border_replicate(src: &GrayImage, top: usize, bot: usize, left:
         }
     }
     GrayImage { w: nw, h: nh, data: out }
+}
+
+pub fn copy_make_border_replicate_rgb(src: &RgbImage, top: usize, bot: usize, left: usize, right: usize) -> RgbImage {
+    let nw = src.w + left + right;
+    let nh = src.h + top + bot;
+    let mut out = vec![0u8; nw * nh * 3];
+    for y in 0..nh {
+        let sy = clamp_i(y as i32 - top as i32, 0, src.h as i32 - 1);
+        for x in 0..nw {
+            let sx = clamp_i(x as i32 - left as i32, 0, src.w as i32 - 1);
+            let s = (sy * src.w + sx) * 3;
+            let d = (y * nw + x) * 3;
+            out[d..d + 3].copy_from_slice(&src.data[s..s + 3]);
+        }
+    }
+    RgbImage { w: nw, h: nh, data: out }
+}
+
+/// Exact port of ocr_pipe.project_color_crop_u8: returns (projected_u8_or_None, trim_v, skip_empty).
+pub fn project_color_crop_u8(rgb_crop: &RgbImage, gray_crop: &GrayImage, pol: &str) -> (Option<GrayImage>, bool, bool) {
+    let h = gray_crop.h;
+    let w = gray_crop.w;
+    if pol != "color" || rgb_crop.w != w || rgb_crop.h != h || h < 6 || w < 6 {
+        return (Some(polar(gray_crop, pol)), median_u8(&gray_crop.data) < 165.0, false);
+    }
+    let n_px = w * h;
+    let sat_cnt = rgb_crop
+        .data
+        .chunks_exact(3)
+        .filter(|px| px[0].max(px[1]).max(px[2]) - px[0].min(px[1]).min(px[2]) >= 28)
+        .count();
+    if (sat_cnt as f32 / n_px.max(1) as f32) < 0.02 {
+        return (Some(polar(gray_crop, pol)), median_u8(&gray_crop.data) < 165.0, false);
+    }
+
+    let iy0 = (h as f64 * 0.16).round() as usize;
+    let iy1 = ((h as f64 * 0.84).round() as usize).max(iy0 + 1).min(h);
+    let (ix0, ix1) = if w >= 20 {
+        let x0 = (w as f64 * 0.04).round() as usize;
+        (x0, ((w as f64 * 0.96).round() as usize).max(x0 + 1).min(w))
+    } else {
+        (0, w)
+    };
+    let mut core: Vec<[f32; 3]> = Vec::with_capacity((iy1 - iy0) * (ix1 - ix0));
+    let mut core_bins: Vec<usize> = Vec::with_capacity((iy1 - iy0) * (ix1 - ix0));
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            let p = &rgb_crop.data[(y * w + x) * 3..];
+            core.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+            let bin = (p[0] as usize >> 4) + ((p[1] as usize >> 4) << 4) + ((p[2] as usize >> 4) << 8);
+            core_bins.push(bin);
+        }
+    }
+    if core.len() < 8 {
+        return (Some(polar(gray_crop, pol)), median_u8(&gray_crop.data) < 165.0, false);
+    }
+
+    let mut hist = [0u32; 4096];
+    for &b in &core_bins {
+        hist[b] += 1;
+    }
+    let top_bin = hist
+        .iter()
+        .enumerate()
+        .max_by_key(|&(_, &c)| c)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let mut m0 = [Vec::new(), Vec::new(), Vec::new()];
+    for (px, &b) in core.iter().zip(core_bins.iter()) {
+        if b == top_bin {
+            m0[0].push(px[0]);
+            m0[1].push(px[1]);
+            m0[2].push(px[2]);
+        }
+    }
+    let c_bg0 = [median_f32(&m0[0]), median_f32(&m0[1]), median_f32(&m0[2])];
+    let d0: Vec<f32> = core
+        .iter()
+        .map(|px| {
+            let dr = px[0] - c_bg0[0];
+            let dg = px[1] - c_bg0[1];
+            let db = px[2] - c_bg0[2];
+            (dr * dr + dg * dg + db * db).sqrt()
+        })
+        .collect();
+    let mut in_bg = [Vec::new(), Vec::new(), Vec::new()];
+    for (px, &dist) in core.iter().zip(d0.iter()) {
+        if dist <= 26.0 {
+            in_bg[0].push(px[0]);
+            in_bg[1].push(px[1]);
+            in_bg[2].push(px[2]);
+        }
+    }
+    let c_bg = if in_bg[0].len() >= 8 {
+        [median_f32(&in_bg[0]), median_f32(&in_bg[1]), median_f32(&in_bg[2])]
+    } else {
+        c_bg0
+    };
+
+    let bg_lum = 0.299 * c_bg[0] + 0.587 * c_bg[1] + 0.114 * c_bg[2];
+    let bg_sat = c_bg[0].max(c_bg[1]).max(c_bg[2]) - c_bg[0].min(c_bg[1]).min(c_bg[2]);
+    let dark_neutral_cnt = core
+        .iter()
+        .filter(|px| {
+            let mx = px[0].max(px[1]).max(px[2]);
+            let mn = px[0].min(px[1]).min(px[2]);
+            mx < 105.0 && (mx - mn) < 40.0
+        })
+        .count();
+    if bg_lum >= 180.0 && (dark_neutral_cnt as f32 / core.len() as f32) >= 0.018 {
+        if bg_sat >= 35.0 {
+            let max_ch = GrayImage {
+                w,
+                h,
+                data: rgb_crop
+                    .data
+                    .chunks_exact(3)
+                    .map(|p| p[0].max(p[1]).max(p[2]))
+                    .collect(),
+            };
+            return (Some(polar(&max_ch, pol)), false, false);
+        }
+        return (Some(polar(gray_crop, pol)), false, false);
+    }
+
+    let fg_thr = quantile_f32(&d0, 0.88).max(28.0);
+    let mut fg_c = [Vec::new(), Vec::new(), Vec::new()];
+    for (px, &dist) in core.iter().zip(d0.iter()) {
+        if dist >= fg_thr {
+            fg_c[0].push(px[0]);
+            fg_c[1].push(px[1]);
+            fg_c[2].push(px[2]);
+        }
+    }
+    if fg_c[0].len() < 6 {
+        if bg_sat >= 35.0 || bg_lum < 180.0 {
+            return (None, false, true);
+        }
+        return (Some(polar(gray_crop, pol)), false, false);
+    }
+    let c_fg = [median_f32(&fg_c[0]), median_f32(&fg_c[1]), median_f32(&fg_c[2])];
+    let vec = [c_fg[0] - c_bg[0], c_fg[1] - c_bg[1], c_fg[2] - c_bg[2]];
+    let dist = (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]).sqrt();
+    if dist < 26.0 {
+        if bg_sat >= 35.0 || bg_lum < 180.0 {
+            return (None, false, true);
+        }
+        return (Some(polar(gray_crop, pol)), false, false);
+    }
+
+    let u = [vec[0] / dist, vec[1] / dist, vec[2] / dist];
+    let mut lin_data = Vec::with_capacity(n_px);
+    for px in rgb_crop.data.chunks_exact(3) {
+        let proj = (((px[0] as f32 - c_bg[0]) * u[0]
+            + (px[1] as f32 - c_bg[1]) * u[1]
+            + (px[2] as f32 - c_bg[2]) * u[2])
+            / dist)
+            .clamp(-0.08, 1.08);
+        lin_data.push((248.0 - proj * 224.0).clamp(0.0, 255.0) as u8);
+    }
+
+    let mb = ((0.11 * h as f32).round() as usize).max(2).min(h / 3);
+    let mb_x = ((0.11 * h as f32).round() as usize).max(2).min(w / 4);
+    if mb > 0 && mb_x > 0 && h > 2 * mb && w > 2 * mb_x {
+        let bmask: Vec<u8> = lin_data.iter().map(|&v| u8::from(v < 185)).collect();
+        let (n_cc, lab, st) = connected_components_8(&bmask, w, h);
+        if n_cc > 1 {
+            let mut in_cnt = vec![0i32; n_cc];
+            let mut edge_mask = vec![false; n_cc];
+            for x in 0..w {
+                edge_mask[lab[x] as usize] = true;
+                edge_mask[lab[(h - 1) * w + x] as usize] = true;
+            }
+            for y in 0..h {
+                edge_mask[lab[y * w] as usize] = true;
+                edge_mask[lab[y * w + (w - 1)] as usize] = true;
+            }
+            for y in mb..(h - mb) {
+                for x in mb_x..(w - mb_x) {
+                    let cid = lab[y * w + x] as usize;
+                    if cid > 0 {
+                        in_cnt[cid] += 1;
+                    }
+                }
+            }
+            let min_lr = max(4, (0.45 * h as f32) as usize);
+            let min_tb = max(6, (0.28 * w as f32) as usize);
+            let mut erase = vec![false; n_cc];
+            for cid in 1..n_cc {
+                let area_c = st[cid][4];
+                if area_c <= 0 || !edge_mask[cid] {
+                    continue;
+                }
+                let in_c = in_cnt[cid];
+                if in_c == 0 {
+                    erase[cid] = true;
+                } else if (in_c as f32) < 0.35 * (area_c as f32) {
+                    let c_id = cid as i32;
+                    let lft_rows = (0..h).filter(|&yy| (0..mb_x).any(|xx| lab[yy * w + xx] == c_id)).count();
+                    let rgt_rows = (0..h).filter(|&yy| ((w - mb_x)..w).any(|xx| lab[yy * w + xx] == c_id)).count();
+                    let top_cols = (0..w).filter(|&xx| (0..mb).any(|yy| lab[yy * w + xx] == c_id)).count();
+                    let bot_cols = (0..w).filter(|&xx| ((h - mb)..h).any(|yy| lab[yy * w + xx] == c_id)).count();
+                    if lft_rows.max(rgt_rows) >= min_lr || top_cols.max(bot_cols) >= min_tb {
+                        erase[cid] = true;
+                    }
+                }
+            }
+            for (v, &cid) in lin_data.iter_mut().zip(lab.iter()) {
+                if cid > 0 && erase[cid as usize] {
+                    *v = 248;
+                }
+            }
+        }
+    }
+
+    let mut inner_vals = Vec::with_capacity((iy1 - iy0) * (ix1 - ix0));
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            inner_vals.push(lin_data[y * w + x] as f32);
+        }
+    }
+    if inner_vals.is_empty() || (quantile_f32(&inner_vals, 0.96) - quantile_f32(&inner_vals, 0.04)) < 38.0 {
+        return (None, false, true);
+    }
+    (
+        Some(GrayImage { w, h, data: lin_data }),
+        bg_lum < 165.0 || bg_sat >= 35.0,
+        false,
+    )
 }
 
 pub fn copy_make_border_const(src: &GrayImage, top: usize, bot: usize, left: usize, right: usize, val: u8) -> GrayImage {
@@ -2178,8 +2589,15 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
 
     // (1) 1-bit Bilevel FAX scanline 1px dropout bridge
     let non_bg_cnt = g.data.iter().filter(|&&v| v < 238).count();
-    let mid_cnt = if non_bg_cnt > 0 { g.data.iter().filter(|&&v| v > 24 && v < 231).count() } else { 0 };
-    if non_bg_cnt > 0 && (mid_cnt as f32 / n_px as f32) <= 0.015 && (mid_cnt as f32 / non_bg_cnt as f32) <= 0.12 {
+    let mid_cnt = if non_bg_cnt > 0 {
+        g.data.iter().filter(|&&v| v > 24 && v < 231).count()
+    } else {
+        0
+    };
+    if non_bg_cnt > 0
+        && (mid_cnt as f32 / n_px as f32) <= 0.015
+        && (mid_cnt as f32 / non_bg_cnt as f32) <= 0.12
+    {
         let dark_cnt = g.data.iter().filter(|&&v| v <= 128).count();
         let dark_frac = dark_cnt as f32 / n_px as f32;
         if (0.002..=0.25).contains(&dark_frac) {
@@ -2242,9 +2660,37 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
         let p10 = quantile_f32(&core_e, 0.10);
         let p90 = quantile_f32(&core_e, 0.90);
         if p90 >= 208.0 && (45.0..=136.0).contains(&p10) && (p90 - p10) >= 75.0 {
-            let bg_full = resize_bilinear_u8(&env_s, w, h);
-            for (p, &b_v) in out.data.iter_mut().zip(bg_full.data.iter()) {
-                *p = ((*p as f32) * 246.0 / (b_v as f32).max(45.0)).round().clamp(0.0, 255.0) as u8;
+            let mid_env = core_e
+                .iter()
+                .filter(|&&v| v > p10 + 22.0 && v < p90 - 22.0)
+                .count() as f32
+                / core_e.len().max(1) as f32;
+            let mut dark_sat_ok = true;
+            if let Some(rgb) = rgb_opt.filter(|r| r.w == w && r.h == h) {
+                let cs_e = resize_area_rgb(rgb, ew, eh);
+                let mut dark_sat_sum = 0.0f32;
+                let mut dark_cnt = 0usize;
+                for y in ey0..ey1 {
+                    for x in ex0..ex1 {
+                        if env_s.data[y * ew + x] as f32 <= p10 + 16.0 {
+                            let idx = (y * ew + x) * 3;
+                            let r = cs_e.data[idx] as f32;
+                            let gv = cs_e.data[idx + 1] as f32;
+                            let b = cs_e.data[idx + 2] as f32;
+                            dark_sat_sum += r.max(gv).max(b) - r.min(gv).min(b);
+                            dark_cnt += 1;
+                        }
+                    }
+                }
+                if dark_cnt > 0 && (dark_sat_sum / dark_cnt as f32) >= 30.0 {
+                    dark_sat_ok = false;
+                }
+            }
+            if mid_env >= 0.20 && dark_sat_ok {
+                let bg_full = resize_bilinear_u8(&env_s, w, h);
+                for (p, &b_v) in out.data.iter_mut().zip(bg_full.data.iter()) {
+                    *p = ((*p as f32) * 246.0 / (b_v as f32).max(45.0)).round().clamp(0.0, 255.0) as u8;
+                }
             }
         }
     }

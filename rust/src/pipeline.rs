@@ -5,14 +5,18 @@ use crate::det::{
 };
 use crate::imgproc::{
     adaptive_threshold_mean_inv, connected_components_8, dilate_rect_bin, fill_convex_or_poly,
-    median_f32, morph_open_bin, prepare_active_view, resize_area_u8,
-    rot180_u8, rot90_u8, GrayImage, RgbImage,
+    median_f32, morph_open_bin, prepare_active_view, resize_area_u8, rot180_u8, rot90_rgb,
+    rot90_u8, GrayImage, RgbImage,
 };
 use crate::ort_api::{OrtRuntime, Session};
 use crate::profile::{load_profile, resolve_model_path, Profile};
-use crate::reader::{crop, crop_restack, fix_vertical, is_tall, CTCRescorer, CodeSpecialist, LineChecker, LineReader};
+use crate::reader::{
+    crop_restack_with_rgb, crop_with_rgb, extract_icon_spans, fix_vertical, is_tall,
+    resolve_icon_line, CTCRescorer, CodeSpecialist, IconResolveResult, LineChecker, LineReader,
+};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "table")]
@@ -25,9 +29,16 @@ use crate::seal::{SealJson, SealPlus};
 #[cfg(feature = "table")]
 use crate::det::quad_center;
 #[cfg(feature = "table")]
-use crate::imgproc::{resize_bicubic_u8, rot90_rgb};
+use crate::imgproc::{resize_bicubic_rgb, resize_bicubic_u8};
 #[cfg(feature = "table")]
 use crate::table::{finish_tables, rot_pts_flat, TableFinder};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IconJson {
+    #[serde(rename = "box")]
+    pub box_quad: Quad,
+    pub p_icon: f32,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LineJson {
@@ -40,6 +51,8 @@ pub struct LineJson {
     pub kind: &'static str,
     pub script: &'static str,
     pub check: bool,
+    pub has_unknown: bool,
+    pub unknown_spans: Vec<[usize; 2]>,
     pub p_ok: Option<f32>,
     pub reader: &'static str,
     pub agree: Option<bool>,
@@ -56,6 +69,7 @@ pub struct PageResultJson {
     pub w: usize,
     pub h: usize,
     pub lines: Vec<LineJson>,
+    pub icons: Vec<IconJson>,
     pub side: bool,
     pub up: bool,
     pub profile: String,
@@ -107,6 +121,44 @@ fn rel_str(ocr_dir: &Path, p: &Path) -> String {
         .replace('\\', "/")
 }
 
+fn filter_line_overlap_icons(icons: Vec<IconJson>, lines: &[LineJson]) -> Vec<IconJson> {
+    if icons.is_empty() || lines.is_empty() {
+        return icons;
+    }
+    let l_boxes: Vec<[f32; 5]> = lines
+        .iter()
+        .filter(|o| !o.text.trim().is_empty())
+        .map(|o| {
+            let lx0 = o.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let ly0 = o.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+            let lx1 = o.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            let ly1 = o.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            let la = ((lx1 - lx0) * (ly1 - ly0)).max(1.0);
+            [lx0, ly0, lx1, ly1, la]
+        })
+        .collect();
+    if l_boxes.is_empty() {
+        return icons;
+    }
+    let mut kept = Vec::with_capacity(icons.len());
+    for ic in icons {
+        let ix0 = ic.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let iy0 = ic.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let ix1 = ic.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let iy1 = ic.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let ia = ((ix1 - ix0) * (iy1 - iy0)).max(1.0);
+        let hit = l_boxes.iter().any(|&[lx0, ly0, lx1, ly1, la]| {
+            let iw = (ix1.min(lx1) - ix0.max(lx0)).max(0.0);
+            let ih = (iy1.min(ly1) - iy0.max(ly0)).max(0.0);
+            (iw * ih) / ia.min(la) >= 0.55
+        });
+        if !hit {
+            kept.push(ic);
+        }
+    }
+    kept
+}
+
 #[cfg(feature = "seal")]
 fn filter_seal_noise_lines(lines: Vec<LineJson>, seals: &[SealJson]) -> Vec<LineJson> {
     let sure_boxes: Vec<[f32; 4]> = seals
@@ -135,6 +187,37 @@ fn filter_seal_noise_lines(lines: Vec<LineJson>, seals: &[SealJson]) -> Vec<Line
             }
         }
         kept.push(o);
+    }
+    kept
+}
+
+#[cfg(feature = "seal")]
+fn filter_seal_overlap_icons(icons: Vec<IconJson>, seals: &[SealJson]) -> Vec<IconJson> {
+    let sure_boxes: Vec<[f32; 4]> = seals
+        .iter()
+        .filter(|s| s.sure)
+        .map(|s| [s.box_px[0] as f32, s.box_px[1] as f32, s.box_px[2] as f32, s.box_px[3] as f32])
+        .collect();
+    if sure_boxes.is_empty() || icons.is_empty() {
+        return icons;
+    }
+    let mut kept = Vec::with_capacity(icons.len());
+    for ic in icons {
+        let lx0 = ic.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let ly0 = ic.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let lx1 = ic.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        let ly1 = ic.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let la = ((lx1 - lx0) * (ly1 - ly0)).max(1.0);
+        let in_seal = sure_boxes.iter().any(|&[sx0, sy0, sx1, sy1]| {
+            let sa = ((sx1 - sx0) * (sy1 - sy0)).max(1.0);
+            let iw = (lx1.min(sx1) - lx0.max(sx0)).max(0.0);
+            let ih = (ly1.min(sy1) - ly0.max(sy0)).max(0.0);
+            let inter = iw * ih;
+            (inter / la >= 0.80) || (inter / sa >= 0.65)
+        });
+        if !in_seal {
+            kept.push(ic);
+        }
     }
     kept
 }
@@ -416,6 +499,7 @@ impl OcrEngine {
                 w: rgb.w,
                 h: rgb.h,
                 lines: Vec::new(),
+                icons: Vec::new(),
                 side: false,
                 up: false,
                 profile: profile_name.to_string(),
@@ -445,10 +529,12 @@ impl OcrEngine {
                 sum_tall += m;
             }
         }
+        let rgb_view = &view.work_rgb;
         let mut side = sum_tall > 0.6 * sum_all;
         let w0 = g.w as f32;
         if side && (q.len() <= 4 || (g.h as f32) >= 1.8 * (g.w as f32)) {
             let gr_probe = rot90_u8(g, 1);
+            let rr_probe = rot90_rgb(rgb_view, 1);
             let mut c_rot = Vec::new();
             let mut c_upr = Vec::new();
             for qq in q.iter().take(8) {
@@ -458,10 +544,12 @@ impl OcrEngine {
                     [qq[2][1], w0 - 1.0 - qq[2][0]],
                     [qq[3][1], w0 - 1.0 - qq[3][0]],
                 ]);
-                if let Some(cr) = crop(&gr_probe, &rq, pol, true) {
+                if let Some(cr) = crop_with_rgb(&gr_probe, &rq, pol, true, Some(&rr_probe)) {
                     c_rot.push(cr);
                 }
-                if let Some(cu) = crop_restack(g, qq, pol).or_else(|| crop(g, qq, pol, true)) {
+                if let Some(cu) = crop_restack_with_rgb(g, qq, pol, Some(rgb_view))
+                    .or_else(|| crop_with_rgb(g, qq, pol, true, Some(rgb_view)))
+                {
                     c_upr.push(cu);
                 }
             }
@@ -476,8 +564,9 @@ impl OcrEngine {
             }
         }
 
-        let (g_or, r_quads): (GrayImage, Vec<Quad>) = if side {
+        let (g_or, rgb_or, r_quads): (Cow<'_, GrayImage>, Cow<'_, RgbImage>, Vec<Quad>) = if side {
             let gr = rot90_u8(g, 1);
+            let rrgb = rot90_rgb(rgb_view, 1);
             let rq = q
                 .iter()
                 .map(|qq| {
@@ -489,15 +578,15 @@ impl OcrEngine {
                     ])
                 })
                 .collect();
-            (gr, rq)
+            (Cow::Owned(gr), Cow::Owned(rrgb), rq)
         } else {
-            (g.clone(), q.clone())
+            (Cow::Borrowed(g), Cow::Borrowed(rgb_view), q.clone())
         };
         let sp = prof.read.vertical == "restack";
         let mut keep = Vec::new();
         let mut cs = Vec::new();
         for (idx, qq) in r_quads.iter().enumerate() {
-            if let Some(c) = crop(&g_or, qq, pol, sp) {
+            if let Some(c) = crop_with_rgb(&g_or, qq, pol, sp, Some(&rgb_or)) {
                 keep.push(idx);
                 cs.push(c);
             }
@@ -509,7 +598,7 @@ impl OcrEngine {
         }
 
         let t2 = Instant::now();
-        let (mut p_chk, mut ex_chk) = b.chk.check(&cs)?;
+        let (mut p_chk, mut ex_chk, mut ic_probs) = b.chk.check_with_icons(&cs)?;
         let wt: Vec<f32> = cs.iter().map(|c| c.w as f32).collect();
         let tall_flags: Vec<bool> = (0..cs.len()).map(|k| is_tall(&r_quads[keep[k]])).collect();
         let any_horiz = tall_flags.iter().any(|&t| !t);
@@ -587,12 +676,12 @@ impl OcrEngine {
             let o_orig = b.read.run(&rot_orig, false, 0)?;
             let o_flip = b.read.run(&rot_flip, false, 0)?;
 
-            let mut rst_map: HashMap<usize, (GrayImage, [f32; 3], [f32; 4], String, f32)> = HashMap::new();
+            let mut rst_map: HashMap<usize, (GrayImage, [f32; 3], [f32; 4], Vec<f32>, String, f32)> = HashMap::new();
             if sp {
                 let mut rst_k = Vec::new();
                 let mut rst_im = Vec::new();
                 for &k in &tall_idx {
-                    if let Some(mut ar) = crop_restack(&g_or, &r_quads[keep[k]], pol) {
+                    if let Some(mut ar) = crop_restack_with_rgb(&g_or, &r_quads[keep[k]], pol, Some(&rgb_or)) {
                         if up {
                             ar = rot180_u8(&ar);
                         }
@@ -601,15 +690,15 @@ impl OcrEngine {
                     }
                 }
                 if !rst_im.is_empty() {
-                    let (p_rst, ex_rst) = b.chk.check(&rst_im)?;
+                    let (p_rst, ex_rst, ic_rst) = b.chk.check_with_icons(&rst_im)?;
                     let r_rst = b.read.run(&rst_im, false, 0)?;
-                    for (((k, ar), pr), (er, ro)) in rst_k
+                    for (((k, ar), pr), ((er, icr), ro)) in rst_k
                         .into_iter()
                         .zip(rst_im.into_iter())
                         .zip(p_rst.into_iter())
-                        .zip(ex_rst.into_iter().zip(r_rst.into_iter()))
+                        .zip(ex_rst.into_iter().zip(ic_rst.into_iter()).zip(r_rst.into_iter()))
                     {
-                        rst_map.insert(k, (ar, pr, er, ro.text, ro.conf));
+                        rst_map.insert(k, (ar, pr, er, icr, ro.text, ro.conf));
                     }
                 }
             }
@@ -632,14 +721,20 @@ impl OcrEngine {
                     fl[k] = !fl[k];
                     best_rot_cf = o_flip[i_t].conf;
                 }
-                if let Some((r_img, r_p, r_ex, r_txt, r_cf)) = rst_map.remove(&k) {
+                if let Some((r_img, r_p, r_ex, r_ic, r_txt, r_cf)) = rst_map.remove(&k) {
                     if !r_txt.is_empty() && r_cf > best_rot_cf {
                         cs[k] = r_img;
                         p_chk[k] = r_p;
                         ex_chk[k] = r_ex;
+                        ic_probs[k] = r_ic;
                         vert[k] = true;
                     }
                 }
+            }
+        }
+        for k in 0..cs.len() {
+            if !vert[k] && (up ^ fl[k]) && !ic_probs[k].is_empty() {
+                ic_probs[k].reverse();
             }
         }
         let ms_orient = t2.elapsed().as_secs_f64();
@@ -666,6 +761,7 @@ impl OcrEngine {
                         let tr = Instant::now();
                         let res = recover_residual(
                             &g_or,
+                            Some(&rgb_or),
                             &kept_quads,
                             up,
                             pol,
@@ -709,7 +805,7 @@ impl OcrEngine {
             },
         );
         let (main_outs, ms_read) = (mres.0?, mres.1);
-        let (rec_raw, ms_rec) = (rec_res.0?, rec_res.1);
+        let ((rec_raw, mut rec_icons), ms_rec) = (rec_res.0?, rec_res.1);
         #[cfg(feature = "seal")]
         let (seals_vec, ms_seal) = match seal_res.0 {
             Some(sr) => (sr?, seal_res.1),
@@ -891,6 +987,8 @@ impl OcrEngine {
                         rd[j] = co.text.clone();
                         cf[j] = co.conf;
                         who[j] = "code";
+                        raw_ids_cur[j] = co.raw_ids.clone();
+                        raw_probs_cur[j] = co.raw_probs.clone();
                     }
                 }
                 if !span_jobs.is_empty() {
@@ -924,11 +1022,45 @@ impl OcrEngine {
             }
         }
 
-        let mut det_lines = Vec::new();
-        for (j, &k) in good.iter().enumerate() {
-            if rd[j].is_empty() {
+        let mut det_icons: Vec<IconJson> = Vec::new();
+        for k in 0..main_outs.len() {
+            if !bad_m[k] || vert[k] || cs[k].w > 240 || ic_probs[k].is_empty() {
                 continue;
             }
+            let qb = q[keep[k]];
+            let min_x = qb.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let max_x = qb.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            let min_y = qb.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+            let max_y = qb.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+            let bw_b = max_x - min_x;
+            let bh_b = max_y - min_y;
+            let asp_b = bw_b / bh_b.max(1.0);
+            if bh_b < 10.0 || !(0.35..=6.5).contains(&asp_b) {
+                continue;
+            }
+            let sp_b = extract_icon_spans(&cs[k], &ic_probs[k]);
+            let span_sum: usize = sp_b.iter().map(|&(a, b_px, _, _)| b_px.saturating_sub(a)).sum();
+            let peak = sp_b.iter().map(|s| s.2).fold(0.0f32, f32::max);
+            if !sp_b.is_empty()
+                && peak >= 0.92
+                && crop_has_real_contrast(&g_or, &r_quads[keep[k]], 48.0)
+                && (span_sum as f32) >= 0.50 * (cs[k].w as f32)
+            {
+                let rbox = [
+                    [(qb[0][0] * 10.0).round() / 10.0, (qb[0][1] * 10.0).round() / 10.0],
+                    [(qb[1][0] * 10.0).round() / 10.0, (qb[1][1] * 10.0).round() / 10.0],
+                    [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
+                    [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
+                ];
+                det_icons.push(IconJson {
+                    box_quad: rbox,
+                    p_icon: (peak * 1000.0).round() / 1000.0,
+                });
+            }
+        }
+
+        let mut det_lines = Vec::new();
+        for (j, &k) in good.iter().enumerate() {
             let qb = q[keep[k]];
             let rbox = [
                 [(qb[0][0] * 10.0).round() / 10.0, (qb[0][1] * 10.0).round() / 10.0],
@@ -936,6 +1068,24 @@ impl OcrEngine {
                 [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
+            let is_hand = ex_chk[k][0] >= prof.check.p_hand;
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], &ic_probs[k], is_hand, Some(b.chk.as_ref())) {
+                IconResolveResult::IconOnly { p_icon } => {
+                    det_icons.push(IconJson {
+                        box_quad: rbox,
+                        p_icon: (p_icon * 1000.0).round() / 1000.0,
+                    });
+                    continue;
+                }
+                IconResolveResult::Line {
+                    text,
+                    has_unknown,
+                    unknown_spans,
+                } => (text, has_unknown, unknown_spans),
+            };
+            if final_text.is_empty() {
+                continue;
+            }
             let script = if ex_chk[k][1] >= ex_chk[k][2] && ex_chk[k][1] >= ex_chk[k][3] {
                 "日本語"
             } else if ex_chk[k][2] >= ex_chk[k][3] {
@@ -943,16 +1093,17 @@ impl OcrEngine {
             } else {
                 "その他"
             };
-            let is_hand = ex_chk[k][0] >= prof.check.p_hand;
             det_lines.push(LineJson {
                 box_quad: rbox,
-                text: rd[j].clone(),
+                text: final_text,
                 conf: (cf[j] * 1000.0).round() / 1000.0,
                 p_text: ((1.0 - p_chk[k][2]) * 1000.0).round() / 1000.0,
                 src: "det",
                 kind: if is_hand { "手書き" } else { "印字" },
                 script,
-                check: cf[j] < prof.check.flag_conf || is_hand || ex_chk[k][3] >= 0.5,
+                check: cf[j] < prof.check.flag_conf || is_hand || ex_chk[k][3] >= 0.5 || has_unknown,
+                has_unknown,
+                unknown_spans,
                 p_ok: None,
                 reader: who[j],
                 agree: None,
@@ -968,12 +1119,17 @@ impl OcrEngine {
 
         let mut all_lines = det_lines;
         all_lines.extend(filtered_rec);
+        let mut all_icons = det_icons;
+        all_icons.append(&mut rec_icons);
 
         let use_table = do_table && self.table_enabled_at_boot;
         let tab_use_full = view.is_active && (view.ys_scale - 1.0).abs() < 1e-3 && view.up_s <= 1.12;
         if tab_use_full {
             for o in &mut all_lines {
                 o.box_quad = view.map_quad_to_persp(&o.box_quad);
+            }
+            for ic in &mut all_icons {
+                ic.box_quad = view.map_quad_to_persp(&ic.box_quad);
             }
         }
 
@@ -1021,15 +1177,24 @@ impl OcrEngine {
                 b.rescore.as_deref(),
             )?;
             for (q_back, txt, cval) in rec_tab {
+                let txt_u = txt.replace('□', "■");
+                let unk_sp: Vec<[usize; 2]> = txt_u
+                    .chars()
+                    .enumerate()
+                    .filter_map(|(ci, ch)| if ch == '■' { Some([ci, ci + 1]) } else { None })
+                    .collect();
+                let has_unk = !unk_sp.is_empty();
                 all_lines.push(LineJson {
                     box_quad: q_back,
-                    text: txt,
+                    text: txt_u,
                     conf: cval,
                     p_text: 1.0,
                     src: "tab",
                     kind: "印字",
                     script: "その他",
-                    check: false,
+                    check: has_unk,
+                    has_unknown: has_unk,
+                    unknown_spans: unk_sp,
                     p_ok: None,
                     reader: "main",
                     agree: None,
@@ -1068,6 +1233,7 @@ impl OcrEngine {
                             let sh_up = ((sh as f32 * ys_loc).round() as usize).max(32);
                             let g_sub_tab = resize_bicubic_u8(&g_tab.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
                             let g_sub_read = resize_bicubic_u8(&g_read.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
+                            let c_sub_read = resize_bicubic_rgb(&c_or.crop_rect(sx0, sy0, sx1, sy1), sw, sh_up);
                             let max_px_det = (prof.detect.limit as f64) * (prof.detect.limit as f64 * 0.72);
                             let short_w_lim = ((sh_up.min(1568) as f64 * sw as f64) / (sh_up as f64).max(1.0)).round() as usize;
                             let loc_det_lim = ((max_px_det * sw as f64 / (sh_up as f64).max(1.0)).sqrt().round() as usize)
@@ -1091,13 +1257,14 @@ impl OcrEngine {
                                 let mut l_keep = Vec::new();
                                 let mut l_cs = Vec::new();
                                 for (idx, qq) in lq.iter().enumerate() {
-                                    if let Some(c) = crop(&g_sub_read, qq, pol, false) {
+                                    if let Some(c) = crop_with_rgb(&g_sub_read, qq, pol, false, Some(&c_sub_read)) {
                                         l_keep.push(idx);
                                         l_cs.push(c);
                                     }
                                 }
                                 let mut loc_ol: Vec<(Quad, String, f32)> = Vec::new();
                                 let mut loc_line_jsons: Vec<LineJson> = Vec::new();
+                                let mut loc_icons: Vec<IconJson> = Vec::new();
                                 let unmap_loc = |qp: &Quad| -> Quad {
                                     let mapped: Vec<[f32; 2]> = qp
                                         .iter()
@@ -1112,7 +1279,7 @@ impl OcrEngine {
                                     ]
                                 };
                                 if !l_cs.is_empty() {
-                                    let (lp_chk, lex_chk) = b.chk.check(&l_cs)?;
+                                    let (lp_chk, lex_chk, lic_probs) = b.chk.check_with_icons(&l_cs)?;
                                     let lm_outs = b.read.run(&l_cs, false, want_topk)?;
                                     let mut l_good = Vec::new();
                                     let mut l_rd = Vec::new();
@@ -1120,6 +1287,8 @@ impl OcrEngine {
                                     let mut l_mc = Vec::new();
                                     let mut l_who: Vec<&'static str> = Vec::new();
                                     let mut l_topks = Vec::new();
+                                    let mut l_raw_ids = Vec::new();
+                                    let mut l_raw_probs = Vec::new();
                                     for (k_i, mo) in lm_outs.iter().enumerate() {
                                         if lp_chk[k_i][2] >= prof.check.drop && mo.conf < prof.check.drop_conf {
                                             continue;
@@ -1140,6 +1309,8 @@ impl OcrEngine {
                                         l_mc.push(if any_nb { (min_c * 1000.0).round() / 1000.0 } else { 0.0 });
                                         l_who.push("main");
                                         l_topks.push(mo.topk.clone());
+                                        l_raw_ids.push(mo.raw_ids.clone());
+                                        l_raw_probs.push(mo.raw_probs.clone());
                                     }
                                     if let Some(rs) = &b.rescore {
                                         if !l_good.is_empty() {
@@ -1162,16 +1333,29 @@ impl OcrEngine {
                                                     l_rd[j] = o.text;
                                                     l_cf[j] = o.conf;
                                                     l_who[j] = "code";
+                                                    l_raw_ids[j] = o.raw_ids;
+                                                    l_raw_probs[j] = o.raw_probs;
                                                 }
                                             }
                                         }
                                     }
                                     for (j, &k_i) in l_good.iter().enumerate() {
-                                        if l_rd[j].is_empty() {
+                                        let qb = lq[l_keep[k_i]];
+                                        let is_hand = lex_chk[k_i][0] >= prof.check.p_hand;
+                                        let (l_txt, has_unknown, unknown_spans) = match resolve_icon_line(&l_rd[j], &l_raw_ids[j], &l_raw_probs[j], &l_cs[k_i], &lic_probs[k_i], is_hand, Some(b.chk.as_ref())) {
+                                            IconResolveResult::IconOnly { p_icon } => {
+                                                loc_icons.push(IconJson {
+                                                    box_quad: unmap_loc(&qb),
+                                                    p_icon: (p_icon * 1000.0).round() / 1000.0,
+                                                });
+                                                continue;
+                                            }
+                                            IconResolveResult::Line { text, has_unknown, unknown_spans } => (text, has_unknown, unknown_spans),
+                                        };
+                                        if l_txt.is_empty() {
                                             continue;
                                         }
-                                        let qb = lq[l_keep[k_i]];
-                                        loc_ol.push((qb, l_rd[j].clone(), l_cf[j]));
+                                        loc_ol.push((qb, l_txt.clone(), l_cf[j]));
                                         let script = if lex_chk[k_i][1] >= lex_chk[k_i][2] && lex_chk[k_i][1] >= lex_chk[k_i][3] {
                                             "日本語"
                                         } else if lex_chk[k_i][2] >= lex_chk[k_i][3] {
@@ -1179,16 +1363,17 @@ impl OcrEngine {
                                         } else {
                                             "その他"
                                         };
-                                        let is_hand = lex_chk[k_i][0] >= prof.check.p_hand;
                                         loc_line_jsons.push(LineJson {
                                             box_quad: unmap_loc(&qb),
-                                            text: l_rd[j].clone(),
+                                            text: l_txt,
                                             conf: (l_cf[j] * 1000.0).round() / 1000.0,
                                             p_text: ((1.0 - lp_chk[k_i][2]) * 1000.0).round() / 1000.0,
                                             src: "det",
                                             kind: if is_hand { "手書き" } else { "印字" },
                                             script,
-                                            check: l_cf[j] < prof.check.flag_conf || is_hand || lex_chk[k_i][3] >= 0.5,
+                                            check: l_cf[j] < prof.check.flag_conf || is_hand || lex_chk[k_i][3] >= 0.5 || has_unknown,
+                                            has_unknown,
+                                            unknown_spans,
                                             p_ok: None,
                                             reader: l_who[j],
                                             agree: None,
@@ -1212,7 +1397,7 @@ impl OcrEngine {
                                     pol,
                                     b.code.as_deref(),
                                     ys_loc,
-                                    None,
+                                    Some(&c_sub_read),
                                     b.second.as_deref(),
                                     b.rescore.as_deref(),
                                 )?;
@@ -1238,17 +1423,33 @@ impl OcrEngine {
                                         let [cx, cy] = quad_center(&q4);
                                         !(cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
                                     });
+                                    all_icons.retain(|ic| {
+                                        let rpts = rot_pts_flat(&ic.box_quad, k_rot, cur_w, cur_h);
+                                        let q4 = [rpts[0], rpts[1], rpts[2], rpts[3]];
+                                        let [cx, cy] = quad_center(&q4);
+                                        !(cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1)
+                                    });
                                     all_lines.extend(loc_line_jsons);
+                                    all_icons.extend(loc_icons);
                                     for (lq_b, l_txt, l_cf) in loc_rec {
+                                        let txt_u = l_txt.replace('□', "■");
+                                        let unk_sp: Vec<[usize; 2]> = txt_u
+                                            .chars()
+                                            .enumerate()
+                                            .filter_map(|(ci, ch)| if ch == '■' { Some([ci, ci + 1]) } else { None })
+                                            .collect();
+                                        let has_unk = !unk_sp.is_empty();
                                         all_lines.push(LineJson {
                                             box_quad: unmap_loc(&lq_b),
-                                            text: l_txt,
+                                            text: txt_u,
                                             conf: l_cf,
                                             p_text: 1.0,
                                             src: "tab",
                                             kind: "印字",
                                             script: "その他",
-                                            check: false,
+                                            check: has_unk,
+                                            has_unknown: has_unk,
+                                            unknown_spans: unk_sp,
                                             p_ok: None,
                                             reader: "main",
                                             agree: None,
@@ -1280,6 +1481,9 @@ impl OcrEngine {
                     for o in &mut all_lines {
                         o.box_quad = view.map_quad_persp_to_orig(&o.box_quad);
                     }
+                    for ic in &mut all_icons {
+                        ic.box_quad = view.map_quad_persp_to_orig(&ic.box_quad);
+                    }
                     #[cfg(feature = "table")]
                     for t in &mut tabs_vec {
                         t.box_poly = view.map_quad_persp_to_orig(&t.box_poly);
@@ -1291,6 +1495,9 @@ impl OcrEngine {
             } else {
                 for o in &mut all_lines {
                     o.box_quad = view.map_quad(&o.box_quad);
+                }
+                for ic in &mut all_icons {
+                    ic.box_quad = view.map_quad(&ic.box_quad);
                 }
                 #[cfg(feature = "table")]
                 for t in &mut tabs_vec {
@@ -1305,7 +1512,9 @@ impl OcrEngine {
         #[cfg(feature = "seal")]
         if !seals_vec.is_empty() {
             all_lines = filter_seal_noise_lines(all_lines, &seals_vec);
+            all_icons = filter_seal_overlap_icons(all_icons, &seals_vec);
         }
+        all_icons = filter_line_overlap_icons(all_icons, &all_lines);
 
         #[cfg(feature = "table")]
         let tables_json = if use_table {
@@ -1348,6 +1557,7 @@ impl OcrEngine {
             w: rgb.w,
             h: rgb.h,
             lines: ordered_lines,
+            icons: all_icons,
             side,
             up,
             profile: profile_name.to_string(),
@@ -1498,6 +1708,7 @@ fn find_residual(g_in: &GrayImage, boxes: &[Quad], max_cand: usize, max_side: us
 
 fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     g_or: &GrayImage,
+    rgb_or: Option<&RgbImage>,
     kept_quads: &[Quad],
     up: bool,
     pol: &str,
@@ -1507,76 +1718,124 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     read: &LineReader,
     accept: f32,
     p_hand: f32,
-) -> Result<Vec<LineJson>, String> {
+) -> Result<(Vec<LineJson>, Vec<IconJson>), String> {
     let mut cands = find_residual(g_or, kept_quads, 250, 1400);
     cands.retain(|q| crop_has_real_contrast(g_or, q, 28.0));
     if cands.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut ok_idx = Vec::new();
     let mut cc = Vec::new();
     for (k, q) in cands.iter().enumerate() {
-        if let Some(im) = crop(g_or, q, pol, sp) {
+        if let Some(im) = crop_with_rgb(g_or, q, pol, sp, rgb_or) {
             ok_idx.push(k);
             cc.push(if up { rot180_u8(&im) } else { im });
         }
     }
     if cc.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    let (p2, e2) = chk.check(&cc)?;
+    let (p2, e2, ic2) = chk.check_with_icons(&cc)?;
     let mut sel = Vec::new();
+    let mut sel_set = HashSet::new();
     let mut sel_crops = Vec::new();
     for k in 0..cc.len() {
         if p2[k][0] >= accept {
             sel.push(k);
+            sel_set.insert(k);
             sel_crops.push(cc[k].clone());
         }
     }
-    if sel.is_empty() {
-        return Ok(Vec::new());
-    }
-    let r3 = read.run(&sel_crops, false, 0)?;
     let mut out = Vec::new();
-    for (k, mo) in sel.into_iter().zip(r3) {
-        if mo.text.is_empty() || mo.conf < 0.5 {
+    let mut rec_icons = Vec::new();
+    if !sel.is_empty() {
+        let r3 = read.run(&sel_crops, false, 0)?;
+        for (k, mo) in sel.into_iter().zip(r3) {
+            let q = cands[ok_idx[k]];
+            let qb = [back_pt(q[0]), back_pt(q[1]), back_pt(q[2]), back_pt(q[3])];
+            let rbox = [
+                [(qb[0][0] * 10.0).round() / 10.0, (qb[0][1] * 10.0).round() / 10.0],
+                [(qb[1][0] * 10.0).round() / 10.0, (qb[1][1] * 10.0).round() / 10.0],
+                [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
+                [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
+            ];
+            let is_hand = e2[k][0] >= p_hand;
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&mo.text, &mo.raw_ids, &mo.raw_probs, &cc[k], &ic2[k], is_hand, Some(chk)) {
+                IconResolveResult::IconOnly { p_icon } => {
+                    rec_icons.push(IconJson {
+                        box_quad: rbox,
+                        p_icon: (p_icon * 1000.0).round() / 1000.0,
+                    });
+                    continue;
+                }
+                IconResolveResult::Line {
+                    text,
+                    has_unknown,
+                    unknown_spans,
+                } => (text, has_unknown, unknown_spans),
+            };
+            if final_text.is_empty() || mo.conf < 0.5 {
+                continue;
+            }
+            let script = if e2[k][1] >= e2[k][2] && e2[k][1] >= e2[k][3] {
+                "日本語"
+            } else if e2[k][2] >= e2[k][3] {
+                "英数字"
+            } else {
+                "その他"
+            };
+            out.push(LineJson {
+                box_quad: rbox,
+                text: final_text,
+                conf: (mo.conf * 1000.0).round() / 1000.0,
+                p_text: (p2[k][0] * 1000.0).round() / 1000.0,
+                src: "rec",
+                kind: if is_hand { "手書き" } else { "印字" },
+                script,
+                check: true,
+                has_unknown,
+                unknown_spans,
+                p_ok: None,
+                reader: "main",
+                agree: None,
+                sim: None,
+                min_conf: None,
+                diff: None,
+                vert: false,
+            });
+        }
+    }
+    for k in 0..cc.len() {
+        if sel_set.contains(&k) || cc[k].w > 240 || ic2[k].is_empty() {
             continue;
         }
         let q = cands[ok_idx[k]];
         let qb = [back_pt(q[0]), back_pt(q[1]), back_pt(q[2]), back_pt(q[3])];
-        let rbox = [
-            [(qb[0][0] * 10.0).round() / 10.0, (qb[0][1] * 10.0).round() / 10.0],
-            [(qb[1][0] * 10.0).round() / 10.0, (qb[1][1] * 10.0).round() / 10.0],
-            [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
-            [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
-        ];
-        let is_hand = e2[k][0] >= p_hand;
-        let script = if e2[k][1] >= e2[k][2] && e2[k][1] >= e2[k][3] {
-            "日本語"
-        } else if e2[k][2] >= e2[k][3] {
-            "英数字"
-        } else {
-            "その他"
-        };
-        out.push(LineJson {
-            box_quad: rbox,
-            text: mo.text,
-            conf: (mo.conf * 1000.0).round() / 1000.0,
-            p_text: (p2[k][0] * 1000.0).round() / 1000.0,
-            src: "rec",
-            kind: if is_hand { "手書き" } else { "印字" },
-            script,
-            check: true,
-            p_ok: None,
-            reader: "main",
-            agree: None,
-            sim: None,
-            min_conf: None,
-            diff: None,
-            vert: false,
-        });
+        let bw_r = qb.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max)
+            - qb.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let bh_r = qb.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max)
+            - qb.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let asp_r = bw_r / bh_r.max(1.0);
+        if bh_r < 10.0 || !(0.35..=6.5).contains(&asp_r) {
+            continue;
+        }
+        let sp_r = extract_icon_spans(&cc[k], &ic2[k]);
+        let span_sum: usize = sp_r.iter().map(|&(a, b_px, _, _)| b_px.saturating_sub(a)).sum();
+        let peak = sp_r.iter().map(|s| s.2).fold(0.0f32, f32::max);
+        if !sp_r.is_empty() && peak >= 0.92 && crop_has_real_contrast(g_or, &q, 48.0) && (span_sum as f32) >= 0.50 * (cc[k].w as f32) {
+            let rbox = [
+                [(qb[0][0] * 10.0).round() / 10.0, (qb[0][1] * 10.0).round() / 10.0],
+                [(qb[1][0] * 10.0).round() / 10.0, (qb[1][1] * 10.0).round() / 10.0],
+                [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
+                [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
+            ];
+            rec_icons.push(IconJson {
+                box_quad: rbox,
+                p_icon: (peak * 1000.0).round() / 1000.0,
+            });
+        }
     }
-    Ok(out)
+    Ok((out, rec_icons))
 }
 
 fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJson> {
