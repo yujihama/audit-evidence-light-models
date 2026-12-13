@@ -1,7 +1,7 @@
 {
   "remote_git_clone": true,
   "gpu_cascade": "L4",
-  "bench_cmd": "python3 colab/run_lite_v2_bench.py /tmp/lite_v2_work --distill-steps 6000 --qat-steps 2200 --out-tar colab_artifacts/clean_lite_v2_models.tar.gz",
+  "bench_cmd": "python3 colab/run_crush_v3_bench.py /tmp/crush_v3_work --g4-steps 2600 --lite-steps 3000 --lite-qat-steps 1800 --out-tar colab_artifacts/clean_crush_v3_models.tar.gz",
   "requirements_file": "requirements.txt",
   "pip_packages": [
     "onnx",
@@ -12,8 +12,8 @@
     "pillow"
   ],
   "require_gpu": true,
-  "timeout_sec": 2400,
+  "timeout_sec": 2700,
   "artifact_paths": [
-    "colab_artifacts/clean_lite_v2_models.tar.gz"
+    "colab_artifacts/clean_crush_v3_models.tar.gz"
   ]
 }
