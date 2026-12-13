@@ -326,7 +326,7 @@ pub fn resize_bilinear_rgb(src: &RgbImage, dst_w: usize, dst_h: usize) -> RgbIma
 }
 
 #[inline]
-fn cubic_weights(t: f32) -> [f32; 4] {
+pub(crate) fn cubic_weights(t: f32) -> [f32; 4] {
     let a = -0.75f32;
     [
         ((a * (t + 1.0) - 5.0 * a) * (t + 1.0) + 8.0 * a) * (t + 1.0) - 4.0 * a,
@@ -3091,10 +3091,10 @@ impl ActiveView {
     }
 }
 
-pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize, base_tf_long: usize) -> ActiveView {
+pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize, base_tf_long: usize, keep_native: bool) -> ActiveView {
     let h0 = rgb_orig.h;
     let w0 = rgb_orig.w;
-    if h0 < 48 || w0 < 48 {
+    if keep_native || h0 < 48 || w0 < 48 {
         let g0 = ocr_to_gray(rgb_orig, pol);
         return ActiveView {
             is_active: false,

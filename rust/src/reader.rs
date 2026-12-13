@@ -720,6 +720,7 @@ impl LineReader {
                 use base64::Engine as _;
                 #[derive(serde::Deserialize)]
                 struct HeadDelta {
+                    model: Option<String>,
                     dim: usize,
                     rows: Vec<usize>,
                     scales: Vec<f32>,
@@ -734,7 +735,8 @@ impl LineReader {
                 let raw_q = base64::engine::general_purpose::STANDARD
                     .decode(hd.q_dw_b64.trim())
                     .map_err(|e| format!("Invalid base64 in {}: {e}", delta_path.display()))?;
-                if hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
+                let matches_model = hd.model.as_deref().is_none_or(|name| dir.file_name().and_then(|n| n.to_str()) == Some(name));
+                if matches_model && hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
                     for (ri, &row_idx) in hd.rows.iter().enumerate() {
                         if row_idx < nc {
                             let sc = hd.scales[ri];
@@ -776,6 +778,12 @@ impl LineReader {
         if n_crops == 0 {
             return Ok(Vec::new());
         }
+        // Keep the unmodified crops borrowed. The icon map remains in original
+        // coordinates, and CTC locations are scaled back by the frame count.
+        let crops: Vec<_> = crops.iter().map(|c| {
+            crate::recognition::straighten_line(c).map(std::borrow::Cow::Owned)
+                .unwrap_or(std::borrow::Cow::Borrowed(c))
+        }).collect();
         let widths: Vec<usize> = crops.iter().map(|c| c.w).collect();
         let mut order_: Vec<usize> = (0..n_crops).collect();
         order_.sort_by_key(|&i| widths[i]);
@@ -1129,6 +1137,8 @@ impl LineReader {
 }
 
 pub struct LineChecker {
+    pub glyph: Option<Arc<Session>>,
+    pub chars: Vec<char>,
     pub sess: Arc<Session>,
 }
 
@@ -1264,7 +1274,7 @@ pub enum IconResolveResult {
     },
 }
 
-fn is_icon_shape_alias(c: char) -> bool {
+pub(crate) fn is_icon_shape_alias(c: char) -> bool {
     matches!(
         c,
         '○' | '●' | '◎' | '△' | '▲' | '▽' | '▼' | '◇' | '◆' | '☆' | '★' | 'O' | '口' | 'ロ' | '図' | '回' | '田' | '凹' | '凸'
@@ -1363,6 +1373,30 @@ pub fn extract_icon_spans_shifted(crop_img: &GrayImage, icon_prob: &[f32], px_sh
     spans
 }
 
+fn shifted_icon_spans(
+    crop: &GrayImage,
+    checker: &LineChecker,
+    shift: usize,
+) -> Vec<(usize, usize, f32, f32)> {
+    let w = crop.w + shift;
+    let mut data = vec![255u8; w * crop.h];
+    for (src, dst) in crop.data.chunks_exact(crop.w).zip(data.chunks_exact_mut(w)) {
+        dst[shift..].copy_from_slice(src);
+    }
+    let padded = GrayImage { w, h: crop.h, data };
+    if let Ok((_, _, scores)) = checker.check_with_icons(&[padded]) {
+        if let Some(probs) = scores.first() {
+            return extract_icon_spans_shifted(crop, probs, shift as isize);
+        }
+    }
+    Vec::new()
+}
+
+fn is_note_mark(ch: char) -> bool {
+    // Unicode Po characters represented in the commercial vocabularies.
+    r##"!"#%&'*,./:;?@§‰※、。〃・！？："##.contains(ch)
+}
+
 pub fn resolve_icon_line(
     text: &str,
     raw_ids: &[usize],
@@ -1371,8 +1405,67 @@ pub fn resolve_icon_line(
     icon_prob: &[f32],
     is_hand: bool,
     chk: Option<&LineChecker>,
+    verify_glyph: bool,
 ) -> IconResolveResult {
+    // Abstain only for aligned CTC runs, never for blanks or a missing score.
+    let masked;
+    let mut text = text;
+    if raw_ids.len() == raw_probs.len() && raw_probs.iter().any(|&p| p < 0.20) {
+        if let Some(ps) = decoded_char_probs(raw_ids, raw_probs, text.chars().count()) {
+            let isolated = ps.first().is_some_and(|&p| p >= 0.80)
+                && ps.last().is_some_and(|&p| p >= 0.80)
+                && ps.iter().all(|&p| p < 0.20 || p >= 0.80);
+            if (ps.len() == 1 && ps[0] < 0.10) || isolated {
+                masked = text.chars().zip(ps).map(|(ch, p)| {
+                    if p < 0.20 && !ch.is_whitespace() { '□' } else { ch }
+                }).collect::<String>();
+                text = &masked;
+            }
+        }
+    }
+    let verified;
+    // A nonuniform crop can shift the inferred grid by a whole character.
+    let use_cnn = chk.is_some_and(|c| c.glyph.is_some());
+    if !is_hand && (verify_glyph || !use_cnn || text.contains('□')) && text.chars().count() >= 3
+        && raw_ids.len() == raw_probs.len()
+        && (use_cnn || raw_probs.iter().any(|&p| p < 0.9995)) {
+        verified = decoded_char_probs(raw_ids, raw_probs, text.chars().count()).and_then(|ps| {
+            let fallback = if verify_glyph || !use_cnn { crate::glyph_shapes::verify(text, &ps, crop_img) } else { None };
+            chk.and_then(|c| crate::glyph_verifier::verify(c.glyph.as_ref()?, &c.chars,
+                text, &ps, crop_img, fallback.as_deref().unwrap_or(text), !verify_glyph)).or(fallback)
+        });
+        if let Some(ref result) = verified {
+            text = result;
+        }
+    }
     if is_hand {
+        let alias = text.chars().count() == 1
+            && text.chars().any(|ch| is_icon_shape_alias(ch) || matches!(ch, '0' | '□'));
+        if alias && (32..=68).contains(&crop_img.w) {
+            for (a, b, pk, mn) in extract_icon_spans(crop_img, icon_prob) {
+                if b - a >= 20 && 2 * (b - a) >= crop_img.w && pk >= 0.94 && mn >= 0.82 {
+                    return IconResolveResult::IconOnly { p_icon: pk };
+                }
+            }
+        }
+        if text.chars().count() == 1 && text.chars().any(is_note_mark)
+            && (32..=68).contains(&crop_img.w) && crop_img.h == 32
+        {
+            if let Some(checker) = chk {
+                let spans = extract_icon_spans(crop_img, icon_prob);
+                if spans.iter().any(|&(a, b, pk, _)| pk >= 0.88 && 2 * (b - a) >= crop_img.w)
+                    && [1, 2].into_iter().all(|shift| {
+                        shifted_icon_spans(crop_img, checker, shift).iter().any(|&(a, b, pk, mn)| {
+                            pk >= 0.98 && mn >= 0.90 && 2 * (b - a) >= crop_img.w
+                        })
+                    })
+                {
+                    return IconResolveResult::IconOnly {
+                        p_icon: icon_prob.iter().copied().fold(0.0, f32::max),
+                    };
+                }
+            }
+        }
         if !text.contains('□') {
             return IconResolveResult::Line {
                 text: text.to_string(),
@@ -1413,24 +1506,14 @@ pub fn resolve_icon_line(
             let mx0 = icon_prob.iter().copied().fold(0.0f32, f32::max);
             if (0.42..0.80).contains(&mx0) {
                 for sh in [2usize, 3, 1] {
-                    let pw = crop_img.w + sh;
-                    let mut pdata = vec![255u8; pw * 32];
-                    for y in 0..32 {
-                        pdata[y * pw + sh..y * pw + pw].copy_from_slice(&crop_img.data[y * crop_img.w..(y + 1) * crop_img.w]);
-                    }
-                    let c_pad = GrayImage { w: pw, h: 32, data: pdata };
-                    if let Ok((_, _, ics)) = c_chk.check_with_icons(&[c_pad]) {
-                        if let Some(ip2) = ics.into_iter().next() {
-                            let cand: Vec<(usize, usize, f32, f32)> = extract_icon_spans_shifted(crop_img, &ip2, sh as isize)
-                                .into_iter()
-                                .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
-                                .collect();
-                            if !cand.is_empty() {
-                                raw_spans = cand;
-                                used_phase_shift = true;
-                                break;
-                            }
-                        }
+                    let cand: Vec<_> = shifted_icon_spans(crop_img, c_chk, sh)
+                        .into_iter()
+                        .filter(|&(a, b, pk, mn)| b.saturating_sub(a) >= 16 && pk >= 0.88 && mn >= 0.75)
+                        .collect();
+                    if !cand.is_empty() {
+                        raw_spans = cand;
+                        used_phase_shift = true;
+                        break;
                     }
                 }
             }
@@ -1540,6 +1623,18 @@ pub fn resolve_icon_line(
             }
             continue;
         }
+        if ov_idx.len() == 1 && ov_idx[0] > 0 && ov_idx[0] + 1 < t_chars.len()
+            && ('一'..='鿿').contains(&t_chars[ov_idx[0]]) && w_sp >= 16 && mn >= 0.90 && pk < 0.94
+        {
+            if let Some(checker) = chk {
+                if shifted_icon_spans(crop_img, checker, 2).iter().any(|&(a, b, peak, mean)| {
+                    4 * b.min(px1).saturating_sub(a.max(px0)) >= 3 * w_sp && peak >= 0.96 && mean >= 0.90
+                }) {
+                    spans.push((px0, px1, pk));
+                    continue;
+                }
+            }
+        }
         // 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
         if pk < 0.88 {
             continue;
@@ -1563,6 +1658,30 @@ pub fn resolve_icon_line(
                     )
             };
             if has_num_prefix && cprobs[i0] >= 0.55 && pk < 0.94 {
+                all_ok = false;
+                break;
+            }
+            if ch0 == '0' && cprobs[i0] >= 0.90 && non_ws_cnt == 1 && crop_img.w > 0 {
+                let (mut x0, mut y0, mut x1, mut y1) = (crop_img.w, crop_img.h, 0, 0);
+                for (idx, &pixel) in crop_img.data.iter().enumerate() {
+                    if pixel < 160 {
+                        let (x, y) = (idx % crop_img.w, idx / crop_img.w);
+                        x0 = x0.min(x);
+                        y0 = y0.min(y);
+                        x1 = x1.max(x + 1);
+                        y1 = y1.max(y + 1);
+                    }
+                }
+                if 5 * x1.saturating_sub(x0) < 4 * y1.saturating_sub(y0) {
+                    all_ok = false;
+                    break;
+                }
+            }
+            let confident_glyph = cprobs[i0] >= 0.98 && ('一'..='鿿').contains(&ch0)
+                && !is_icon_shape_alias(ch0) && mn < 0.92;
+            let leading_mark = i0 == 0 && non_ws_cnt > 1 && is_note_mark(ch0)
+                && cprobs[i0] >= 0.45 && mn < 0.92;
+            if confident_glyph || leading_mark {
                 all_ok = false;
                 break;
             }
@@ -1604,6 +1723,17 @@ pub fn resolve_icon_line(
             }
             all_ok = false;
             break;
+        }
+        // A moderate icon response must not erase a glyph confirmed by
+        // the tile classifier, reference shape and surrounding text.
+        if all_ok && use_cnn && pk < 0.98 && ov_idx.len() == 1 && !text.contains('□') {
+            let mut masked = t_chars.clone();
+            masked[ov_idx[0]] = '□';
+            let candidate: String = masked.into_iter().collect();
+            if chk.and_then(|c| crate::glyph_verifier::verify(c.glyph.as_ref()?, &c.chars,
+                &candidate, &cprobs, crop_img, &candidate, true)).as_deref() == Some(text) {
+                continue;
+            }
         }
         if all_ok {
             spans.push((px0, px1, pk));
@@ -2208,7 +2338,7 @@ fn is_single_i_insertion(shorter: &[char], longer: &[char]) -> bool {
     left_up || right_up
 }
 
-fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
+pub(crate) fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
     let mut out = Vec::with_capacity(n_chars);
     let mut prev = 0usize;
     let mut cur_p = 0.0f32;
@@ -2301,4 +2431,39 @@ pub fn accept_fp32_second(
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod unknown_tests {
+    use super::*;
+
+    #[test]
+    fn weak_runs_keep_character_offsets() {
+        let crop = GrayImage { w: 40, h: 32, data: vec![255; 1280] };
+        for hand in [true, false] {
+            let result = resolve_icon_line(
+                "前亜☆後", &[1, 1, 0, 2, 3, 4], &[0.1, 0.99, 0.01, 0.12, 0.14, 0.96],
+                &crop, &[], hand, None, false,
+            );
+            let IconResolveResult::Line { text, has_unknown, unknown_spans } = result else {
+                panic!("unexpected standalone icon")
+            };
+            assert_eq!(text, "前■後");
+            assert!(has_unknown);
+            assert_eq!(unknown_spans, vec![[1, 2]]);
+        }
+    }
+
+    #[test]
+    fn handwritten_alias_requires_spatial_evidence() {
+        let mut crop = GrayImage { w: 40, h: 32, data: vec![255; 1280] };
+        for y in 4..28 {
+            for x in (8..32).step_by(2) {
+                crop.data[y * 40 + x] = 0;
+            }
+        }
+        let resolve = |score| resolve_icon_line("0", &[1], &[0.9], &crop, &[score; 10], true, None, false);
+        assert!(matches!(resolve(0.99), IconResolveResult::IconOnly { .. }));
+        assert!(matches!(resolve(0.75), IconResolveResult::Line { .. }));
+    }
 }

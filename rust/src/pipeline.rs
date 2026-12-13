@@ -1,3 +1,4 @@
+use crate::arbitration;
 use crate::det::{
     coalesce_inline_boxes, crop_has_real_contrast, detect_giant_and_spaced_headings, merge_scales,
     merge_vertical_fragments, need_second, order, quad_w_h, split_stuck_with_limit,
@@ -94,6 +95,7 @@ pub struct ProfileBundle {
     pub read: Arc<LineReader>,
     pub second: Option<Arc<LineReader>>,
     pub second_skip: f32,
+    pub lite_retry: bool,
     pub chk: Arc<LineChecker>,
     pub code: Option<Arc<CodeSpecialist>>,
     pub rescore: Option<Arc<CTCRescorer>>,
@@ -257,16 +259,24 @@ impl OcrEngine {
 
             let det = Arc::new(LineDet::new(get_sess(&det_p, false)?, prof.detect.limit, prof.detect.th));
             let read = Arc::new(LineReader::load(get_sess(&main_p, true)?, &main_p)?);
-            let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)? });
+            let glyph_path = prof.read.model_str("glyph").map(|v| resolve_model_path(ocr_dir, v)).filter(|p|p.is_file());
+            let glyph = glyph_path.as_ref().map(|path| get_sess(path, true)).transpose()?;
+            let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)?, glyph, chars: read.chars.clone() });
 
-            let second = if pn == "commercial" {
-                let s_rel = prof.read.model_str("second").unwrap_or("models/g1_clean/line_body.onnx");
-                let sp = resolve_model_path(ocr_dir, s_rel);
-                if sp.exists() {
-                    Some(Arc::new(LineReader::load(get_sess(&sp, true)?, &sp)?))
-                } else {
-                    None
-                }
+            let lite_retry = pn != "commercial" && prof.read.model_str("retry").is_some();
+            let second_rel = if lite_retry {
+                prof.read.model_str("retry")
+            } else if pn == "commercial" {
+                Some(prof.read.model_str("second").unwrap_or("models/g1_clean/line_body.onnx"))
+            } else {
+                None
+            };
+            let second_path = second_rel.map(|s| resolve_model_path(ocr_dir, s)).filter(|p| {
+                p.is_file() && (!lite_retry || (p.with_file_name("line_head.npz").is_file()
+                    && p.with_file_name("chars.txt").is_file()))
+            });
+            let second = if let Some(sp) = &second_path {
+                Some(Arc::new(LineReader::load(get_sess(sp, true)?, sp)?))
             } else {
                 None
             };
@@ -294,10 +304,11 @@ impl OcrEngine {
             models_map.insert("det".into(), rel_str(ocr_dir, &det_p));
             models_map.insert("main".into(), rel_str(ocr_dir, &main_p));
             models_map.insert("check".into(), rel_str(ocr_dir, &chk_p));
-            if second.is_some() {
-                if let Some(s_rel) = prof.read.model_str("second") {
-                    models_map.insert("second".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, s_rel)));
-                }
+            if let Some(path) = &glyph_path {
+                models_map.insert("glyph".into(), rel_str(ocr_dir, path));
+            }
+            if let Some(sp) = &second_path {
+                models_map.insert("second".into(), rel_str(ocr_dir, sp));
             }
             if let Some(c_rel) = prof.read.model_str("code") {
                 models_map.insert("code".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, c_rel)));
@@ -314,7 +325,8 @@ impl OcrEngine {
                     det,
                     read,
                     second,
-                    second_skip: 0.72,
+                    lite_retry,
+                    second_skip: if lite_retry { 0.92 } else { 0.72 },
                     chk,
                     code,
                     rescore,
@@ -422,37 +434,49 @@ impl OcrEngine {
 
         let t_all = Instant::now();
         let base_tf_long = 1024usize;
-        let view = prepare_active_view(rgb, pol, prof.detect.limit.max(1) as usize, base_tf_long);
+        let rows = b.chk.glyph.as_ref().and_then(|_| crate::glyph_verifier::isolated_rows(rgb));
+        let isolated = rows.is_some();
+        let view = prepare_active_view(rgb, pol, prof.detect.limit.max(1) as usize, base_tf_long, isolated);
         let g = &view.work_g;
 
         let t0 = Instant::now();
-        let (mut q, _) = b.det.detect_with_limit(g, prof.detect.up, view.det_limit)?;
-        match &prof.detect.two_scale {
-            serde_json::Value::String(s) if s == "stuck" => {
-                if let Some(sp) = split_stuck_with_limit(&b.det, g, &q, view.det_limit)? {
-                    q = sp;
+        let mut q = if let Some(rows) = rows {
+            rows
+        } else {
+            let (mut q, _) = b.det.detect_with_limit(g, prof.detect.up, view.det_limit)?;
+            match &prof.detect.two_scale {
+                serde_json::Value::String(s) if s == "stuck" => {
+                    if let Some(sp) = split_stuck_with_limit(&b.det, g, &q, view.det_limit)? {
+                        q = sp;
+                    }
                 }
-            }
-            serde_json::Value::String(s) if s == "auto" => {
-                if need_second(g, &q).is_some() {
+                serde_json::Value::String(s) if s == "auto" => {
+                    if need_second(g, &q).is_some() {
+                        let (q2, _) = b.det.detect_with_limit(g, 2.0, view.det_limit)?;
+                        q = merge_scales(&q, &q2);
+                    }
+                }
+                serde_json::Value::Bool(true) => {
                     let (q2, _) = b.det.detect_with_limit(g, 2.0, view.det_limit)?;
                     q = merge_scales(&q, &q2);
                 }
+                _ => {}
             }
-            serde_json::Value::Bool(true) => {
-                let (q2, _) = b.det.detect_with_limit(g, 2.0, view.det_limit)?;
-                q = merge_scales(&q, &q2);
+            if !q.is_empty() {
+                q = coalesce_inline_boxes(g, &q);
+                q = merge_vertical_fragments(g, &q);
             }
-            _ => {}
-        }
-        if !q.is_empty() {
-            q = coalesce_inline_boxes(g, &q);
-            q = merge_vertical_fragments(g, &q);
-        }
-        q = detect_giant_and_spaced_headings(&b.det, g, &q)?;
-        if !q.is_empty() {
-            q.retain(|qq| crop_has_real_contrast(g, qq, 25.0));
-        }
+            q = detect_giant_and_spaced_headings(&b.det, g, &q)?;
+            if !q.is_empty() {
+                q.retain(|qq| crop_has_real_contrast(g, qq, 25.0));
+            }
+            q
+        };
+        let color_cells = if pol == "color" {
+            crate::recognition::refine_color_cells(&view.work_rgb, &mut q)
+        } else {
+            vec![false; q.len()]
+        };
         let ms_det = t0.elapsed().as_secs_f64();
 
         let empty_page = |ms_det: f64| -> Result<PageResultJson, String> {
@@ -468,13 +492,13 @@ impl OcrEngine {
                     }
                     (serde_json::to_value(sr).unwrap(), ts.elapsed().as_secs_f64())
                 } else {
-                    (serde_json::json!([]), 0.0)
+                    (serde_json::json!([]), 0.0_f64)
                 }
             } else {
-                (serde_json::json!([]), 0.0)
+                (serde_json::json!([]), 0.0_f64)
             };
             #[cfg(not(feature = "seal"))]
-            let (seals_json, ms_seal) = (serde_json::json!([]), 0.0);
+            let (seals_json, ms_seal) = (serde_json::json!([]), 0.0_f64);
 
             let mut ms = BTreeMap::new();
             ms.insert("OCR 合計".into(), (t_all.elapsed().as_secs_f64() * 1000.0).round() as u64);
@@ -585,10 +609,14 @@ impl OcrEngine {
         let sp = prof.read.vertical == "restack";
         let mut keep = Vec::new();
         let mut cs = Vec::new();
+        let mut clean_flags = Vec::new();
         for (idx, qq) in r_quads.iter().enumerate() {
-            if let Some(c) = crop_with_rgb(&g_or, qq, pol, sp, Some(&rgb_or)) {
+            let clean = b.chk.glyph.as_ref().and_then(|_| crate::glyph_verifier::clean_line(&rgb_or, qq));
+            let is_clean = clean.is_some();
+            if let Some(c) = clean.or_else(|| crop_with_rgb(&g_or, qq, pol, sp, Some(&rgb_or))) {
                 keep.push(idx);
-                cs.push(c);
+                clean_flags.push(is_clean);
+                cs.push(if pol == "color" { crate::recognition::unframe_cell(&c).unwrap_or(c) } else { c });
             }
         }
         let ms_crop = t1.elapsed().as_secs_f64();
@@ -759,6 +787,9 @@ impl OcrEngine {
                 rayon::join(
                     || {
                         let tr = Instant::now();
+                        if isolated {
+                            return (Ok((Vec::new(), Vec::new())), 0.0);
+                        }
                         let res = recover_residual(
                             &g_or,
                             Some(&rgb_or),
@@ -816,7 +847,7 @@ impl OcrEngine {
         #[cfg(not(feature = "seal"))]
         let (seals_json, ms_seal) = {
             let _ = seal_res;
-            (serde_json::json!([]), 0.0)
+            (serde_json::json!([]), 0.0_f64)
         };
 
         let mut good = Vec::new();
@@ -898,40 +929,17 @@ impl OcrEngine {
             raw_probs_cur.push(mo.raw_probs.clone());
         }
 
-        // Selective FP32 second-reader pure neural confidence arbitration
-        if let Some(sec_reader) = &b.second {
-            let mut need_j = Vec::new();
-            let mut need_crops = Vec::new();
-            for (j, &k) in good.iter().enumerate() {
-                if !vert[k] && crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip) {
-                    need_j.push(j);
-                    need_crops.push(cs[k].clone());
-                }
-            }
-            if !need_crops.is_empty() {
-                let sec_outs = sec_reader.run(&need_crops, false, 0)?;
-                for (j, so) in need_j.into_iter().zip(sec_outs) {
-                    let mut min_s = 1.0f32;
-                    let mut any_s = false;
-                    for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
-                        if cid > 0 {
-                            any_s = true;
-                            if pr < min_s {
-                                min_s = pr;
-                            }
-                        }
-                    }
-                    let mc_sec = if any_s { min_s } else { 0.0 };
-                    if crate::reader::accept_fp32_second(&rd[j], cf[j], mc[j], &so.text, so.conf, mc_sec, Some((&raw_ids_cur[j], &raw_probs_cur[j]))) {
-                        rd[j] = so.text;
-                        cf[j] = so.conf;
-                        mc[j] = (mc_sec * 1000.0).round() / 1000.0;
-                        who[j] = "second";
-                        topks[j] = None;
-                        raw_ids_cur[j] = so.raw_ids;
-                        raw_probs_cur[j] = so.raw_probs;
-                    }
-                }
+        let alternatives = arbitration::retry_lines(b, &cs, &main_outs, &good, &vert)?;
+        for (j, &k) in good.iter().enumerate() {
+            if let Some(alt) = &alternatives[j] {
+                let Some(selected) = arbitration::select(&main_outs[k], alt, &cs[k], b.lite_retry) else { continue };
+                rd[j] = selected;
+                cf[j] = alt.conf;
+                mc[j] = (arbitration::minimum(alt) * 1000.).round() / 1000.;
+                who[j] = "second";
+                topks[j] = None;
+                raw_ids_cur[j] = alt.raw_ids.clone();
+                raw_probs_cur[j] = alt.raw_probs.clone();
             }
         }
 
@@ -1069,7 +1077,13 @@ impl OcrEngine {
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
             let is_hand = ex_chk[k][0] >= prof.check.p_hand;
-            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], &ic_probs[k], is_hand, Some(b.chk.as_ref())) {
+            if who[j] == "main" {
+                if let Some(alt) = &alternatives[j] {
+                    arbitration::mask_disagreement(&mut rd[j], &main_outs[k], alt);
+                }
+            }
+            let ic: &[f32] = if arbitration::cell_text(color_cells[keep[k]], &rd[j], cf[j]) { &[] } else { &ic_probs[k] };
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], ic, is_hand, Some(b.chk.as_ref()), clean_flags[k]) {
                 IconResolveResult::IconOnly { p_icon } => {
                     det_icons.push(IconJson {
                         box_quad: rbox,
@@ -1093,6 +1107,11 @@ impl OcrEngine {
             } else {
                 "その他"
             };
+            let comparison = b.second.as_ref().map(|_| {
+                let original = &main_outs[k].text;
+                let other = alternatives[j].as_ref().map_or(original, |a| &a.text);
+                arbitration::compare(&final_text, original, other)
+            });
             det_lines.push(LineJson {
                 box_quad: rbox,
                 text: final_text,
@@ -1101,15 +1120,16 @@ impl OcrEngine {
                 src: "det",
                 kind: if is_hand { "手書き" } else { "印字" },
                 script,
-                check: cf[j] < prof.check.flag_conf || is_hand || ex_chk[k][3] >= 0.5 || has_unknown,
+                check: cf[j] < prof.check.flag_conf || is_hand || ex_chk[k][3] >= 0.5 || has_unknown
+                    || comparison.as_ref().is_some_and(|c| prof.check.flag_sim.map_or(!c.agree, |t| c.sim < t)),
                 has_unknown,
                 unknown_spans,
                 p_ok: None,
                 reader: who[j],
-                agree: None,
-                sim: None,
+                agree: comparison.as_ref().map(|c| c.agree),
+                sim: comparison.as_ref().map(|c| c.sim),
                 min_conf: Some(mc[j]),
-                diff: None,
+                diff: comparison.map(|c| c.diff),
                 vert: vert[k],
             });
         }
@@ -1254,12 +1274,21 @@ impl OcrEngine {
                                         }
                                     }
                                 }
+                                lq = coalesce_inline_boxes(&g_sub_read, &lq);
+                                lq = merge_vertical_fragments(&g_sub_read, &lq);
+                                lq = detect_giant_and_spaced_headings(&b.det, &g_sub_read, &lq)?;
+                                lq.retain(|q| crop_has_real_contrast(&g_sub_read, q, 25.0));
+                                let local_cells = if pol == "color" {
+                                    crate::recognition::refine_color_cells(&c_sub_read, &mut lq)
+                                } else {
+                                    vec![false; lq.len()]
+                                };
                                 let mut l_keep = Vec::new();
                                 let mut l_cs = Vec::new();
                                 for (idx, qq) in lq.iter().enumerate() {
                                     if let Some(c) = crop_with_rgb(&g_sub_read, qq, pol, false, Some(&c_sub_read)) {
                                         l_keep.push(idx);
-                                        l_cs.push(c);
+                                        l_cs.push(if pol == "color" { crate::recognition::unframe_cell(&c).unwrap_or(c) } else { c });
                                     }
                                 }
                                 let mut loc_ol: Vec<(Quad, String, f32)> = Vec::new();
@@ -1312,6 +1341,19 @@ impl OcrEngine {
                                         l_raw_ids.push(mo.raw_ids.clone());
                                         l_raw_probs.push(mo.raw_probs.clone());
                                     }
+                                    let local_alts = arbitration::retry_lines(b, &l_cs, &lm_outs, &l_good, &[])?;
+                                    for (j, &k) in l_good.iter().enumerate() {
+                                        if let Some(alt) = &local_alts[j] {
+                                            let Some(selected) = arbitration::select(&lm_outs[k], alt, &l_cs[k], b.lite_retry) else { continue };
+                                            l_rd[j] = selected;
+                                            l_cf[j] = alt.conf;
+                                            l_mc[j] = (arbitration::minimum(alt) * 1000.).round() / 1000.;
+                                            l_who[j] = "second";
+                                            l_topks[j] = None;
+                                            l_raw_ids[j] = alt.raw_ids.clone();
+                                            l_raw_probs[j] = alt.raw_probs.clone();
+                                        }
+                                    }
                                     if let Some(rs) = &b.rescore {
                                         if !l_good.is_empty() {
                                             l_rd = rs.rescore_lines(&l_rd, &l_topks)?;
@@ -1342,7 +1384,13 @@ impl OcrEngine {
                                     for (j, &k_i) in l_good.iter().enumerate() {
                                         let qb = lq[l_keep[k_i]];
                                         let is_hand = lex_chk[k_i][0] >= prof.check.p_hand;
-                                        let (l_txt, has_unknown, unknown_spans) = match resolve_icon_line(&l_rd[j], &l_raw_ids[j], &l_raw_probs[j], &l_cs[k_i], &lic_probs[k_i], is_hand, Some(b.chk.as_ref())) {
+                                        if l_who[j] == "main" {
+                                            if let Some(alt) = &local_alts[j] {
+                                                arbitration::mask_disagreement(&mut l_rd[j], &lm_outs[k_i], alt);
+                                            }
+                                        }
+                                        let ic: &[f32] = if arbitration::cell_text(local_cells[l_keep[k_i]], &l_rd[j], l_cf[j]) { &[] } else { &lic_probs[k_i] };
+                                        let (l_txt, has_unknown, unknown_spans) = match resolve_icon_line(&l_rd[j], &l_raw_ids[j], &l_raw_probs[j], &l_cs[k_i], ic, is_hand, Some(b.chk.as_ref()), false) {
                                             IconResolveResult::IconOnly { p_icon } => {
                                                 loc_icons.push(IconJson {
                                                     box_quad: unmap_loc(&qb),
@@ -1363,6 +1411,11 @@ impl OcrEngine {
                                         } else {
                                             "その他"
                                         };
+                                        let comparison = b.second.as_ref().map(|_| {
+                                            let original = &lm_outs[k_i].text;
+                                            let other = local_alts[j].as_ref().map_or(original, |a| &a.text);
+                                            arbitration::compare(&l_txt, original, other)
+                                        });
                                         loc_line_jsons.push(LineJson {
                                             box_quad: unmap_loc(&qb),
                                             text: l_txt,
@@ -1371,15 +1424,16 @@ impl OcrEngine {
                                             src: "det",
                                             kind: if is_hand { "手書き" } else { "印字" },
                                             script,
-                                            check: l_cf[j] < prof.check.flag_conf || is_hand || lex_chk[k_i][3] >= 0.5 || has_unknown,
+                                            check: l_cf[j] < prof.check.flag_conf || is_hand || lex_chk[k_i][3] >= 0.5 || has_unknown
+                                                || comparison.as_ref().is_some_and(|c| prof.check.flag_sim.map_or(!c.agree, |t| c.sim < t)),
                                             has_unknown,
                                             unknown_spans,
                                             p_ok: None,
                                             reader: l_who[j],
-                                            agree: None,
-                                            sim: None,
+                                            agree: comparison.as_ref().map(|c| c.agree),
+                                            sim: comparison.as_ref().map(|c| c.sim),
                                             min_conf: Some(l_mc[j]),
-                                            diff: None,
+                                            diff: comparison.map(|c| c.diff),
                                             vert: false,
                                         });
                                     }
@@ -1760,7 +1814,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
             let is_hand = e2[k][0] >= p_hand;
-            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&mo.text, &mo.raw_ids, &mo.raw_probs, &cc[k], &ic2[k], is_hand, Some(chk)) {
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&mo.text, &mo.raw_ids, &mo.raw_probs, &cc[k], &ic2[k], is_hand, Some(chk), false) {
                 IconResolveResult::IconOnly { p_icon } => {
                     rec_icons.push(IconJson {
                         box_quad: rbox,

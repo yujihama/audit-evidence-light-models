@@ -11,6 +11,7 @@
       "main": "models/g3f_clean_lite_p70/line_body.onnx",
       "code": "models/code_clean/line_body.onnx",
       "rescore": null,
+      "retry": "models/g4_clean_qat_int8/line_body.onnx",
       "hard": "models/h1_clean/line_body.onnx",
       "second": "models/g1_clean_lite_p70/line_body.onnx",
       "ver": "models/v4_clean_p70/ver.onnx"

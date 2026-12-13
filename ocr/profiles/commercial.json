@@ -10,6 +10,7 @@
     "polarity": "color",
     "vertical": "restack",
     "models": {
+      "glyph": "models/glyph_verifier.onnx",
       "main": "models/g4_clean_qat_int8/line_body.onnx",
       "code": "models/code_clean/line_body.onnx",
       "rescore": "models/rescore_clean/rescore.onnx",

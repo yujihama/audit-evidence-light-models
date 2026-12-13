@@ -1,3 +1,4 @@
+mod arbitration;
 mod det;
 mod imgproc;
 mod npz;
@@ -5,6 +6,9 @@ mod ort_api;
 mod pipeline;
 mod profile;
 mod reader;
+mod recognition;
+mod glyph_shapes;
+mod glyph_verifier;
 #[cfg(feature = "seal")]
 mod seal;
 #[cfg(feature = "table")]

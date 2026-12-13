@@ -59,6 +59,42 @@ def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, 
     return np.array(out, np.float32).reshape(-1, 4, 2), np.array(sc, np.float32)
 
 
+def _dedup_bands(whole, cut):
+    """Prefer boxes farthest from a seam. Only intact boxes can suppress others."""
+    out, scores, remaining = [], [], []
+    if not whole:
+        return out, scores, cut
+    items = sorted(whole, key=lambda x: -x[5]) + cut
+    quads = np.stack([item[0] for item in items])
+    x0, y0 = quads.min(axis=1).T
+    x1, y1 = quads.max(axis=1).T
+    cx, cy = quads.mean(axis=1).T
+    bands = np.array([item[2] for item in items])
+    kept = np.zeros(len(items), bool)
+    for i, item in enumerate(items):
+        # Test both directions, including the boundary. Cut fragments also
+        # compete with intact boxes in their own band.
+        n = min(i, len(whole))
+        candidates = kept[:n] & (x0[:n] <= x1[i]) & (x1[:n] >= x0[i])
+        if i < len(whole):
+            candidates &= bands[:n] != bands[i]
+        j = np.flatnonzero(candidates)
+        if j.size:
+            inside = ((x0[j] <= cx[i]) & (cx[i] <= x1[j]) &
+                      (y0[j] <= cy[i]) & (cy[i] <= y1[j]))
+            contains = ((x0[i] <= cx[j]) & (cx[j] <= x1[i]) &
+                        (y0[i] <= cy[j]) & (cy[j] <= y1[i]))
+            if (inside | contains).any():
+                continue
+        if i < len(whole):
+            kept[i] = True
+            out.append(item[0])
+            scores.append(item[1])
+        else:
+            remaining.append(item)
+    return out, scores, remaining
+
+
 class LineDet:
     """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
     def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):
@@ -111,12 +147,9 @@ class LineDet:
             for q, c in zip(Q, sc):
                 q = q + np.array([0, y0], np.float32); mt = q[:, 1].min() - y0 if k > 0 else 1e9; mb = y0 + bh - q[:, 1].max() if k < n - 1 else 1e9
                 (cut if min(mt, mb) <= 20 else whole).append((q, float(c), k, mt <= 20, mb <= 20, min(mt, mb)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
+        out, S, cut = _dedup_bands(whole, cut)
+        used = set()
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max())
         for i, (q, c, k, top, bot, _) in enumerate(cut):
             if i in used: continue
             b = list(bb(q)); k1 = k
@@ -144,12 +177,9 @@ class LineDet:
             for q, c in zip(Q, sc):
                 q = q + np.array([x0, 0], np.float32); ml = q[:, 0].min() - x0 if k > 0 else 1e9; mr = x0 + bw - q[:, 0].max() if k < n - 1 else 1e9
                 (cut if min(ml, mr) <= 24 else whole).append((q, float(c), k, ml <= 24, mr <= 24, min(ml, mr)))
-        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max()); hit = lambda q, b: b[0] <= q[:, 0].mean() <= b[2] and b[1] <= q[:, 1].mean() <= b[3]; out = []; B = []
-        for q, c, k, _, _, _ in sorted(whole, key=lambda x: -x[5]):
-            b = bb(q)
-            if any(k2 != k and (hit(q, b2) or hit(q2, b)) for (q2, b2, k2) in B): continue
-            B.append((q, b, k)); out.append(q); S.append(c)
-        cut = [x for x in cut if not any(hit(x[0], b2) or hit(q2, bb(x[0])) for (q2, b2, _) in B)]; used = set()
+        out, S, cut = _dedup_bands(whole, cut)
+        used = set()
+        bb = lambda q: (q[:, 0].min(), q[:, 1].min(), q[:, 0].max(), q[:, 1].max())
         for i, (q, c, k, lft, rgt, _) in enumerate(cut):
             if i in used: continue
             b = list(bb(q)); k1 = k
@@ -450,6 +480,8 @@ def coalesce_inline_boxes(g, Q):
     short_cnt = int(((bw < 3.2 * bh) & is_horiz).sum())
     if len(Q) < 90 and short_cnt < 18:
         return Q
+    centers_y = 0.5 * (B[:, 1] + B[:, 3])
+    heights = bh.astype(np.float64)
     order_i = np.argsort(B[:, 0], kind="stable")
     used = np.zeros(len(Q), bool)
     out = []
@@ -463,10 +495,11 @@ def coalesce_inline_boxes(g, Q):
         cx0, cy0, cx1, cy1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
         ch = cy1 - cy0
         # 同じ Y 帯にある右側隣接候補を探す
-        cands = [int(j) for j in range(len(Q)) if not used[j] and is_horiz[j]
-                 and abs(0.5 * (cy0 + cy1) - 0.5 * (B[j, 1] + B[j, 3])) <= 0.32 * min(ch, float(B[j, 3] - B[j, 1]))
-                 and 0.68 <= (float(B[j, 3] - B[j, 1]) / max(ch, 1.0)) <= 1.45]
-        cands.sort(key=lambda j: float(B[j, 0]))
+        # order_i is stable in X, including ties in the original detection order.
+        ratio = heights / max(ch, 1.0)
+        nearby = (~used & is_horiz & (np.abs(centers_y - 0.5 * (cy0 + cy1)) <=
+                  0.32 * np.minimum(ch, heights)) & (ratio >= 0.68) & (ratio <= 1.45))
+        cands = order_i[nearby[order_i]].tolist()
         merged = False
         for j in cands:
             jx0, jy0, jx1, jy1 = float(B[j, 0]), float(B[j, 1]), float(B[j, 2]), float(B[j, 3])
@@ -1612,6 +1645,40 @@ def _make_gemm_onnx_bytes(W, b):
     return _pb_field(1, 0, 8) + _pb_field(7, 2, graph) + _pb_field(8, 2, _pb_field(2, 0, 13))
 
 
+def _straighten_line(a):
+    """Recover vertical resolution only for long lines with consistent baseline drift."""
+    h, w = a.shape
+    if h != 32 or w < 192:
+        return a
+    # Use block centroids so a stamp or a single tall glyph cannot set the angle.
+    step = w // 8
+    ink = a[:, :8 * step].reshape(h, 8, step) < 140
+    mass = ink.sum(axis=2)
+    counts = mass.sum(axis=0)
+    if counts.min() < 16:
+        return a
+    centers = (np.arange(h) @ mass) / counts
+    if np.ptp(centers) < 5:
+        return a
+    left, right = np.triu_indices(8, 2)
+    drift = 8 * np.median((centers[right] - centers[left]) / (right - left))
+    if not 6 <= abs(drift) <= min(24, 0.07 * w):
+        return a
+    slope = drift / (8 * step)
+    intercept = np.median(centers - drift * (np.arange(8) + 0.5) / 8)
+    if np.count_nonzero(np.abs(centers - intercept - slope * step * (np.arange(8) + 0.5)) < 2) < 6:
+        return a
+    y, x = np.nonzero(a < 140)
+    offset = y - slope * x
+    lo, hi = np.percentile(offset, (2, 98))
+    height = hi - lo + 1
+    if not 7 <= height <= 21 or height > 0.82 * (y.max() - y.min() + 1):
+        return a
+    scale = min(2.5, 23 / height, 4800 / w)
+    mat = np.array([[scale, 0, 0], [-scale * slope, scale, 15.5 - scale * (lo + hi) / 2]])
+    return cv2.warpAffine(a, mat, (round(w * scale), 32), flags=cv2.INTER_CUBIC, borderValue=255)
+
+
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。"""
     def __init__(self, onnx, threads=4, fix=False, pool=None, words=None):
@@ -1629,12 +1696,16 @@ class LineReader:
                 dp = os.path.join(os.path.dirname(mdir), "g4_clean_qat_int8", "line_head_delta.json")
             if os.path.isfile(dp):
                 import base64, json as _json
-                d_obj = _json.load(open(dp, encoding="utf-8"))
-                rows_d = d_obj["rows"]
-                sc_d = np.asarray(d_obj["scales"], dtype=np.float32)[:, None]
-                q_d = np.frombuffer(base64.b64decode(d_obj["q_dW_b64"]), dtype=np.int8).reshape(len(rows_d), int(d_obj["dim"]))
-                W_h[rows_d] += q_d.astype(np.float32) * sc_d
-                b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
+                with open(dp, encoding="utf-8") as f_delta:
+                    d_obj = _json.load(f_delta)
+                # Legacy deltas were shared with g4_clean. New deltas are
+                # specific to a vocabulary and its encoder.
+                if d_obj.get("model", os.path.basename(mdir)) == os.path.basename(mdir):
+                    rows_d = d_obj["rows"]
+                    sc_d = np.asarray(d_obj["scales"], dtype=np.float32)[:, None]
+                    q_d = np.frombuffer(base64.b64decode(d_obj["q_dW_b64"]), dtype=np.int8).reshape(len(rows_d), int(d_obj["dim"]))
+                    W_h[rows_d] += q_d.astype(np.float32) * sc_d
+                    b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
             W_t = np.ascontiguousarray(W_h.T, dtype=np.float32)
             b_v = np.ascontiguousarray(b_h, dtype=np.float32)
             self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
@@ -1657,6 +1728,7 @@ class LineReader:
             if return_margin: return (*res, np.zeros(0, np.float32))
             if return_topk: return (*res, [])
             return res
+        crops = [_straighten_line(c) for c in crops]
         widths = [c.shape[1] for c in crops]
         out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None; topks = [None] * n_crops if return_topk else None
         order_ = np.argsort(widths, kind="stable")

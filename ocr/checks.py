@@ -4,11 +4,13 @@
   OcrPlus      : 行の検出 → 向き → 字ではない行を落とす → 読み取り → 抽出漏れの候補を確かめて読み足す、までを通しで行う。各行に確からしさと由来(検出 / 読み足し)を付ける。
   SealChecker  : 切り出した押印の候補が本当に印影かを確かめる(train_seal3.py で学習)。
 usage(単体): python checks.py LINE.onnx DET.onnx CHECK.onnx IMAGE [IMAGE ...]"""
-import json, math, os, sys, time
+import json, math, os, sys, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)
 _POOL = ThreadPoolExecutor(8)
 import numpy as np, cv2, onnxruntime as ort
+import glyph_shapes
+import glyph_verifier
 from ocr_pipe import (
     LineDet, LineReader, coalesce_inline_boxes, crop, crop_restack, fix_vertical,
     is_tall, map_box_view, map_quad_view, merge_scales, merge_vertical_fragments,
@@ -141,11 +143,120 @@ _ICON_SHAPE_ALIASES = frozenset("○●◎△▲▽▼◇◆☆★O口ロ図回�
 _ICON_ENCLOSED_KANJI = frozenset("図回田凹凸")
 
 
-def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None):
+def _unframe_cell(a):
+    """Remove a complete table frame when it dwarfs a tiny row of ink."""
+    if a is None or a.shape[1] < 40 or a.shape[1] > 160:
+        return a
+    ink = a < 200
+    rules = np.flatnonzero(ink.mean(1) >= 0.72)
+    if len(rules) < 2:
+        return a
+    gap = np.argmax(np.diff(rules))
+    top, bottom = rules[gap] + 1, rules[gap+1]
+    if not 10 <= bottom - top <= 22:
+        return a
+    cols = np.flatnonzero(ink[top:bottom].mean(0) >= 0.85)
+    if len(cols) < 2:
+        return a
+    gap = np.argmax(np.diff(cols))
+    left, right = cols[gap] + 1, cols[gap+1]
+    if right - left < 0.60 * a.shape[1]:
+        return a
+    inner = a[top+1:bottom-1, left:right]
+    x, y, w, h = cv2.boundingRect((inner < 180).astype(np.uint8))
+    if h < 4 or h > 10 or w < 2*h:
+        return a
+    pad = max(2, round(0.25*h))
+    tight = np.pad(inner[y:y+h, x:x+w], pad, constant_values=255)
+    return cv2.resize(tight, (round(32*tight.shape[1]/tight.shape[0]), 32), interpolation=cv2.INTER_CUBIC)
+
+
+def _refine_color_cells(bgr, quads):
+    """Recenter split single-glyph boxes on dark ink inside a flat tinted cell."""
+    if bgr is None or bgr.ndim != 3 or bgr.shape[2] != 3 or not len(quads):
+        return quads, np.zeros(len(quads), bool)
+    sizes = np.ptp(quads, axis=1)
+    candidates = np.flatnonzero((sizes.min(1) >= 10) & (sizes.max(1) <= 96) &
+                                (sizes.max(1) <= 3 * sizes.min(1)))
+    result = quads.copy()
+    seen = set()
+    refined = np.zeros(len(quads), bool)
+    keep = np.ones(len(quads), bool)
+    for i in candidates:
+        q = quads[i]
+        if abs(q[1, 1] - q[0, 1]) > 2:
+            continue
+        x, y = np.rint(q.mean(0)).astype(int)
+        r = int(sizes[i, 0] * 0.48)
+        if x < r or x + r >= bgr.shape[1] or not 0 <= y < bgr.shape[0]:
+            continue
+        bg = bgr[y, x - r].astype(int)
+        if bg.min() < 170 or np.ptp(bg) < 22 or np.max(np.abs(bgr[y, x + r] - bg)) > 8:
+            continue
+        # Both side margins must end at the same background boundary.
+        start, end = max(0, y - 3*r), min(bgr.shape[0], y + 3*r + 1)
+        margins = bgr[start:end, [x-r, x+r]]
+        edges = np.flatnonzero(np.abs(margins - bg).max(axis=(1, 2)) > 8) + start
+        split = np.searchsorted(edges, y)
+        if not 0 < split < len(edges):
+            continue
+        top, bottom = edges[split - 1] + 1, edges[split]
+        patch = bgr[top:bottom, x-r:x+r+1]
+        if not 1.2*r <= len(patch) <= 4*r:
+            continue
+        ink = cv2.inRange(patch, (0, 0, 0), tuple(map(int, bg - 38)))
+        u, v, w, h = cv2.boundingRect(ink)
+        if not (0.70*h <= w <= 1.35*h and 0.28*len(patch) <= h <= 0.72*len(patch)
+                and abs(u + w/2 - r) <= 0.25*w and abs(v + h/2 - len(patch)/2) <= 0.25*h):
+            continue
+        x0, y0 = x-r+u, top+v
+        key = (x0, y0, w, h)
+        if key in seen:
+            keep[i] = False
+            continue
+        seen.add(key)
+        refined[i] = True
+        l, t, right, b = x0 - 0.45*h, y0 - 0.18*h, x0 + w + 0.45*h, y0 + 1.18*h
+        result[i] = [[l, t], [right, t], [right, b], [l, b]]
+    return result[keep], refined[keep]
+
+
+def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=None, verify_glyph=False):
     """行内の未学習アイコン・不明字形を '■' に変換し、アイコン単独枠を icon_only として分離する。
     Returns: (kind 'line'|'icon_only', final_text, has_unknown, unknown_spans, peak_p_icon)"""
     text = text or ""
+    # Only abstain when every frame of the aligned CTC character is weak.
+    # Blank frames, missing logits and resegmented strings are not evidence.
+    if (text and raw_item is not None and len(raw_item) >= 2
+            and raw_item[0] is not None and raw_item[1] is not None
+            and len(raw_item[0]) == len(raw_item[1]) > 0 and np.min(raw_item[1]) < 0.20):
+        probs = _decoded_char_probs(raw_item, len(text))
+        # An unreliable line is already flagged for review. Localize a weak
+        # run only if it is isolated in otherwise reliable text.
+        if probs is not None and ((len(probs) == 1 and probs[0] < 0.10) or (
+                probs[0] >= 0.80 and probs[-1] >= 0.80
+                and all(p < 0.20 or p >= 0.80 for p in probs))):
+            text = "".join("□" if p < 0.20 and not ch.isspace() else ch for ch, p in zip(text, probs))
     if is_hand:
+        # A compact graphic can look handwritten. Require spatial support
+        # across at least half the crop before overriding a shape alias.
+        compact = crop_img is not None and crop_img.shape[0] == 32 and 32 <= crop_img.shape[1] <= 68
+        if compact and (text in _ICON_SHAPE_ALIASES or text in ("0", "□")):
+            for a, b, pk, mn in _extract_icon_spans(crop_img, icon_prob):
+                if b - a >= max(20, 0.5 * crop_img.shape[1]) and pk >= 0.94 and mn >= 0.82:
+                    return "icon_only", "", False, [], pk
+        if (compact and len(text) == 1 and unicodedata.category(text) == "Po" and chk is not None
+                and any(pk >= 0.88 and b - a >= 0.5 * crop_img.shape[1]
+                        for a, b, pk, _ in _extract_icon_spans(crop_img, icon_prob))):
+            # A symbol-like prediction needs independent confirmation on two stride phases.
+            for shift in (1, 2):
+                padded = np.pad(crop_img, ((0, 0), (shift, 0)), constant_values=255)
+                spans = _extract_icon_spans(crop_img, chk.icon_prob_single(padded), shift)
+                if not any(pk >= 0.98 and mn >= 0.90 and b-a >= 0.5 * crop_img.shape[1]
+                           for a, b, pk, mn in spans):
+                    break
+            else:
+                return "icon_only", "", False, [], float(np.max(icon_prob))
         if "□" not in text:
             return "line", text, False, [], 0.0
         collapsed = []
@@ -157,6 +268,21 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         final_text = "".join(c for c, _ in collapsed)
         unk_spans = [[idx, idx + 1] for idx, (_, u) in enumerate(collapsed) if u]
         return "line", final_text, bool(unk_spans), unk_spans, 0.0
+
+    # A nonuniform crop can shift the inferred grid by a whole character.
+    # Keep the legacy shape-only path for installations without the CNN.
+    use_cnn = getattr(chk, "glyph", None) is not None
+    if ((verify_glyph or not use_cnn or "□" in text) and len(text) >= 3 and crop_img is not None and crop_img.shape[0] == 32
+            and raw_item is not None and len(raw_item) >= 2 and raw_item[1] is not None
+            and raw_item[0] is not None and len(raw_item[0]) == len(raw_item[1])
+            and len(raw_item[1]) and (use_cnn or np.min(raw_item[1]) < 0.9995)):
+        probs = _decoded_char_probs(raw_item, len(text))
+        if probs is not None:
+            fallback = glyph_shapes.verify(text, probs, crop_img) if verify_glyph or not use_cnn else text
+            if use_cnn:
+                text = glyph_verifier.verify(chk.glyph, chk.chars, text, probs, crop_img, fallback, rescue_only=not verify_glyph)
+            else:
+                text = fallback
 
     used_phase_shift = False
     raw_spans = _extract_icon_spans(crop_img, icon_prob, 0)
@@ -183,7 +309,7 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
         if raw_item is not None and len(raw_item) >= 2 and raw_item[0] is not None and raw_item[1] is not None:
             row = raw_item[0]
             rprs = raw_item[1]
-            n_raw = len(row)
+            n_raw = min(len(row), len(rprs))
             t = 0
             while t < n_raw:
                 cid = int(row[t])
@@ -231,6 +357,16 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
             if w_sp >= 16 and pk >= 0.88:
                 spans.append((px0, px1, pk))
             continue
+        # For a disputed interior glyph, validate the same location on a
+        # second stride phase. A peak elsewhere on the line is irrelevant.
+        if (chk is not None and len(ov_idx) == 1 and 0 < ov_idx[0] < len(text) - 1
+                and "一" <= text[ov_idx[0]] <= "鿿" and 16 <= w_sp and mn >= 0.90 and pk < 0.94):
+            padded = np.pad(crop_img, ((0, 0), (2, 0)), constant_values=255)
+            confirmed = _extract_icon_spans(crop_img, chk.icon_prob_single(padded), 2)
+            if any(min(b, px1) - max(a, px0) >= 0.75 * w_sp and peak >= 0.96 and mean >= 0.90
+                   for a, b, peak, mean in confirmed):
+                spans.append((px0, px1, pk))
+                continue
         # 既に読めている文字を '■' で置換するには強いアイコン根拠(peak >= 0.88)を必須とする
         if pk < 0.88:
             continue
@@ -247,6 +383,21 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
                 or text[i0 - 1] in "０１２３４５６７８９一二三四五六七八九十百千万第全各数何"
             )
             if has_num_prefix and cprobs[i0] >= 0.55 and pk < 0.94:
+                all_ok = False
+                break
+            # Narrow high-confidence zeros and confidently read CJK should
+            # survive a weaker graphic response (e.g. a colored table cell).
+            if ch0 == "0" and cprobs[i0] >= 0.90 and non_ws_cnt == 1:
+                _, _, iw, ih = cv2.boundingRect((crop_img < 160).astype(np.uint8))
+                if iw < 0.80 * ih:
+                    all_ok = False
+                    break
+            if (cprobs[i0] >= 0.98 and "一" <= ch0 <= "鿿"
+                    and ch0 not in _ICON_SHAPE_ALIASES and mn < 0.92):
+                all_ok = False
+                break
+            if (i0 == 0 and non_ws_cnt > 1 and unicodedata.category(ch0) == "Po"
+                    and cprobs[i0] >= 0.45 and mn < 0.92):
                 all_ok = False
                 break
             if cprobs[i0] < 0.86:
@@ -272,6 +423,14 @@ def resolve_icon_line(text, raw_item, crop_img, icon_prob, is_hand=False, chk=No
                 continue
             all_ok = False
             break
+        # Do not erase a glyph confirmed independently by both its tile
+        # classifier and reference shape on a moderate icon response.
+        if all_ok and use_cnn and pk < 0.98 and len(ov_idx) == 1 and "□" not in text:
+            i = ov_idx[0]
+            masked = text[:i] + "□" + text[i+1:]
+            if glyph_verifier.verify(chk.glyph, chk.chars, masked, cprobs, crop_img,
+                                     masked, rescue_only=True) == text:
+                continue
         if all_ok:
             spans.append((px0, px1, pk))
 
@@ -743,6 +902,69 @@ def _decoded_char_probs(raw_main, n_chars):
     return out if len(out) == n_chars else None
 
 
+def _mixed_token(text):
+    return (4 <= len(text) <= 16 and sum(c.isascii() for c in text) == 1
+            and sum("一" <= c <= "鿿" for c in text) >= 3)
+
+
+def _ink_gap(text, raw, crop_img):
+    """Return one missing full-width slot, requiring both pitch and visible ink."""
+    if len(text) < 5 or "□" in text or any(c.isascii() or c.isspace() for c in text):
+        return None
+    ids = raw[0]
+    starts = np.flatnonzero((ids > 0) & (ids != np.r_[0, ids[:-1]]))
+    if len(starts) != len(text):
+        return None
+    gaps = np.diff(starts)
+    i = int(gaps.argmax()) + 1
+    pitch = float(np.median(gaps))
+    if pitch < 5 or not 1.65*pitch <= gaps[i-1] <= 2.4*pitch:
+        return None
+    if np.count_nonzero(np.abs(gaps - pitch) > 0.35*pitch) != 1:
+        return None
+    # CTC peaks lag the ink. Probe the central band of the missing cell.
+    scale = crop_img.shape[1] / len(ids)
+    left = round((starts[i-1] + 0.40*pitch)*scale)
+    right = round((starts[i-1] + 1.10*pitch)*scale)
+    patch = crop_img[4:28, left:right]
+    return i if patch.size and (patch < 160).mean() >= 0.08 else None
+
+
+def _recover_gap(text, raw, crop_img, other, raw_other):
+    if len(other) != len(text) + 1:
+        return None
+    i = _ink_gap(text, raw, crop_img)
+    if i is None or other[:i] + other[i+1:] != text:
+        return None
+    ps = _decoded_char_probs(raw_other, len(other))
+    if ps is None or min(ps[:i] + ps[i+1:]) < 0.90:
+        return None
+    if ps[i] >= 0.97:
+        return other
+    return other[:i] + "□" + other[i+1:]
+
+
+def _mask_disagreement(text, raw, other, raw_other):
+    """Abstain on one disputed glyph between reliable, matching neighbors."""
+    if (not other or text == other or len(text) != len(other) or len(text) < 3
+            or text.isascii() or "□" in text):
+        return text
+    diff = [i for i, (a, b) in enumerate(zip(text, other)) if a != b]
+    if len(diff) != 1 or not 0 < diff[0] < len(text) - 1:
+        return text
+    i = diff[0]
+    if text[i].isascii() or text[i].isdigit():
+        return text
+    # A short cell has too little surrounding context to reject a plausible
+    # reading on moderate disagreement alone.
+    threshold = 0.45 if len(text) < 5 else 0.70
+    for item in (raw, raw_other):
+        ps = _decoded_char_probs(item, len(text))
+        if ps is None or ps[i] >= threshold or min(ps[:i] + ps[i+1:]) < 0.90:
+            return text
+    return text[:i] + "□" + text[i+1:]
+
+
 def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec, raw_main=None):
     """辞書・置換規則を一切使わず、INT8 主モデルと FP32 2段目モデルの純粋なニューラル出力・確信度のみで合議する。"""
     if not sec_txt or sec_txt == rd_txt:
@@ -1011,7 +1233,15 @@ class OcrPlus:
         if P["detect"].get("model"): det_onnx = mp(P["detect"]["model"])
         if C.get("model"): check_onnx = mp(C["model"])
         if rm.get("main"): line_onnx = mp(rm["main"])
+        self.lite_retry = False
         if rm.get("second") and second: second = mp(rm["second"])
+        elif second is None and rm.get("retry") and not route:
+            retry = mp(rm["retry"])
+            parts = ("chars.txt", "line_head.npz")
+            if os.path.isfile(retry) and all(os.path.isfile(os.path.join(os.path.dirname(retry), f)) for f in parts):
+                second = retry
+                self.lite_retry = True
+                second_skip = 0.92
         if route: route = (mp(rm["ver"]) if rm.get("ver") else route[0], mp(rm["hard"]) if rm.get("hard") else route[1])
         if code is False: code = None
         elif code is None and rm.get("code"): code = mp(rm["code"])
@@ -1025,6 +1255,11 @@ class OcrPlus:
         else:
             self.smart_skip = smart_skip
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
+        self.chk.glyph = None
+        if rm.get("glyph") and os.path.isfile(mp(rm["glyph"])):
+            self.models["glyph"] = mp(rm["glyph"])
+            self.chk.glyph = ort.InferenceSession(self.models["glyph"], ort_opts(1), providers=["CPUExecutionProvider"])
+            self.chk.chars = self.read.chars
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
         st2_th = max(rt, min(4, threads))
         self.second = LineReader(second, st2_th, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
@@ -1038,14 +1273,15 @@ class OcrPlus:
 
     def __call__(self, bgr, info=None, seal=None, on_orient=None, auto_view=True, det_limit_override=None, seal_bgr=None, work_g_ready=None):
         info = {} if info is None else info
-        view = prepare_active_view(bgr, self.pol, self.det.limit, 1024) if auto_view else None
+        rows = glyph_verifier.isolated_rows(bgr) if self.chk.glyph is not None else None
+        view = prepare_active_view(bgr, self.pol, self.det.limit, 1024) if auto_view and rows is None else None
         work_bgr = view["work_bgr"] if view is not None else bgr
         w_g = view["work_g"] if view is not None else work_g_ready
         lim = det_limit_override if det_limit_override is not None else (view["det_limit"] if view is not None else None)
         use_persp_seal = bool(view is not None and seal_bgr is None and view.get("h_inv") is not None)
         s_bgr = view["persp_bgr"] if use_persp_seal else (bgr if seal_bgr is None else seal_bgr)
         persp_only_view = dict(is_active=True, rx0=0, ry0=0, sx=1.0, sy=1.0, orig_w=bgr.shape[1], orig_h=bgr.shape[0], h_inv=view["h_inv"]) if use_persp_seal else None
-        out = self._run(work_bgr, info, seal, on_orient=on_orient, det_limit=lim, seal_bgr=s_bgr, work_g_ready=w_g)
+        out = self._run(work_bgr, info, seal, on_orient=on_orient, det_limit=lim, seal_bgr=s_bgr, work_g_ready=w_g, rows=rows)
         if view is not None and view["is_active"]:
             for o in out:
                 o["box"] = map_quad_view(o["box"], view)
@@ -1090,6 +1326,14 @@ class OcrPlus:
                 nb = raw1[k][0] > 0
                 mc_k = float(raw1[k][1][nb].min()) if nb.any() else 0.0
                 cf_k = None if self.route is not None else float(cf0[k])
+                if self.route is None and _ink_gap(rd0[k], raw1[k], cs[k]) is not None:
+                    need.append(k)
+                    continue
+                if self.lite_retry:
+                    if not rd0[k] or _mixed_token(rd0[k]) or (not rd0[k].isascii() and "□" not in rd0[k]
+                                      and (cf_k < 0.98 or mc_k < self.second_skip)):
+                        need.append(k)
+                    continue
                 if (not nb.any()) or _want_fp32_second(rd0[k], mc_k, self.second_skip, cf=cf_k):
                     need.append(k)
             self.nsec[0] += len(need); self.nsec[1] += len(cs); return bad, need
@@ -1107,23 +1351,29 @@ class OcrPlus:
         need = [k for k in range(len(cs)) if not bad[k]]
         return bad, need
 
-    def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False, det_limit=None, seal_bgr=None, work_g_ready=None):
+    def _run_stage1(self, bgr, info, seal=None, on_orient=None, defer_second=False, det_limit=None, seal_bgr=None, work_g_ready=None, rows=None):
         if work_g_ready is not None:
             g = work_g_ready
         else:
             g_raw = ocr_to_gray(bgr, self.pol) if bgr.ndim == 3 else bgr
             g = preprocess_page_gray(g_raw, bgr if bgr.ndim == 3 else None)
         t = time.time()
-        Q = self.det(g, up=self.up, limit=det_limit)
-        why = self._second(g, Q, limit=det_limit) if self.two_scale else None
-        Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q
-        if len(Q):
-            Q = coalesce_inline_boxes(g, Q)
-            Q = merge_vertical_fragments(g, Q)
-        Q = _detect_giant_and_spaced_headings(self.det, g, Q)
-        if len(Q):
-            real_m = np.array([_crop_has_real_contrast(g, q, 25.0) for q in Q], bool)
-            Q = Q[real_m]
+        if rows is not None:
+            Q, why = rows, None
+        else:
+            Q = self.det(g, up=self.up, limit=det_limit)
+            why = self._second(g, Q, limit=det_limit) if self.two_scale else None
+            Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q
+            if len(Q):
+                Q = coalesce_inline_boxes(g, Q)
+                Q = merge_vertical_fragments(g, Q)
+            Q = _detect_giant_and_spaced_headings(self.det, g, Q)
+            if len(Q):
+                real_m = np.array([_crop_has_real_contrast(g, q, 25.0) for q in Q], bool)
+                Q = Q[real_m]
+        color_cells = np.zeros(len(Q), bool)
+        if self.pol == "color":
+            Q, color_cells = _refine_color_cells(bgr, Q)
         why = why and why[0]
         self.t[0] += time.time() - t
         info.update(side=False, up=False, dropped=[], icons=[], second_det=why)
@@ -1160,7 +1410,13 @@ class OcrPlus:
             R = np.stack([order(np.stack([q[:, 1], W0 - 1 - q[:, 0]], 1)) for q in Q])
         back = (lambda q: np.stack([W0 - 1 - q[:, 1], q[:, 0]], 1)) if side else (lambda q: q)
         sp = self.vertical == "restack"
-        cr = [crop(G, q, self.pol, sp, bgr=B_or) for q in R]
+        cr, clean_flags = [], []
+        for q in R:
+            clean = glyph_verifier.clean_line(B_or, q) if self.chk.glyph is not None else None
+            clean_flags.append(clean is not None)
+            cr.append(clean if clean is not None else crop(G, q, self.pol, sp, bgr=B_or))
+        if self.pol == "color":
+            cr = [_unframe_cell(c) for c in cr]
         keep = [k for k, c in enumerate(cr) if c is not None]
         cs = [cr[k] for k in keep]
         self.t[1] += time.time() - t
@@ -1254,7 +1510,7 @@ class OcrPlus:
             t = time.time(); r = self.second.run(cs); self.t[5] += time.time() - t; return r
 
         def f_recover():
-            if not self.recover: return [], []
+            if rows is not None or not self.recover: return [], []
             t = time.time(); C = find_residual(G, R[keep]); res = []; rec_icons = []
             if len(C):
                 C = np.array([q for q in C if _crop_has_real_contrast(G, q, 28.0)], np.float32).reshape(-1, 4, 2)
@@ -1306,7 +1562,7 @@ class OcrPlus:
         elif want_margin: rd0, cf0, raw1, margins = mres; topks = None
         elif want_topk: rd0, cf0, raw1, topks = mres; margins = None
         else: rd0, cf0, raw1 = mres; margins = None; topks = None
-        return dict(Q=Q, keep=keep, G=G, R=R, P=P, EX=EX, IC=IC, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, rec_icons=rec_icons, fseal=fseal, seal_fn=seal_fn, side=bool(side), up=bool(up))
+        return dict(Q=Q, keep=keep, clean_flags=clean_flags, color_cells=color_cells[keep], G=G, R=R, P=P, EX=EX, IC=IC, cs=cs, vert=vert, rd0=rd0, cf0=cf0, raw1=raw1, margins=margins, topks=topks, sec=sec, rec=rec, rec_icons=rec_icons, fseal=fseal, seal_fn=seal_fn, side=bool(side), up=bool(up))
 
     def _run_stage2(self, st, info):
         if st is None: return []
@@ -1383,8 +1639,20 @@ class OcrPlus:
                     rw_s = sec[2][k]
                     nb_s = rw_s[0] > 0
                     mc_sec = float(rw_s[1][nb_s].min()) if nb_s.any() else 0.0
-                    if _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec, raw_main=raw_cur[j]):
-                        rd[j] = r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
+                    # The lite and full readers have identical vocabularies.
+                    # Reconsider missed edges and substitutions only when the
+                    # entire alternative is strong, never discard a marked unknown.
+                    trusted_retry = (self.lite_retry and "□" not in rd[j] + r2[j]
+                                     and abs(len(r2[j]) - len(rd[j])) <= 1
+                                     and c_sec >= 0.98 and mc_sec >= 0.85
+                                     and c_sec >= cf[j] + 0.012 and mc_sec > mc[j])
+                    recovered = _recover_gap(rd[j], raw_cur[j], cs[k], r2[j], rw_s)
+                    # A narrow Latin glyph can hide a missing edge from the pitch test.
+                    edge_retry = (self.lite_retry and _mixed_token(rd[j]) and "□" not in r2[j]
+                                  and c_sec >= .95 and mc_sec >= .75 and len(r2[j]) == len(rd[j])+1
+                                  and rd[j] in (r2[j][1:], r2[j][:-1]))
+                    if recovered is not None or trusted_retry or edge_retry or _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec, raw_main=raw_cur[j]):
+                        rd[j] = recovered or r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
                         mc[j] = round(mc_sec, 3)
         if self.rescore is not None and topks is not None and good:
             t_r = time.time()
@@ -1451,8 +1719,13 @@ class OcrPlus:
         dropped_boxes = [[[round(float(v), 1) for v in p] for p in Q[keep[k]]] for k in range(len(cs)) if bad[k]]
         for k, rw_u, r, c, b, po, wh, m, sv in zip(good, raw_cur, rd, cf, r2, pok, who, mc, sm):
             qb_line = [[round(float(v), 1) for v in p] for p in Q[keep[k]]]
+            if wh == "main" and sec is not None and sec[2][k] is not None and not vert[k]:
+                r = _mask_disagreement(r, rw_u, b, sec[2][k])
+            # Geometry alone cannot distinguish text from an icon on a tinted tile.
+            cell_text = (st["color_cells"][k] and len(r) == 1 and float(c) >= 0.97
+                         and "一" <= r <= "鿿" and r not in _ICON_SHAPE_ALIASES)
             kind_ic, txt_u, has_unk, unk_sp, p_ic = resolve_icon_line(
-                r, rw_u, cs[k], IC[k], is_hand=bool(EX[k, 0] >= self.p_hand), chk=self.chk
+                r, rw_u, cs[k], None if cell_text else IC[k], is_hand=bool(EX[k, 0] >= self.p_hand), chk=self.chk, verify_glyph=st["clean_flags"][keep[k]]
             )
             if kind_ic == "icon_only":
                 det_icons.append({"box": qb_line, "p_icon": round(float(p_ic), 3)})
@@ -1495,9 +1768,9 @@ class OcrPlus:
         info["quality"] = page_quality(all_out, self.profile["quality"])
         return all_out
 
-    def _run(self, bgr, info, seal=None, on_orient=None, det_limit=None, seal_bgr=None, work_g_ready=None):
+    def _run(self, bgr, info, seal=None, on_orient=None, det_limit=None, seal_bgr=None, work_g_ready=None, rows=None):
         info = {} if info is None else info
-        st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False, det_limit=det_limit, seal_bgr=seal_bgr, work_g_ready=work_g_ready)
+        st = self._run_stage1(bgr, info, seal=seal, on_orient=on_orient, defer_second=False, det_limit=det_limit, seal_bgr=seal_bgr, work_g_ready=work_g_ready, rows=rows)
         return self._run_stage2(st, info)
 
 
