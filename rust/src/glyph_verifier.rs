@@ -307,7 +307,7 @@ impl GlyphVerifier {
             let sec_opt = sec_texts.get(idx).and_then(|o| *o);
             let disagreed = sec_opt.is_some_and(|st| st != txt);
             let min_cp = cprobs.iter().copied().fold(1.0f32, f32::min);
-            if !disagreed && min_cp >= 0.985 {
+            if !disagreed && min_cp >= 0.975 {
                 continue;
             }
             let Some(segs) = segment_glyph_tiles(crops[idx]) else {
@@ -315,6 +315,27 @@ impl GlyphVerifier {
             };
             if segs.len() < 3 || segs.len().abs_diff(n) > 4 {
                 continue;
+            }
+            if !disagreed && min_cp >= 0.94 {
+                let mut need_cnn = segs.len() != n && min_cp < 0.96;
+                if !need_cnn && segs.len() == n {
+                    for (pos_c, (&ch_c, &cp_c)) in ch_vec.iter().zip(cprobs.iter()).enumerate() {
+                        if cp_c >= 0.975 || is_protected_char(&ch_vec, pos_c, cp_c) || !glyph_shapes::has_reference(ch_c) {
+                            continue;
+                        }
+                        if let Some(sig_c) = glyph_shapes::signature_slice(crops[idx], segs[pos_c].x0, segs[pos_c].x1) {
+                            if let Some(sim_c) = glyph_shapes::similarity(ch_c, &sig_c) {
+                                if (0.0..0.68).contains(&sim_c) {
+                                    need_cnn = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !need_cnn {
+                    continue;
+                }
             }
             let t0 = all_tiles.len();
             for s in &segs {

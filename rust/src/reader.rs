@@ -335,6 +335,36 @@ pub fn is_tall(q: &Quad) -> bool {
     h > 1.6 * w && h > 48.0
 }
 
+fn bbox_has_chroma(rgb: &RgbImage, q: &Quad) -> bool {
+    let x0 = (q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min).floor() as i32 - 4).max(0) as usize;
+    let y0 = (q.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min).floor() as i32 - 4).max(0) as usize;
+    let x1 = (q.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max).ceil() as i32 + 4).clamp(0, rgb.w as i32) as usize;
+    let y1 = (q.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max).ceil() as i32 + 4).clamp(0, rgb.h as i32) as usize;
+    if x1 < x0 + 4 || y1 < y0 + 4 {
+        return false;
+    }
+    let step = if (x1 - x0) >= 24 && (y1 - y0) >= 16 { 2usize } else { 1usize };
+    let mut tot = 0usize;
+    let mut hit = 0usize;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let i = (y * rgb.w + x) * 3;
+            let r = rgb.data[i];
+            let g = rgb.data[i + 1];
+            let b = rgb.data[i + 2];
+            if r.max(g).max(b) - r.min(g).min(b) >= 26 {
+                hit += 1;
+            }
+            tot += 1;
+            x += step;
+        }
+        y += step;
+    }
+    hit >= 2usize.max((0.012 * tot as f32) as usize)
+}
+
 pub fn crop_with_rgb(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool, rgb: Option<&RgbImage>) -> Option<GrayImage> {
     let tall = is_tall(q);
     let use_short = short_pad || tall;
@@ -344,16 +374,18 @@ pub fn crop_with_rgb(g: &GrayImage, q: &Quad, pol: &str, short_pad: bool, rgb: O
     }
     if pol == "color" {
         if let Some(rgb_im) = rgb {
-            if let Some((mut rw, _, _)) = warp_quad_rgb(rgb_im, q, use_short) {
-                if tall {
-                    rw = rot90_rgb(&rw, 1);
-                }
-                let (proj_opt, trim_v, skip) = project_color_crop_u8(&rw, &a, pol);
-                if skip {
-                    return None;
-                }
-                if let Some(proj) = proj_opt {
-                    return Some(finish_crop(&proj, trim_v));
+            if bbox_has_chroma(rgb_im, q) {
+                if let Some((mut rw, _, _)) = warp_quad_rgb(rgb_im, q, use_short) {
+                    if tall {
+                        rw = rot90_rgb(&rw, 1);
+                    }
+                    let (proj_opt, trim_v, skip) = project_color_crop_u8(&rw, &a, pol);
+                    if skip {
+                        return None;
+                    }
+                    if let Some(proj) = proj_opt {
+                        return Some(finish_crop(&proj, trim_v));
+                    }
                 }
             }
         }
@@ -2254,13 +2286,20 @@ fn is_labial_pair(a: char, b: char) -> bool {
     )
 }
 
-pub fn want_fp32_second(txt: &str, cf: f32, mc: f32, skip_th: f32) -> bool {
+pub fn want_fp32_second(
+    txt: &str,
+    cf: f32,
+    mc: f32,
+    skip_th: f32,
+    raw_main: Option<(&[usize], &[f32])>,
+) -> bool {
     if txt.is_empty() {
         return mc < skip_th;
     }
-    let n_ch = txt.chars().count();
+    let chs: Vec<char> = txt.chars().collect();
+    let n_ch = chs.len();
     if (txt.is_ascii() && n_ch >= 20)
-        || (n_ch >= 24 && txt.chars().filter(|c| c.is_ascii()).count() * 100 >= 88 * n_ch)
+        || (n_ch >= 24 && chs.iter().filter(|c| c.is_ascii()).count() * 100 >= 88 * n_ch)
     {
         return false;
     }
@@ -2268,22 +2307,55 @@ pub fn want_fp32_second(txt: &str, cf: f32, mc: f32, skip_th: f32) -> bool {
         if cf < 0.84 {
             return true;
         }
-        if txt.chars().any(is_labial_diacritic) {
+        if mc < 0.84 && cf <= 0.975 && (1.0 - mc) >= 0.018 * (n_ch as f32) {
             return true;
         }
-        if n_ch <= 36 && txt.chars().any(|c| c.is_ascii_uppercase()) {
-            return true;
-        }
-        return mc < 0.84 && cf <= 0.975 && (1.0 - mc) >= 0.018 * (n_ch as f32);
-    }
-    if mc >= 0.995 {
+    } else if mc >= 0.995 {
         return false;
     }
-    if txt.chars().any(is_labial_diacritic) {
-        return true;
+    let has_labial = chs.iter().copied().any(is_labial_diacritic);
+    let has_mix_upper = n_ch <= 36 && chs.iter().any(|c| !c.is_ascii()) && chs.iter().any(|c| c.is_ascii_uppercase());
+    if !has_labial && !has_mix_upper {
+        return mc < skip_th && n_ch <= 36 && chs.iter().any(|c| c.is_ascii_uppercase());
     }
-    if n_ch <= 36 && txt.chars().any(|c| !c.is_ascii()) && txt.chars().any(|c| c.is_ascii_uppercase()) {
-        return true;
+    let ps_opt = raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, n_ch));
+    if has_labial {
+        let Some(ref ps) = ps_opt else {
+            return true;
+        };
+        let non_lab_min = chs
+            .iter()
+            .zip(ps.iter())
+            .filter(|(&c, _)| !is_labial_diacritic(c))
+            .map(|(_, &p)| p)
+            .fold(1.0f32, f32::min);
+        let non_lab_ok = n_ch <= 40 || non_lab_min >= 0.65;
+        if non_lab_ok
+            && chs
+                .iter()
+                .zip(ps.iter())
+                .any(|(&c, &p)| is_labial_diacritic(c) && p < 0.988)
+        {
+            return true;
+        }
+    }
+    if has_mix_upper {
+        let Some(ref ps) = ps_opt else {
+            return true;
+        };
+        if mc < 0.965 {
+            return true;
+        }
+        for (idx, &c) in chs.iter().enumerate() {
+            if c.is_ascii_uppercase() {
+                let p_here = ps[idx];
+                let p_left = if idx > 0 { ps[idx - 1] } else { 1.0 };
+                let p_right = if idx + 1 < ps.len() { ps[idx + 1] } else { 1.0 };
+                if p_here.min(p_left).min(p_right) < 0.988 {
+                    return true;
+                }
+            }
+        }
     }
     false
 }

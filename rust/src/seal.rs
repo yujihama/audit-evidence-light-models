@@ -494,69 +494,88 @@ impl SealPlus {
         }
     }
 
-    fn score_s3_crops(&self, crops: &[RgbImage]) -> Result<Vec<f32>, String> {
+    fn run_one_s3(checker: &SealCheckerItem, crops: &[&RgbImage]) -> Result<Vec<f32>, String> {
+        let m = crops.len();
+        if m == 0 {
+            return Ok(Vec::new());
+        }
+        let r = checker.res;
+        let pl = r * r;
+        let inv255 = 1.0f32 / 255.0f32;
+        let mut x3 = vec![0.0f32; m * 3 * pl];
+        for (k, im) in crops.iter().enumerate() {
+            let im_r = if im.w == r && im.h == r {
+                (*im).clone()
+            } else if im.h >= r {
+                resize_area_rgb(im, r, r)
+            } else {
+                resize_bicubic_rgb(im, r, r)
+            };
+            for y in 0..r {
+                for col in 0..r {
+                    let s = (y * r + col) * 3;
+                    let d = k * 3 * pl + y * r + col;
+                    x3[d] = im_r.data[s] as f32 * inv255;
+                    x3[d + pl] = im_r.data[s + 1] as f32 * inv255;
+                    x3[d + 2 * pl] = im_r.data[s + 2] as f32 * inv255;
+                }
+            }
+        }
+        let pout = checker.sess.run_f32(&x3, &[m as i64, 3, r as i64, r as i64])?;
+        Ok(pout[0].data[..m].to_vec())
+    }
+
+    fn score_s3_crops(
+        &self,
+        crops: &[RgbImage],
+        chroma_flags: Option<&[bool]>,
+        min_targets: Option<&[f32]>,
+    ) -> Result<Vec<f32>, String> {
         let n = crops.len();
         if n == 0 || self.s3.is_empty() {
             return Ok(vec![0.0; n]);
         }
-        let inv255 = 1.0f32 / 255.0f32;
-        let mut p_acc = vec![0.0f32; n];
-        let mut cache_128: Option<Vec<f32>> = None;
-        for checker in &self.s3 {
-            let r = checker.res;
-            let pl = r * r;
-            let pout = if r == 128 {
-                let x_ref = cache_128.get_or_insert_with(|| {
-                    let mut buf = vec![0.0f32; n * 3 * pl];
-                    for (k, im) in crops.iter().enumerate() {
-                        let im128 = if im.w == 128 && im.h == 128 {
-                            im.clone()
-                        } else if im.h >= 128 {
-                            resize_area_rgb(im, 128, 128)
-                        } else {
-                            resize_bicubic_rgb(im, 128, 128)
-                        };
-                        for y in 0..128 {
-                            for col in 0..128 {
-                                let s = (y * 128 + col) * 3;
-                                let d = k * 3 * pl + y * 128 + col;
-                                buf[d] = im128.data[s] as f32 * inv255;
-                                buf[d + pl] = im128.data[s + 1] as f32 * inv255;
-                                buf[d + 2 * pl] = im128.data[s + 2] as f32 * inv255;
-                            }
-                        }
-                    }
-                    buf
-                });
-                checker.sess.run_f32(x_ref, &[n as i64, 3, 128, 128])?
-            } else {
-                let mut x3 = vec![0.0f32; n * 3 * pl];
-                for (k, im) in crops.iter().enumerate() {
-                    let im_r = if im.w == r && im.h == r {
-                        im.clone()
-                    } else if im.h >= r {
-                        resize_area_rgb(im, r, r)
-                    } else {
-                        resize_bicubic_rgb(im, r, r)
-                    };
-                    for y in 0..r {
-                        for col in 0..r {
-                            let s = (y * r + col) * 3;
-                            let d = k * 3 * pl + y * r + col;
-                            x3[d] = im_r.data[s] as f32 * inv255;
-                            x3[d + pl] = im_r.data[s + 1] as f32 * inv255;
-                            x3[d + 2 * pl] = im_r.data[s + 2] as f32 * inv255;
-                        }
-                    }
+        let m_tot = self.s3.len();
+        let m_f = m_tot as f32;
+        let all_refs: Vec<&RgbImage> = crops.iter().collect();
+        let p0 = Self::run_one_s3(&self.s3[0], &all_refs)?;
+        if m_tot == 1 {
+            return Ok(p0.into_iter().map(|v| (v * 1000.0).round() / 1000.0).collect());
+        }
+        let mut p_acc = p0.clone();
+        let mut alive = Vec::with_capacity(n);
+        for i in 0..n {
+            let v0 = p0[i];
+            let _ = chroma_flags;
+            if v0 < 0.015 || v0 >= 0.965 {
+                p_acc[i] = v0 * m_f;
+                continue;
+            }
+            if let Some(mt) = min_targets {
+                if p_acc[i] + ((m_tot - 1) as f32) <= m_f * mt[i] {
+                    continue;
                 }
-                checker.sess.run_f32(&x3, &[n as i64, 3, r as i64, r as i64])?
-            };
-            for k in 0..n {
-                p_acc[k] += pout[0].data[k];
+            }
+            alive.push(i);
+        }
+        for (step_idx, checker) in self.s3[1..].iter().enumerate() {
+            if alive.is_empty() {
+                break;
+            }
+            let step = step_idx + 2;
+            let sub_refs: Vec<&RgbImage> = alive.iter().map(|&i| &crops[i]).collect();
+            let pj = Self::run_one_s3(checker, &sub_refs)?;
+            for (&idx_a, val) in alive.iter().zip(pj) {
+                p_acc[idx_a] += val;
+            }
+            if let Some(mt) = min_targets {
+                if step < m_tot {
+                    let rem = (m_tot - step) as f32;
+                    alive.retain(|&i| p_acc[i] + rem > m_f * mt[i]);
+                }
             }
         }
-        let n_s3 = self.s3.len() as f32;
-        Ok(p_acc.into_iter().map(|v| ((v / n_s3) * 1000.0).round() / 1000.0).collect())
+        Ok(p_acc.into_iter().map(|v| ((v / m_f) * 1000.0).round() / 1000.0).collect())
     }
 
     pub fn detect(&self, rgb: &RgbImage) -> Result<Vec<SealResult>, String> {
@@ -1339,7 +1358,7 @@ impl SealPlus {
         }
 
         let base_crops: Vec<RgbImage> = items.iter().map(|it| it.crop_img.clone()).collect();
-        let p_init = self.score_s3_crops(&base_crops)?;
+        let p_init = self.score_s3_crops(&base_crops, None, None)?;
         for (it, pv) in items.iter_mut().zip(p_init) {
             it.p_seal = pv;
         }
@@ -1366,7 +1385,7 @@ impl SealPlus {
                     recheck_crops.push(wari);
                 }
             }
-            if it.orig_side <= 108 && (it.p_seal >= 0.04 || it.is_chroma) {
+            if it.orig_side <= 108 && (it.p_seal >= 0.08 || (it.is_chroma && it.p_seal >= 0.025)) {
                 let bl = gaussian_blur_rgb_sigma(&it.crop_128, 1.6);
                 let mut sharp = vec![0u8; 128 * 128 * 3];
                 for i in 0..sharp.len() {
@@ -1378,7 +1397,11 @@ impl SealPlus {
             }
         }
         if !recheck_crops.is_empty() {
-            let p_alt = self.score_s3_crops(&recheck_crops)?;
+            let min_t: Vec<f32> = recheck_idx
+                .iter()
+                .map(|&idx| self.p_cand.max(items[idx].p_seal))
+                .collect();
+            let p_alt = self.score_s3_crops(&recheck_crops, None, Some(&min_t))?;
             for (idx, pv) in recheck_idx.into_iter().zip(p_alt) {
                 if pv > items[idx].p_seal {
                     items[idx].p_seal = pv;

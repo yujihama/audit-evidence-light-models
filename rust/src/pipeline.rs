@@ -1173,8 +1173,10 @@ impl OcrEngine {
             }
         }
 
+        let dup_m = dedup_after_main(&q, &keep, &p_chk, &main_outs, &vert, &bad_m);
+
         for (k, mo) in main_outs.iter().enumerate() {
-            if bad_m[k] {
+            if bad_m[k] || dup_m[k] {
                 continue;
             }
             let text = if vert[k] && !mo.text.is_empty() {
@@ -1211,7 +1213,15 @@ impl OcrEngine {
             let mut need_crops = Vec::new();
             for (j, &k) in good.iter().enumerate() {
                 let want_gap = pol == "color" && !vert[k] && crate::recognition::ink_gap(&rd[j], &raw_ids_cur[j], &cs[k]).is_some();
-                if want_gap || crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip) {
+                if want_gap
+                    || crate::reader::want_fp32_second(
+                        &rd[j],
+                        cf[j],
+                        mc[j],
+                        b.second_skip,
+                        Some((&raw_ids_cur[j], &raw_probs_cur[j])),
+                    )
+                {
                     need_j.push(j);
                     need_crops.push(cs[k].clone());
                 }
@@ -2057,11 +2067,12 @@ fn find_residual(g_in: &GrayImage, boxes: &[Quad], max_cand: usize, max_side: us
     }
     let grp = dilate_rect_bin(&ink, w, h, ((0.9 * th) as usize).max(3), 3);
     let (n2, _, st2) = connected_components_8(&grp, w, h);
-    let mut out = Vec::new();
+    let mut cands_npx: Vec<(usize, Quad)> = Vec::new();
     let inv_s = if s < 0.92 { 1.0 / s } else { 1.0 };
+    let min_npx = ((0.045 * th * th) as usize).clamp(14, 26);
     for k in 1..n2 {
         let [x, y, bw, bh, _] = st2[k];
-        if (bh as f32) > 2.2 * th || bw < 3 || (bw as f32) > 30.0 * th {
+        if (bh as f32) > 2.2 * th || bw < 4 || (bw as f32) > 30.0 * th {
             continue;
         }
         let mut npx = 0usize;
@@ -2082,23 +2093,24 @@ fn find_residual(g_in: &GrayImage, boxes: &[Quad], max_cand: usize, max_side: us
                 }
             }
         }
-        if npx < 10 {
+        if npx < min_npx || (x1 - x0) < 5 || (y1 - y0) < 5 {
             continue;
         }
         let hh = ((y1 - y0) as f32).max(0.7 * th);
         let cy = 0.5 * (y0 + y1) as f32;
         let px = 0.25 * hh;
-        out.push([
-            [(x0 as f32 - px) * inv_s, (cy - hh * 0.6) * inv_s],
-            [(x1 as f32 + px) * inv_s, (cy - hh * 0.6) * inv_s],
-            [(x1 as f32 + px) * inv_s, (cy + hh * 0.6) * inv_s],
-            [(x0 as f32 - px) * inv_s, (cy + hh * 0.6) * inv_s],
-        ]);
-        if out.len() >= max_cand {
-            break;
-        }
+        cands_npx.push((
+            npx,
+            [
+                [(x0 as f32 - px) * inv_s, (cy - hh * 0.6) * inv_s],
+                [(x1 as f32 + px) * inv_s, (cy - hh * 0.6) * inv_s],
+                [(x1 as f32 + px) * inv_s, (cy + hh * 0.6) * inv_s],
+                [(x0 as f32 - px) * inv_s, (cy + hh * 0.6) * inv_s],
+            ],
+        ));
     }
-    out
+    cands_npx.sort_by(|a, b| b.0.cmp(&a.0));
+    cands_npx.into_iter().take(max_cand).map(|(_, q)| q).collect()
 }
 
 fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
@@ -2116,7 +2128,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     drop: f32,
     drop_conf: f32,
 ) -> Result<(Vec<LineJson>, Vec<IconJson>), String> {
-    let mut cands = find_residual(g_or, kept_quads, 250, 1400);
+    let mut cands = find_residual(g_or, kept_quads, 48, 1400);
     cands.retain(|q| crop_has_real_contrast(g_or, q, 28.0));
     if cands.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -2238,6 +2250,133 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     Ok((out, rec_icons))
 }
 
+fn is_same_or_sub_text(tx_a: &str, len_a: usize, tx_b: &str, len_b: usize, cov_min: f32) -> bool {
+    if tx_a.is_empty() || tx_b.is_empty() {
+        return false;
+    }
+    if tx_a == tx_b {
+        return cov_min >= 0.54;
+    }
+    let (short, s_len, long) = if len_a <= len_b {
+        (tx_a, len_a, tx_b)
+    } else {
+        (tx_b, len_b, tx_a)
+    };
+    if !long.contains(short) {
+        return false;
+    }
+    cov_min >= if s_len == 1 { 0.74 } else { 0.58 }
+}
+
+fn dedup_after_main(
+    q: &[Quad],
+    keep: &[usize],
+    p_chk: &[[f32; 3]],
+    main_outs: &[crate::reader::LineOutput],
+    vert: &[bool],
+    bad: &[bool],
+) -> Vec<bool> {
+    let n = keep.len();
+    let mut dup = vec![false; n];
+    if n < 2 {
+        return dup;
+    }
+    let quads: Vec<Quad> = keep.iter().map(|&k| q[k]).collect();
+    let bboxes: Vec<[f32; 4]> = quads.iter().map(crate::det::quad_bbox).collect();
+    let norm_txts: Vec<String> = main_outs
+        .iter()
+        .map(|mo| norm_wn_chars(&mo.text, false).into_iter().collect())
+        .collect();
+    let norm_lens: Vec<usize> = norm_txts.iter().map(|s| s.chars().count()).collect();
+    let scores: Vec<f32> = (0..n)
+        .map(|i| main_outs[i].conf + 0.08 * (1.0 - p_chk[i][2]) + 0.003 * (norm_lens[i].min(24) as f32))
+        .collect();
+    let mut order_idx: Vec<usize> = (0..n).filter(|&i| !bad[i]).collect();
+    order_idx.sort_by(|&a, &c| scores[c].total_cmp(&scores[a]).then_with(|| a.cmp(&c)));
+    let mut kept: Vec<usize> = Vec::with_capacity(n);
+    for i in order_idx {
+        let ti = vert[i];
+        let [bx0, by0, bx1, by1] = bboxes[i];
+        let tx_i = &norm_txts[i];
+        let cf_i = main_outs[i].conf;
+        let mut is_dup = false;
+        for idx_pos in 0..kept.len() {
+            let k = kept[idx_pos];
+            if vert[k] != ti {
+                continue;
+            }
+            let [kx0, ky0, kx1, ky1] = bboxes[k];
+            if bx1 <= kx0 || kx1 <= bx0 || by1 <= ky0 || ky1 <= by0 {
+                continue;
+            }
+            let Some((iw, ih, inter, ai, ak, thi, thk, d_center)) =
+                crate::det::quad_overlap_metrics(&quads[i], &quads[k], ti)
+            else {
+                continue;
+            };
+            let cf_k = main_outs[k].conf;
+            if cf_i < 0.58 && cf_k >= cf_i + 0.18 && (inter / ai) >= 0.72 {
+                is_dup = true;
+                break;
+            }
+            if cf_i < 0.62 && cf_k >= 0.82 && (inter / ak) >= 0.78 && thi <= 2.6 * thk && ai <= 4.5 * ak {
+                is_dup = true;
+                break;
+            }
+            if thk >= 52.0 && cf_k >= 0.88 && norm_lens[k] >= 3 && thi <= 0.68 * thk && cf_i < 0.86 {
+                let pad_g = 0.18 * thk;
+                let iw_g = bx1.min(kx1 + 6.0) - bx0.max(kx0 - 6.0);
+                let ih_g = by1.min(ky1 + pad_g) - by0.max(ky0 - pad_g);
+                if iw_g > 0.0 && ih_g > 0.0 && (iw_g * ih_g) / ai >= 0.60 {
+                    is_dup = true;
+                    break;
+                }
+            }
+            if thi.max(thk) > 1.80 * thi.min(thk) {
+                continue;
+            }
+            let cross_ov = if ti { iw } else { ih };
+            if cross_ov < 0.56 * thi.min(thk) || d_center > 0.38 * thi.max(thk) {
+                continue;
+            }
+            let iou = inter / (ai + ak - inter).max(1.0);
+            let cov_min = inter / ai.min(ak);
+            let tx_k = &norm_txts[k];
+            let same_or_sub = is_same_or_sub_text(tx_i, norm_lens[i], tx_k, norm_lens[k], cov_min);
+            let sim_ik = if !tx_i.is_empty() && !tx_k.is_empty() {
+                text_sim_wn(&main_outs[i].text, &main_outs[k].text)
+            } else {
+                0.0
+            };
+            if cf_i >= 0.78 && cf_k >= 0.78 && !tx_i.is_empty() && !tx_k.is_empty() && !same_or_sub && sim_ik < 0.48 && iou < 0.82 {
+                continue;
+            }
+            let fuzzy_same = norm_lens[i] >= 4 && norm_lens[k] >= 4 && cov_min >= 0.48 && sim_ik >= 0.55;
+            if iou >= 0.70 || (ai <= 1.35 * ak && (same_or_sub || fuzzy_same || iou >= 0.58 || cov_min >= 0.78)) {
+                if !tx_i.is_empty()
+                    && !tx_k.is_empty()
+                    && norm_lens[i] > norm_lens[k]
+                    && tx_i.contains(tx_k.as_str())
+                    && ai > 1.15 * ak
+                    && cf_i >= (cf_k - 0.10).max(0.70)
+                {
+                    dup[k] = true;
+                    kept[idx_pos] = i;
+                } else {
+                    is_dup = true;
+                }
+                break;
+            }
+        }
+        if is_dup {
+            dup[i] = true;
+        } else {
+            kept.push(i);
+        }
+    }
+    dup
+}
+
 fn dedup_output_lines(lines: Vec<LineJson>) -> Vec<LineJson> {
     let n = lines.len();
     if n < 2 {
@@ -2294,7 +2433,8 @@ fn dedup_output_lines(lines: Vec<LineJson>) -> Vec<LineJson> {
                     break;
                 }
             }
-            if hit_strong_h || (ov_sum / va) >= 0.40 {
+            let ov_th = if lines[i].conf >= 0.86 { 0.60 } else { 0.40 };
+            if (hit_strong_h && lines[i].conf < 0.88) || (ov_sum / va) >= ov_th {
                 drop[i] = true;
             }
         }
@@ -2332,12 +2472,17 @@ fn dedup_output_lines(lines: Vec<LineJson>) -> Vec<LineJson> {
                 continue;
             };
             let cov_min = inter / ai.min(ak);
-            if cf_i < 0.55 && lines[k].conf >= cf_i + 0.15 && (inter / ai) >= 0.72 {
+            let cf_k = lines[k].conf;
+            if cf_i < 0.58 && cf_k >= cf_i + 0.15 && (inter / ai) >= 0.72 {
+                is_dup = true;
+                break;
+            }
+            if cf_i < 0.62 && cf_k >= 0.82 && (inter / ak) >= 0.78 && thi <= 2.6 * thk && ai <= 4.5 * ak {
                 is_dup = true;
                 break;
             }
             if thk >= 52.0
-                && lines[k].conf >= 0.88
+                && cf_k >= 0.88
                 && norm_lens[k] >= 3
                 && thi <= 0.68 * thk
                 && (cf_i < 0.86 || lines[i].src == "rec")
@@ -2354,19 +2499,25 @@ fn dedup_output_lines(lines: Vec<LineJson>) -> Vec<LineJson> {
                 continue;
             }
             let cross_ov = if ti { iw } else { ih };
-            if cross_ov < 0.54 * thi.min(thk) || d_center > 0.42 * thi.max(thk) {
+            if cross_ov < 0.54 * thi.min(thk) || d_center > 0.40 * thi.max(thk) {
                 continue;
             }
             let iou = inter / (ai + ak - inter).max(1.0);
             let tx_k = &norm_txts[k];
-            let same_or_sub = !tx_i.is_empty()
-                && !tx_k.is_empty()
-                && (tx_i == tx_k || tx_i.contains(tx_k.as_str()) || tx_k.contains(tx_i.as_str()));
+            let same_or_sub = is_same_or_sub_text(tx_i, norm_lens[i], tx_k, norm_lens[k], cov_min);
+            let sim_ik = if !tx_i.is_empty() && !tx_k.is_empty() {
+                text_sim_wn(&lines[i].text, &lines[k].text)
+            } else {
+                0.0
+            };
+            if cf_i >= 0.78 && cf_k >= 0.78 && !tx_i.is_empty() && !tx_k.is_empty() && !same_or_sub && sim_ik < 0.48 && iou < 0.82 {
+                continue;
+            }
             let fuzzy_same = norm_lens[i] >= 4
                 && norm_lens[k] >= 4
                 && cov_min >= 0.48
-                && text_sim_wn(&lines[i].text, &lines[k].text) >= 0.55;
-            if (same_or_sub && cov_min >= 0.58) || fuzzy_same || iou >= 0.55 || cov_min >= 0.76 {
+                && sim_ik >= 0.55;
+            if same_or_sub || fuzzy_same || iou >= 0.55 || cov_min >= 0.76 {
                 if !tx_i.is_empty()
                     && !tx_k.is_empty()
                     && norm_lens[i] > norm_lens[k]
