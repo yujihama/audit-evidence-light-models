@@ -182,8 +182,8 @@ def main():
 
     det_th = min(4, max(1, phys))
     env_par = os.environ.get("OCR_PAR", "1")
-    sub_par = (env_par == "force") or ((env_par != "0") and (phys >= 6))
-    read_th = max(2, min(4, phys - 2)) if sub_par else det_th
+    sub_par = (env_par == "force") or ((env_par != "0") and ((phys >= 6) or (phys >= 4 and logical >= 8)))
+    read_th = min(4, max(2, phys)) if (phys < 6) else (max(2, min(4, phys - 2)) if sub_par else det_th)
     seal_th = max(2, min(4, phys // 3)) if sub_par else det_th
     batch_par = sub_par and (phys >= 8)
 

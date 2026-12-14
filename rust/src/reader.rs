@@ -820,12 +820,13 @@ impl LineReader {
         const MAX_B: usize = 64;
         const MAX_WASTE: f64 = 0.16;
 
-        let mut buckets: Vec<(Vec<usize>, usize)> = Vec::new();
+        let mut base_bks: Vec<(Vec<usize>, usize)> = Vec::new();
         let mut idx = 0usize;
         while idx < n_crops {
             let s = idx;
             let mut sum_w = widths[order_[idx]];
-            let mut w_cur = (sum_w + pad + 15) / 16 * 16;
+            let w0 = (sum_w + pad + 15) / 16 * 16;
+            let mut w_cur = w0;
             idx += 1;
             while idx < n_crops && (idx - s) < MAX_B {
                 let wi = widths[order_[idx]];
@@ -834,15 +835,41 @@ impl LineReader {
                 if cnt * nw > PIX_BUDGET {
                     break;
                 }
-                if nw > w_cur && ((cnt >= 4 && ((cnt * nw - (sum_w + wi)) as f64) > MAX_WASTE * ((sum_w + wi) as f64)) || nw - w_cur >= 256) {
+                if nw > w_cur && ((cnt >= 4 && ((cnt * nw - (sum_w + wi)) as f64) > MAX_WASTE * ((sum_w + wi) as f64)) || nw - w0 >= 256) {
                     break;
                 }
                 sum_w += wi;
                 w_cur = nw;
                 idx += 1;
             }
-            buckets.push((order_[s..idx].to_vec(), w_cur));
+            base_bks.push((order_[s..idx].to_vec(), w_cur));
         }
+
+        let nw_eff = rayon::current_num_threads();
+        let buckets: Vec<(Vec<usize>, usize)> = if nw_eff >= 2 && n_crops >= 2 {
+            let tot_bw: usize = base_bks.iter().map(|(ids, w)| ids.len() * *w).sum();
+            let target_bw = (tot_bw / (nw_eff * 2)).max(512);
+            let mut split_bks = Vec::with_capacity(base_bks.len() + nw_eff);
+            for (ids, w) in base_bks {
+                let max_b = (target_bw / w.max(16)).max(1);
+                if ids.len() > max_b {
+                    let n_ch = (ids.len() + max_b - 1) / max_b;
+                    for ci in 0..n_ch {
+                        let a = ci * ids.len() / n_ch;
+                        let b = (ci + 1) * ids.len() / n_ch;
+                        if b > a {
+                            split_bks.push((ids[a..b].to_vec(), w));
+                        }
+                    }
+                } else {
+                    split_bks.push((ids, w));
+                }
+            }
+            split_bks.sort_by_key(|(ids, w)| std::cmp::Reverse(ids.len() * *w));
+            split_bks
+        } else {
+            base_bks
+        };
 
         let mut results: Vec<Option<LineOutput>> = (0..n_crops).map(|_| None).collect();
         let inv255 = 1.0f32 / 255.0f32;
@@ -2303,22 +2330,46 @@ pub fn want_fp32_second(
     {
         return false;
     }
+    if cf >= 0.88
+        && mc >= 0.55
+        && chs
+            .iter()
+            .all(|&c| c.is_ascii_digit() || "¥￥$,.-+/%() ".contains(c))
+    {
+        return false;
+    }
+    let has_labial = chs.iter().copied().any(is_labial_diacritic);
+    let has_upper = chs.iter().any(|c| c.is_ascii_uppercase());
+    let has_mix_upper = n_ch <= 36 && chs.iter().any(|c| !c.is_ascii()) && has_upper;
+    let ps_opt = raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, n_ch));
     if mc < skip_th {
         if cf < 0.84 {
             return true;
         }
         if mc < 0.84 && cf <= 0.975 && (1.0 - mc) >= 0.018 * (n_ch as f32) {
+            if let Some(ref ps) = ps_opt {
+                if cf >= 0.91
+                    && !has_labial
+                    && !has_upper
+                    && chs.iter().filter(|&&c| c == '(').count() == chs.iter().filter(|&&c| c == ')').count()
+                    && chs.iter().filter(|&&c| c == '【').count() == chs.iter().filter(|&&c| c == '】').count()
+                    && chs.iter().filter(|&&c| c == '「').count() == chs.iter().filter(|&&c| c == '」').count()
+                    && chs
+                        .iter()
+                        .zip(ps.iter())
+                        .all(|(&c, &p)| p >= 0.84 || ":/()・,.- ".contains(c) || (c.is_ascii_digit() && p >= 0.55))
+                {
+                    return false;
+                }
+            }
             return true;
         }
     } else if mc >= 0.995 {
         return false;
     }
-    let has_labial = chs.iter().copied().any(is_labial_diacritic);
-    let has_mix_upper = n_ch <= 36 && chs.iter().any(|c| !c.is_ascii()) && chs.iter().any(|c| c.is_ascii_uppercase());
     if !has_labial && !has_mix_upper {
-        return mc < skip_th && n_ch <= 36 && chs.iter().any(|c| c.is_ascii_uppercase());
+        return mc < skip_th && n_ch <= 36 && has_upper;
     }
-    let ps_opt = raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, n_ch));
     if has_labial {
         let Some(ref ps) = ps_opt else {
             return true;

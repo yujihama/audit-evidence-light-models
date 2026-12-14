@@ -9,6 +9,8 @@ import numpy as np, cv2, onnxruntime as ort
 
 _GRAY_POOL = None
 _GRAY_POOL_LOCK = threading.Lock()
+_BUCKET_POOL = None
+_BUCKET_POOL_LOCK = threading.Lock()
 
 
 def _get_gray_pool():
@@ -18,6 +20,15 @@ def _get_gray_pool():
             if _GRAY_POOL is None:
                 _GRAY_POOL = ThreadPoolExecutor(max_workers=min(8, max(2, os.cpu_count() or 4)))
     return _GRAY_POOL
+
+
+def _get_bucket_pool():
+    global _BUCKET_POOL
+    if _BUCKET_POOL is None:
+        with _BUCKET_POOL_LOCK:
+            if _BUCKET_POOL is None:
+                _BUCKET_POOL = ThreadPoolExecutor(max_workers=min(8, max(4, os.cpu_count() or 4)))
+    return _BUCKET_POOL
 
 
 _ENV_ALLOC = False
@@ -1081,40 +1092,60 @@ def preprocess_page_gray(g, bgr=None):
         f_b = min(1.0, 1200.0 / max(H, W))
         bw_s, bh_s = max(32, int(round(W * f_b))), max(32, int(round(H * f_b)))
         gb = cv2.resize(out, (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 1.0 else out
-        # 縮小時の INTER_AREA 平均化で極小文字(3.8〜7pt)の細線が薄まり裏写りゴースト帯(0.12..0.28)へ誤分類されるのを防ぐため、ピーク濃度計測には 2x2 最小値保持縮小を使う
-        gb_pk = cv2.resize(cv2.erode(out, np.ones((2, 2), np.uint8)), (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 0.85 else gb
-        bg_loc = cv2.GaussianBlur(cv2.morphologyEx(gb, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8)), (0, 0), 3.0).astype(np.float32)
-        od = (bg_loc - gb.astype(np.float32)) / np.maximum(bg_loc, 60.0)
-        od_pk = (bg_loc - gb_pk.astype(np.float32)) / np.maximum(bg_loc, 60.0)
+        bg_loc = (
+            cv2.GaussianBlur(cv2.morphologyEx(gb, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8)), (0, 0), 3.0).astype(np.float32)
+            if flattened
+            else cv2.resize(env_s, (bw_s, bh_s), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+        )
+        inv_bg = np.float32(1.0) / np.maximum(bg_loc, 60.0)
+        od = (bg_loc - gb.astype(np.float32)) * inv_bg
         fg_all = (od >= 0.11).astype(np.uint8)
         n_cc, lab_cc, st_cc, _ = cv2.connectedComponentsWithStats(fg_all, connectivity=8)
         if n_cc >= 25:
             lim_cc = min(n_cc, 1500)
-            pk_all = np.zeros(n_cc, np.float32)
-            np.maximum.at(pk_all, lab_cc.ravel(), od_pk.ravel())
             sub_st = st_cc[1:lim_cc]
             valid_cc = (sub_st[:, 4] >= 6) & (sub_st[:, 4] <= 2500) & (sub_st[:, 2] >= 3) & (sub_st[:, 2] <= 160) & (sub_st[:, 3] >= 3) & (sub_st[:, 3] <= 160)
-            peaks = pk_all[1:lim_cc][valid_cc]
-            if len(peaks) >= 24:
-                pk_a = np.array(peaks, np.float32)
-                n_ghost = int(((pk_a >= 0.12) & (pk_a <= 0.28)).sum())
-                n_mid = int(((pk_a > 0.29) & (pk_a < 0.47)).sum())
-                n_front = int((pk_a >= 0.50).sum())
-                if n_front >= 10 and n_ghost >= 12 and n_mid <= max(2, int(0.10 * (n_front + n_ghost))):
-                    # 二峰性裏写り確定: 表面濃インクと彩度画素の 5px ハローを保護し、低濃度ゴースト画素を紙色へ引き上げる
-                    bg_f = cv2.resize(bg_loc, (W, H), interpolation=cv2.INTER_LINEAR) if f_b < 1.0 else bg_loc
-                    od_f = (bg_f - out.astype(np.float32)) / np.maximum(bg_f, 60.0)
-                    grad3 = cv2.subtract(cv2.dilate(out, np.ones((3, 3), np.uint8)), cv2.erode(out, np.ones((3, 3), np.uint8)))
-                    keep_core = ((od_f >= 0.34) | ((od_f >= 0.13) & (grad3 >= 42))).astype(np.uint8)
-                    if bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == out.shape[:2]:
-                        bb, bg_, br = cv2.split(bgr)
-                        sat_f = cv2.subtract(cv2.max(cv2.max(bb, bg_), br), cv2.min(cv2.min(bb, bg_), br))
-                        keep_core |= (sat_f >= 32).astype(np.uint8)
-                    halo = cv2.dilate(keep_core, np.ones((9, 9), np.uint8)) > 0
-                    ghost = (od_f > 0.04) & (od_f < 0.31) & (~halo)
-                    if ghost.any():
-                        out = out.copy()
-                        out[ghost] = np.clip(bg_f[ghost], 0, 255).astype(np.uint8)
+            v_ids = np.flatnonzero(valid_cc) + 1
+            if len(v_ids) >= 24:
+                # gb_pk <= gb より od_pk >= od が全画素で成り立つため、max(od) > 0.28 の成分は max(od_pk) <= 0.28 になり得ない。
+                # 先に od 上で <= 0.28 の候補成分数が 12 個以上あるかを確認し、通常の黒文字ページでの原寸 erode を省略する。
+                peaks_od = np.array([
+                    float(od[st_cc[k, 1]:st_cc[k, 1] + st_cc[k, 3], st_cc[k, 0]:st_cc[k, 0] + st_cc[k, 2]][
+                        lab_cc[st_cc[k, 1]:st_cc[k, 1] + st_cc[k, 3], st_cc[k, 0]:st_cc[k, 0] + st_cc[k, 2]] == k
+                    ].max())
+                    for k in v_ids
+                ], np.float32)
+                if int((peaks_od <= 0.28).sum()) >= 12:
+                    # 縮小時の INTER_AREA 平均化で極小文字(3.8〜7pt)の細線が薄まり裏写りゴースト帯(0.12..0.28)へ誤分類されるのを防ぐため、ピーク濃度計測には 2x2 最小値保持縮小を使う
+                    if f_b < 0.85:
+                        gb_pk = cv2.resize(cv2.erode(out, np.ones((2, 2), np.uint8)), (bw_s, bh_s), interpolation=cv2.INTER_AREA)
+                        od_pk = (bg_loc - gb_pk.astype(np.float32)) * inv_bg
+                        pk_a = np.array([
+                            float(od_pk[st_cc[k, 1]:st_cc[k, 1] + st_cc[k, 3], st_cc[k, 0]:st_cc[k, 0] + st_cc[k, 2]][
+                                lab_cc[st_cc[k, 1]:st_cc[k, 1] + st_cc[k, 3], st_cc[k, 0]:st_cc[k, 0] + st_cc[k, 2]] == k
+                            ].max())
+                            for k in v_ids
+                        ], np.float32)
+                    else:
+                        pk_a = peaks_od
+                    n_ghost = int(((pk_a >= 0.12) & (pk_a <= 0.28)).sum())
+                    n_mid = int(((pk_a > 0.29) & (pk_a < 0.47)).sum())
+                    n_front = int((pk_a >= 0.50).sum())
+                    if n_front >= 10 and n_ghost >= 12 and n_mid <= max(2, int(0.10 * (n_front + n_ghost))):
+                        # 二峰性裏写り確定: 表面濃インクと彩度画素の 5px ハローを保護し、低濃度ゴースト画素を紙色へ引き上げる
+                        bg_f = cv2.resize(bg_loc, (W, H), interpolation=cv2.INTER_LINEAR) if f_b < 1.0 else bg_loc
+                        od_f = (bg_f - out.astype(np.float32)) / np.maximum(bg_f, 60.0)
+                        grad3 = cv2.subtract(cv2.dilate(out, np.ones((3, 3), np.uint8)), cv2.erode(out, np.ones((3, 3), np.uint8)))
+                        keep_core = ((od_f >= 0.34) | ((od_f >= 0.13) & (grad3 >= 42))).astype(np.uint8)
+                        if bgr is not None and bgr.ndim == 3 and bgr.shape[:2] == out.shape[:2]:
+                            bb, bg_, br = cv2.split(bgr)
+                            sat_f = cv2.subtract(cv2.max(cv2.max(bb, bg_), br), cv2.min(cv2.min(bb, bg_), br))
+                            keep_core |= (sat_f >= 32).astype(np.uint8)
+                        halo = cv2.dilate(keep_core, np.ones((9, 9), np.uint8)) > 0
+                        ghost = (od_f > 0.04) & (od_f < 0.31) & (~halo)
+                        if ghost.any():
+                            out = out.copy()
+                            out[ghost] = np.clip(bg_f[ghost], 0, 255).astype(np.uint8)
     return out
 
 
@@ -1207,14 +1238,28 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
     persp_img, h_inv = _detect_paper_homography(bgr_or_gray)
     persp_src = persp_img if persp_img is not None else bgr_or_gray
     Hp, Wp = persp_src.shape[:2]
-    # 標準縦横比(< 1.65)の超高DPI画像(300〜600dpi超: 長辺 > 2600)は色変換・切り抜き前に長辺 2400px(~204dpi)へ事前縮小し、極小潰れ帳票(<=2400px)の解像度は一切落とさない
+    # 標準縦横比(< 1.65)の超高DPI画像(>2600px)、または余白貼付でない全面文書の高DPI画像(216dpi PDF等: >2450px)は色変換前に 2048〜2400px へ事前縮小し、2400px以下の極小潰れ貼付帳票(09/10/11等)は原寸を完全保持する
     pre_sx = 1.0; pre_sy = 1.0; pre_down = False
-    if max(Hp, Wp) > 2600 and (max(Hp, Wp) / float(max(1, min(Hp, Wp)))) < 1.65:
-        sc_pre = 2400.0 / float(max(Hp, Wp))
-        nw_p = max(48, int(round(Wp * sc_pre)))
-        nh_p = max(48, int(round(Hp * sc_pre)))
-        src_img = cv2.resize(persp_src, (nw_p, nh_p), interpolation=cv2.INTER_AREA)
-        pre_sx = Wp / float(nw_p); pre_sy = Hp / float(nh_p); pre_down = True
+    m_hp = max(Hp, Wp)
+    if m_hp > 2450 and (m_hp / float(max(1, min(Hp, Wp)))) < 1.65:
+        target_pre = 2400.0 if m_hp > 2600 else 2048.0
+        allow_pre = m_hp > 2600
+        if not allow_pre:
+            # 1/8 縮小で文書領域が紙面の 55% 以上を占める標準全面ページのみ 216dpi->2048px 正規化を適用(余白の大きい縮小貼付スリップは除外)
+            gs_p = cv2.resize(persp_src if persp_src.ndim == 2 else cv2.cvtColor(persp_src, cv2.COLOR_BGR2GRAY), (max(16, Wp // 8), max(16, Hp // 8)), interpolation=cv2.INTER_AREA)
+            ys_p, xs_p = np.nonzero(gs_p < max(40, int(np.percentile(gs_p, 85)) - 28))
+            if len(xs_p) >= 40:
+                sp_w = float(np.percentile(xs_p, 99)) - float(np.percentile(xs_p, 1))
+                sp_h = float(np.percentile(ys_p, 99)) - float(np.percentile(ys_p, 1))
+                allow_pre = (sp_w * sp_h) >= 0.55 * float(gs_p.shape[0] * gs_p.shape[1])
+        if allow_pre:
+            sc_pre = target_pre / float(m_hp)
+            nw_p = max(48, int(round(Wp * sc_pre)))
+            nh_p = max(48, int(round(Hp * sc_pre)))
+            src_img = cv2.resize(persp_src, (nw_p, nh_p), interpolation=cv2.INTER_AREA)
+            pre_sx = Wp / float(nw_p); pre_sy = Hp / float(nh_p); pre_down = True
+        else:
+            src_img = persp_src
     else:
         src_img = persp_src
     g_raw = ocr_to_gray(src_img, pol) if src_img.ndim == 3 else src_img
@@ -1487,7 +1532,7 @@ def ocr_to_gray(bgr, pol="median"):
         lo_roi = hi_roi = bg_y_roi = sat_bg_roi = None
 
     def _proc_range(r0, r1):
-        sh = min(32, max(1, r1 - r0))
+        sh = min(16, max(1, r1 - r0))
         a3 = np.empty((sh, rw, 3), np.uint8); b3 = np.empty((sh, rw, 3), np.uint8)
         u1 = np.empty((sh, rw), np.uint8); u2 = np.empty((sh, rw), np.uint8)
         u3 = np.empty((sh, rw), np.uint8); u4 = np.empty((sh, rw), np.uint8)
@@ -2093,15 +2138,42 @@ def _pb_field(num, wire, payload):
     return (tag + _pb_varint(payload)) if wire == 0 else (tag + _pb_varint(len(payload)) + payload)
 
 
-def _make_gemm_onnx_bytes(W, b):
-    """外部 onnx パッケージに依存せず、ORT MLAS のマルチスレッド AVX2/AVX-512 PackB Gemm セッション用 protobuf を生成する。"""
+def _make_gemm_onnx_bytes(W, b, k_top=9):
+    """外部 onnx パッケージに依存せず、ORT MLAS の AVX2/AVX-512 Gemm + TopK + LogSumExp 正規化を1グラフに融合した protobuf を生成する。
+    Python 側へ巨大な [M, N] ロジット行列(数十MB)を返さず、上位 k_top トークンと exp 和のみを C++ 内で完結させる。"""
     W = np.ascontiguousarray(W, dtype="<f4")
     b = np.ascontiguousarray(b, dtype="<f4")
     K, N = W.shape
-    mk_t = lambda nm, a: b"".join(_pb_field(1, 0, d) for d in a.shape) + _pb_field(2, 0, 1) + _pb_field(8, 2, nm) + _pb_field(9, 2, a.tobytes())
-    mk_vi = lambda nm, d0, d1: _pb_field(1, 2, nm) + _pb_field(2, 2, _pb_field(1, 2, _pb_field(1, 0, 1) + _pb_field(2, 2, _pb_field(1, 2, _pb_field(2, 2, d0)) + _pb_field(1, 2, _pb_field(1, 0, d1)))))
-    node = _pb_field(1, 2, b"x") + _pb_field(1, 2, b"W") + _pb_field(1, 2, b"b") + _pb_field(2, 2, b"y") + _pb_field(4, 2, b"Gemm")
-    graph = _pb_field(1, 2, node) + _pb_field(2, 2, b"head_gemm") + _pb_field(5, 2, mk_t(b"W", W)) + _pb_field(5, 2, mk_t(b"b", b)) + _pb_field(11, 2, mk_vi(b"x", b"M", K)) + _pb_field(12, 2, mk_vi(b"y", b"M", N))
+    k_eff = min(max(2, int(k_top)), N)
+    mk_t = lambda nm, a, dt=1: b"".join(_pb_field(1, 0, d) for d in a.shape) + _pb_field(2, 0, dt) + _pb_field(8, 2, nm) + _pb_field(9, 2, a.tobytes())
+    def mk_vi(nm, dt, dims):
+        d_pb = b"".join(_pb_field(1, 2, _pb_field(2, 2, d) if isinstance(d, bytes) else _pb_field(1, 0, int(d))) for d in dims)
+        return _pb_field(1, 2, nm) + _pb_field(2, 2, _pb_field(1, 2, _pb_field(1, 0, dt) + _pb_field(2, 2, d_pb)))
+    mk_ai = lambda nm, val: _pb_field(1, 2, nm) + _pb_field(3, 0, val) + _pb_field(20, 0, 2)
+    n_gemm = _pb_field(1, 2, b"x") + _pb_field(1, 2, b"W") + _pb_field(1, 2, b"b") + _pb_field(2, 2, b"y") + _pb_field(4, 2, b"Gemm")
+    n_topk = (
+        _pb_field(1, 2, b"y") + _pb_field(1, 2, b"k_t") + _pb_field(2, 2, b"tv") + _pb_field(2, 2, b"ti") + _pb_field(4, 2, b"TopK")
+        + _pb_field(5, 2, mk_ai(b"axis", 1)) + _pb_field(5, 2, mk_ai(b"largest", 1)) + _pb_field(5, 2, mk_ai(b"sorted", 1))
+    )
+    n_slice = _pb_field(1, 2, b"tv") + _pb_field(1, 2, b"s0") + _pb_field(1, 2, b"s1") + _pb_field(1, 2, b"ax1") + _pb_field(2, 2, b"mx") + _pb_field(4, 2, b"Slice")
+    n_sub = _pb_field(1, 2, b"y") + _pb_field(1, 2, b"mx") + _pb_field(2, 2, b"d") + _pb_field(4, 2, b"Sub")
+    n_exp = _pb_field(1, 2, b"d") + _pb_field(2, 2, b"e") + _pb_field(4, 2, b"Exp")
+    n_rsum = _pb_field(1, 2, b"e") + _pb_field(1, 2, b"ax1") + _pb_field(2, 2, b"sum_z") + _pb_field(4, 2, b"ReduceSum") + _pb_field(5, 2, mk_ai(b"keepdims", 0))
+    nodes = b"".join(_pb_field(1, 2, nd) for nd in (n_gemm, n_topk, n_slice, n_sub, n_exp, n_rsum))
+    inits = (
+        _pb_field(5, 2, mk_t(b"W", W, 1))
+        + _pb_field(5, 2, mk_t(b"b", b, 1))
+        + _pb_field(5, 2, mk_t(b"k_t", np.array([k_eff], dtype="<i8"), 7))
+        + _pb_field(5, 2, mk_t(b"s0", np.array([0], dtype="<i8"), 7))
+        + _pb_field(5, 2, mk_t(b"s1", np.array([1], dtype="<i8"), 7))
+        + _pb_field(5, 2, mk_t(b"ax1", np.array([1], dtype="<i8"), 7))
+    )
+    outs = (
+        _pb_field(12, 2, mk_vi(b"ti", 7, [b"M", k_eff]))
+        + _pb_field(12, 2, mk_vi(b"tv", 1, [b"M", k_eff]))
+        + _pb_field(12, 2, mk_vi(b"sum_z", 1, [b"M"]))
+    )
+    graph = nodes + _pb_field(2, 2, b"head_fused") + inits + _pb_field(11, 2, mk_vi(b"x", 1, [b"M", K])) + outs
     return _pb_field(1, 0, 8) + _pb_field(7, 2, graph) + _pb_field(8, 2, _pb_field(2, 0, 13))
 
 
@@ -2141,9 +2213,15 @@ def _straighten_line(a):
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。"""
     def __init__(self, onnx, threads=4, fix=False, pool=None, words=None, straighten=False):
-        self.pool = pool; self.straighten = bool(straighten); so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        self.pool = pool; self.straighten = bool(straighten)
+        # BiGRU + QDQ 1次元系列モデルは intra_op 並列だと各時刻バリア(Linux VM futex)の同期コストが支配的になるため、
+        # 複数スレッド利用時は intra_op=1 に固定し、独立した幅バケットを LPT 分割してバケット並列実行する。
+        self._bworkers = max(1, int(threads or 1))
+        self._bpool = _get_bucket_pool() if self._bworkers >= 2 else None
+        intra_th = 1 if (self._bworkers >= 2 or pool is not None) else self._bworkers
+        so = ort_opts(intra_th, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
-        self.head = None; self.head_sess = None; self.nc = [0, 0]
+        self.head = None; self.head_sess = None; self._head_k = 9; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:
             md = self.sess.get_modelmeta().custom_metadata_map
             mdir = os.path.dirname(os.path.abspath(onnx))
@@ -2166,7 +2244,7 @@ class LineReader:
             W_t = np.ascontiguousarray(W_h.T, dtype=np.float32)
             b_v = np.ascontiguousarray(b_h, dtype=np.float32)
             self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
-            self.head_sess = ort.InferenceSession(_make_gemm_onnx_bytes(W_t, b_v), ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
+            self.head_sess = ort.InferenceSession(_make_gemm_onnx_bytes(W_t, b_v, k_top=self._head_k), ort_opts(intra_th, arena=True), providers=["CPUExecutionProvider"])
 
     @property
     def frac(self): return self.nc[0] / max(self.nc[1], 1)
@@ -2191,15 +2269,35 @@ class LineReader:
         out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None; topks = [None] * n_crops if return_topk else None
         order_ = np.argsort(widths, kind="stable")
         pad = 8 if self.head is not None else 0
-        buckets = []; idx = 0; PIX_BUDGET = 32768; MAX_B = 64; MAX_WASTE = 0.16
+        base_bks = []; idx = 0; PIX_BUDGET = 32768; MAX_B = 64; MAX_WASTE = 0.16
         while idx < n_crops:
-            s = idx; sum_w = widths[order_[idx]]; w_cur = (sum_w + pad + 15) // 16 * 16; idx += 1
+            s = idx; sum_w = widths[order_[idx]]; w0 = (sum_w + pad + 15) // 16 * 16; w_cur = w0; idx += 1
             while idx < n_crops and (idx - s) < MAX_B:
                 wi = widths[order_[idx]]; nw = (wi + pad + 15) // 16 * 16; cnt = idx - s + 1
                 if cnt * nw > PIX_BUDGET: break
-                if nw > w_cur and ((cnt >= 4 and (cnt * nw - (sum_w + wi)) > MAX_WASTE * (sum_w + wi)) or nw - w_cur >= 256): break
+                if nw > w_cur and ((cnt >= 4 and (cnt * nw - (sum_w + wi)) > MAX_WASTE * (sum_w + wi)) or nw - w0 >= 256): break
                 sum_w += wi; w_cur = nw; idx += 1
-            buckets.append((order_[s:idx], w_cur))
+            base_bks.append((order_[s:idx], w_cur))
+        exec_pool = self.pool if self.pool is not None else self._bpool
+        nw_eff = max(self._bworkers, 4 if self.pool is not None else 1) if exec_pool is not None else 1
+        if nw_eff >= 2 and n_crops >= 2:
+            tot_bw = sum(len(ids) * w for ids, w in base_bks)
+            target_bw = max(512, tot_bw // (nw_eff * 2))
+            buckets = []
+            for ids, w in base_bks:
+                max_b = max(1, target_bw // max(w, 16))
+                if len(ids) > max_b:
+                    n_ch = (len(ids) + max_b - 1) // max_b
+                    for ci in range(n_ch):
+                        sub = ids[ci * len(ids) // n_ch : (ci + 1) * len(ids) // n_ch]
+                        if len(sub):
+                            # 親バケット幅 w を維持することでスレッド数に依存しない完全決定論的な BiGRU 出力を保証する
+                            buckets.append((sub, w))
+                else:
+                    buckets.append((ids, w))
+            buckets.sort(key=lambda bw: -(len(bw[0]) * bw[1]))
+        else:
+            buckets = base_bks
         inv255 = np.float32(1.0 / 255.0)
 
         def one(bucket):
@@ -2207,31 +2305,43 @@ class LineReader:
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             o = self.sess.run(None, {"image": x})
             mg = None; f_emb = None; raw_lg = None; x_act_keep = None; act_idx = None
+            ti_act = None; tv_act = None; lse_act = None; st_act = 0; st_tot = 0
             if self.head is not None:
                 f, zb = o; f_emb = f; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)
                 m = zb > tau
                 ns = [min(T, (widths[i] * T + w - 1) // w + 1) for i in ids]
                 for k, n in enumerate(ns): m[k, n:] = False
-                n_act = int(m.sum()); self.nc[0] += n_act; self.nc[1] += sum(ns)
+                n_act = int(m.sum()); st_act = n_act; st_tot = sum(ns)
                 if n_act:
                     x_act = np.ascontiguousarray(f.transpose(0, 2, 1)[m], dtype=np.float32)
-                    z = self.head_sess.run(None, {"x": x_act})[0] if self.head_sess is not None else (x_act @ W + b)
-                    if return_topk:
-                        x_act_keep = x_act
-                        act_idx = np.full(zb.shape, -1, np.int32)
-                        act_idx[m] = np.arange(n_act, dtype=np.int32)
-                    if return_margin:
-                        top2 = np.partition(z, -2, axis=1)[:, -2:]
-                        mg = np.full(zb.shape, np.float32(1e9), np.float32); mg[m] = top2[:, 1] - top2[:, 0]
-                        mx = top2[:, 1:2]
+                    if self.head_sess is not None:
+                        ti_act, tv_act, sum_z = self.head_sess.run(None, {"x": x_act})
+                        lg[m] = ti_act[:, 0]
+                        pm[m] = np.float32(1.0) / sum_z
+                        if return_margin:
+                            mg = np.full(zb.shape, np.float32(1e9), np.float32)
+                            mg[m] = tv_act[:, 0] - tv_act[:, 1]
+                        if return_topk:
+                            if int(return_topk) > self._head_k - 1:
+                                x_act_keep = x_act
+                            act_idx = np.full(zb.shape, -1, np.int32)
+                            act_idx[m] = np.arange(n_act, dtype=np.int32)
+                            lse_act = tv_act[:, 0] + np.log(sum_z)
                     else:
-                        j = z.argmax(1)
-                        mx = z[np.arange(n_act), j][:, None]
-                    if return_margin:
-                        j = z.argmax(1)
-                    z -= mx; np.exp(z, out=z); sum_z = z.sum(1); lg[m] = j; pm[m] = np.float32(1.0) / sum_z
-                    if return_topk:
-                        lse_act = mx[:, 0] + np.log(sum_z)
+                        z = x_act @ W + b
+                        if return_topk:
+                            x_act_keep = x_act
+                            act_idx = np.full(zb.shape, -1, np.int32)
+                            act_idx[m] = np.arange(n_act, dtype=np.int32)
+                        if return_margin:
+                            top2 = np.partition(z, -2, axis=1)[:, -2:]
+                            mg = np.full(zb.shape, np.float32(1e9), np.float32); mg[m] = top2[:, 1] - top2[:, 0]
+                            mx = top2[:, 1:2]; j = z.argmax(1)
+                        else:
+                            j = z.argmax(1); mx = z[np.arange(n_act), j][:, None]
+                        z -= mx; np.exp(z, out=z); sum_z = z.sum(1); lg[m] = j; pm[m] = np.float32(1.0) / sum_z
+                        if return_topk:
+                            lse_act = mx[:, 0] + np.log(sum_z)
             elif len(o) == 2: lg, pm = o
             else:
                 raw = o[0]; raw_lg = raw
@@ -2262,12 +2372,19 @@ class LineReader:
                             topks[i] = None
                         else:
                             tk = [([cid], [0.0], p1v) for _, p1v, cid in t_bests]
-                            if x_act_keep is not None and act_idx is not None:
+                            if act_idx is not None:
                                 W_h0, b_h0, _ = self.head
+                                use_fused_tk = (ti_act is not None) and (K <= self._head_k - 1)
                                 for ri in unc_i:
                                     tb, p1v, _ = t_bests[ri]
                                     ai = int(act_idx[k, tb])
-                                    if ai >= 0:
+                                    if ai >= 0 and use_fused_tk:
+                                        r_i = ti_act[ai]; r_v = tv_act[ai]; lse = float(lse_act[ai])
+                                        km = r_i != 0
+                                        ti_sel = r_i[km][:K]; tv_sel = r_v[km][:K]
+                                        tk[ri] = ([int(x) for x in ti_sel], [float(vx - lse) for vx in tv_sel], p1v)
+                                        continue
+                                    if ai >= 0 and x_act_keep is not None:
                                         v = x_act_keep[ai] @ W_h0 + b_h0; lse = float(lse_act[ai])
                                     else:
                                         v = f_emb[k, :, tb] @ W_h0 + b_h0
@@ -2287,8 +2404,13 @@ class LineReader:
                             topks[i] = tk
                     else:
                         topks[i] = None
-        if self.pool is not None and len(buckets) > 1: list(self.pool.map(one, buckets))
-        else: [one(b) for b in buckets]
+            return st_act, st_tot
+        if exec_pool is not None and len(buckets) > 1:
+            stats_b = list(exec_pool.map(one, buckets))
+        else:
+            stats_b = [one(b) for b in buckets]
+        for sa, st in stats_b:
+            self.nc[0] += sa; self.nc[1] += st
         if return_margin and return_topk: return (out, conf, raw_, margins, topks)
         if return_margin: return (out, conf, raw_, margins)
         if return_topk: return (out, conf, raw_, topks)

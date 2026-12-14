@@ -310,11 +310,21 @@ impl GlyphVerifier {
             if !disagreed && min_cp >= 0.975 {
                 continue;
             }
+            if !(0..n).any(|i_c| !is_protected_char(&ch_vec, i_c, cprobs[i_c]) && (disagreed || cprobs[i_c] < 0.975)) {
+                continue;
+            }
             let Some(segs) = segment_glyph_tiles(crops[idx]) else {
                 continue;
             };
             if segs.len() < 3 || segs.len().abs_diff(n) > 4 {
                 continue;
+            }
+            if segs.len() != n {
+                if n.min(segs.len()) < 4
+                    || !(0..n).any(|i_c| !is_protected_char(&ch_vec, i_c, cprobs[i_c]) && cprobs[i_c] < 0.95)
+                {
+                    continue;
+                }
             }
             if !disagreed && min_cp >= 0.94 {
                 let mut need_cnn = segs.len() != n && min_cp < 0.96;
