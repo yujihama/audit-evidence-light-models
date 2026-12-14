@@ -921,13 +921,16 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
             let i_full = yy * w + xx;
             let i_roi = ry * rw + rx;
             let p_full = &rgb.data[i_full * 3..i_full * 3 + 3];
+            let mn_px = p_full[0].min(p_full[1]).min(p_full[2]) as i16;
+            let sat_px = p_full[0].max(p_full[1]).max(p_full[2]) as i16 - mn_px;
             let p_bg = &bg_roi.data[i_roi * 3..i_roi * 3 + 3];
+            let sat_bg = p_bg[0].max(p_bg[1]).max(p_bg[2]) as i16
+                - p_bg[0].min(p_bg[1]).min(p_bg[2]) as i16;
+            if sat_px.max(sat_bg) < 22 {
+                continue;
+            }
             let p_lo = &lo_roi.data[i_roi * 3..i_roi * 3 + 3];
             let p_hi = &hi_roi.data[i_roi * 3..i_roi * 3 + 3];
-
-            let by = ((4899i32 * p_bg[0] as i32 + 9617i32 * p_bg[1] as i32 + 1868i32 * p_bg[2] as i32 + 8192) >> 14) as i16;
-            let yi = y.data[i_full] as i16;
-            let dy = (yi - by).abs();
 
             let mut d_chr = 0i16;
             let mut d_chr_min = i16::MAX;
@@ -938,11 +941,12 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
                 d_chr = d_chr.max(dv);
                 d_chr_min = d_chr_min.min(dv);
             }
-            let mn_px = p_full[0].min(p_full[1]).min(p_full[2]) as i16;
-            let sat_px = p_full[0].max(p_full[1]).max(p_full[2]) as i16 - mn_px;
-            let sat_bg = p_bg[0].max(p_bg[1]).max(p_bg[2]) as i16
-                - p_bg[0].min(p_bg[1]).min(p_bg[2]) as i16;
-            let is_chroma = sat_px.max(sat_bg) >= 22 && (d_chr - d_chr_min) >= 14;
+            if (d_chr - d_chr_min) < 14 {
+                continue;
+            }
+            let by = ((4899i32 * p_bg[0] as i32 + 9617i32 * p_bg[1] as i32 + 1868i32 * p_bg[2] as i32 + 8192) >> 14) as i16;
+            let yi = y.data[i_full] as i16;
+            let dy = (yi - by).abs();
             let seal_guard = near_dark[i_roi] > 0 && by >= 195 && (p_full[0] as i16 - p_full[1] as i16) >= 18;
             let cond_iso = dy < 52 && d_chr >= 32 && (d_chr + 8) > dy;
             let cond_warm_cyan = by >= 190
@@ -951,7 +955,7 @@ pub fn ocr_to_gray(rgb: &RgbImage, pol: &str) -> GrayImage {
                 && dy < 145
                 && d_chr >= 90
                 && d_chr >= dy + 32;
-            if (cond_iso || cond_warm_cyan) && is_chroma && !seal_guard {
+            if (cond_iso || cond_warm_cyan) && !seal_guard {
                 y.data[i_full] = if yi > by + 10 {
                     (yi + d_chr).min(255) as u8
                 } else {
@@ -2980,9 +2984,8 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
         let short_keep = m_min.min(1344);
         det_lim = det_lim.max(((short_keep as f32 * asp).round() as usize).min(4160));
         tf_lim = tf_lim.max(((m_min.min(1120) as f32 * asp).round() as usize).min(2880));
-    }
-    if m_max >= 2200 {
-        det_lim = det_lim.max(m_max.min(1920));
+    } else if w > h && w >= 2200 {
+        det_lim = det_lim.max(w.min(1920));
     }
     if det_lim < 1792 && m_max >= 1150 {
         let s = (1280.0f32 / m_max as f32).min(1.0);
@@ -3024,7 +3027,7 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
             let (n_cc, _, st) = connected_components_8(&b, ws, hs);
             if n_cc > 45 {
                 let mut ok_pts: Vec<(f32, f32, bool, f32)> = Vec::new();
-                let mut band_pts: Vec<(f32, bool, f32)> = Vec::new();
+                let mut band_pts: Vec<(f32, bool, f32, f32, bool)> = Vec::new();
                 for k in 1..n_cc {
                     let [x0, y0, cw_i, ch_i, ar] = st[k];
                     let cw = cw_i as f32;
@@ -3036,8 +3039,9 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                         let cy = y0 as f32 + 0.5 * ch;
                         let sm_t = big < 7.0 || (ch <= 6.5 && cw <= 22.0 && cw >= 1.35 * ch);
                         let sm_b = big < 7.5 || (ch <= 7.0 && cw <= 24.0 && cw >= 1.30 * ch);
+                        let non_rule = cw <= 3.5 * ch.max(1.0);
                         ok_pts.push((cx, cy, sm_t, big));
-                        band_pts.push((cy, sm_b, big));
+                        band_pts.push((cy, sm_b, big, ch, non_rule));
                     }
                 }
                 let n_ok = ok_pts.len();
@@ -3046,12 +3050,16 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                         let by0 = bi as f32 * hs as f32 / 6.0;
                         let by1 = (bi + 1) as f32 * hs as f32 / 6.0;
                         let mut b_bigs = Vec::new();
+                        let mut b_chs = Vec::new();
                         let mut b_smc = 0usize;
-                        for &(cy, sm_b, big) in &band_pts {
+                        for &(cy, sm_b, big, ch, non_rule) in &band_pts {
                             if cy >= by0 && cy < by1 {
                                 b_bigs.push(big);
                                 if sm_b {
                                     b_smc += 1;
+                                }
+                                if non_rule {
+                                    b_chs.push(ch);
                                 }
                             }
                         }
@@ -3059,8 +3067,12 @@ pub fn adaptive_dense_and_aspect_limits(g: &GrayImage, base_det_limit: usize, ba
                             && (b_smc as f32 / b_bigs.len() as f32) >= 0.55
                             && median_f32(&b_bigs) <= 6.8
                         {
-                            det_lim = det_lim.max(m_max.max(1600).min(2048));
-                            break;
+                            let p85_h = if b_chs.len() >= 10 { quantile_f32(&b_chs, 0.85) } else { 8.0 };
+                            if p85_h <= 10.5 {
+                                let cap_lim = if p85_h <= 7.5 { 1920 } else { 1664 };
+                                det_lim = det_lim.max(m_max.max(1600).min(cap_lim));
+                                break;
+                            }
                         }
                     }
                 }
@@ -3120,8 +3132,8 @@ pub struct ActiveView {
     pub persp_g: GrayImage,
     pub work_rgb: RgbImage,
     pub work_g: GrayImage,
-    pub rx0: usize,
-    pub ry0: usize,
+    pub rx0: f32,
+    pub ry0: f32,
     pub rx1: usize,
     pub ry1: usize,
     pub rw: usize,
@@ -3151,8 +3163,8 @@ impl ActiveView {
     pub fn map_quad_to_persp(&self, q: &[[f32; 2]; 4]) -> [[f32; 2]; 4] {
         let mut out = [[0.0f32; 2]; 4];
         for (i, &[x, y]) in q.iter().enumerate() {
-            let ox = self.rx0 as f32 + x * self.sx;
-            let oy = self.ry0 as f32 + y * self.sy;
+            let ox = self.rx0 + x * self.sx;
+            let oy = self.ry0 + y * self.sy;
             out[i] = [(ox * 10.0).round() / 10.0, (oy * 10.0).round() / 10.0];
         }
         out
@@ -3186,7 +3198,7 @@ impl ActiveView {
         }
         let mut out = [[0.0f32; 2]; 4];
         for (i, &[x, y]) in q.iter().enumerate() {
-            let mut pt = [self.rx0 as f32 + x * self.sx, self.ry0 as f32 + y * self.sy];
+            let mut pt = [self.rx0 + x * self.sx, self.ry0 + y * self.sy];
             if let Some(ref h_inv) = self.h_inv {
                 pt = Self::apply_h_inv(pt, h_inv);
             }
@@ -3236,8 +3248,8 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
             persp_g: g0.clone(),
             work_rgb: rgb_orig.clone(),
             work_g: g0,
-            rx0: 0,
-            ry0: 0,
+            rx0: 0.0,
+            ry0: 0.0,
             rx1: w0,
             ry1: h0,
             rw: w0,
@@ -3258,8 +3270,24 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
         Some((warped, minv)) => (warped, Some(minv)),
         None => (rgb_orig.clone(), None),
     };
-    let g_raw = ocr_to_gray(&persp_rgb, pol);
-    let persp_g = preprocess_page_gray(&g_raw, Some(&persp_rgb));
+    let hp = persp_rgb.h;
+    let wp = persp_rgb.w;
+    let mut pre_sx = 1.0f32;
+    let mut pre_sy = 1.0f32;
+    let mut pre_down = false;
+    let src_rgb = if hp.max(wp) > 2600 && (hp.max(wp) as f32 / (hp.min(wp).max(1) as f32)) < 1.65 {
+        let sc_pre = 2400.0f32 / (hp.max(wp) as f32);
+        let nw_p = ((wp as f32 * sc_pre).round() as usize).max(48);
+        let nh_p = ((hp as f32 * sc_pre).round() as usize).max(48);
+        pre_sx = wp as f32 / nw_p as f32;
+        pre_sy = hp as f32 / nh_p as f32;
+        pre_down = true;
+        resize_area_rgb(&persp_rgb, nw_p, nh_p)
+    } else {
+        persp_rgb.clone()
+    };
+    let g_raw = ocr_to_gray(&src_rgb, pol);
+    let persp_g = preprocess_page_gray(&g_raw, Some(&src_rgb));
     let h = persp_g.h;
     let w = persp_g.w;
 
@@ -3276,19 +3304,19 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
     if mx.saturating_sub(mn) < 15 {
         let (det_l, tf_l) = adaptive_dense_and_aspect_limits(&persp_g, base_det_limit, base_tf_long);
         return ActiveView {
-            is_active: h_inv.is_some(),
-            work_rgb: persp_rgb.clone(),
+            is_active: h_inv.is_some() || pre_down,
+            work_rgb: src_rgb,
             work_g: persp_g.clone(),
             persp_rgb,
             persp_g,
-            rx0: 0,
-            ry0: 0,
+            rx0: 0.0,
+            ry0: 0.0,
             rx1: w,
             ry1: h,
             rw: w,
             rh: h,
-            sx: 1.0,
-            sy: 1.0,
+            sx: pre_sx,
+            sy: pre_sy,
             ys_scale: 1.0,
             up_s: 1.0,
             det_limit: det_l,
@@ -3373,7 +3401,7 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
                 }
             }
         }
-        let cs_s = resize_area_rgb(&persp_rgb, sw, sh);
+        let cs_s = resize_area_rgb(&src_rgb, sw, sh);
         for (i, px) in cs_s.data.chunks_exact(3).enumerate() {
             let sat = px[0].max(px[1]).max(px[2]) as i16 - px[0].min(px[1]).min(px[2]) as i16;
             if sat >= 32 && gs.data[i] < 235 {
@@ -3428,7 +3456,7 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
     }
 
     let roi_g = if cropped { persp_g.crop_rect(rx0, ry0, rx1, ry1) } else { persp_g.clone() };
-    let roi_rgb = if cropped { persp_rgb.crop_rect(rx0, ry0, rx1, ry1) } else { persp_rgb.clone() };
+    let roi_rgb = if cropped { src_rgb.crop_rect(rx0, ry0, rx1, ry1) } else { src_rgb.clone() };
     let rw = roi_g.w;
     let rh = roi_g.h;
 
@@ -3512,6 +3540,9 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
                 .max(base_det_limit)
                 .min(2240),
         );
+        if work_g.w.max(work_g.h) >= 2200 {
+            det_limit = det_limit.max(work_g.w.max(work_g.h).min(1920));
+        }
         let max_px_tf = (base_tf_long as f64) * (base_tf_long as f64 * 0.72);
         tf_long = tf_long.max(
             ((max_px_tf * ww2 / wh2.max(1.0)).sqrt().round() as usize)
@@ -3520,17 +3551,17 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
         );
     }
 
-    let is_active = cropped || up_s > 1.12 || ys_scale > 1.0 || h_inv.is_some();
-    let sx = rw as f32 / work_g.w as f32;
-    let sy = rh as f32 / work_g.h as f32;
+    let is_active = cropped || up_s > 1.12 || ys_scale > 1.0 || h_inv.is_some() || pre_down;
+    let sx = (rw as f32 / work_g.w as f32) * pre_sx;
+    let sy = (rh as f32 / work_g.h as f32) * pre_sy;
     ActiveView {
         is_active,
         persp_rgb,
         persp_g,
         work_rgb,
         work_g,
-        rx0,
-        ry0,
+        rx0: rx0 as f32 * pre_sx,
+        ry0: ry0 as f32 * pre_sy,
         rx1,
         ry1,
         rw,

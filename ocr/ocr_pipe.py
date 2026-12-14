@@ -451,7 +451,10 @@ def split_stuck(det, g, Q1, limit=None):
                 if yb - ya >= min_band_h:
                     pieces.append(np.array([[b[0], ya], [b[2], ya], [b[2], yb], [b[0], yb]], np.float32))
                     phs.append(yb - ya)
-            if len(pieces) >= 2 and max(phs) <= 2.15 * max(min(phs), 1.0):
+            bw_b = float(b[2] - b[0]); bh_b = max(1.0, float(b[3] - b[1]))
+            # 横長の特大見出し(幅 >= 3*高さ & 高さ >= 56px)での部首端スライスのみ抑止し、正方形状の3段データ印(受領済/日付/氏名)の分割は妨げない
+            is_wide_giant = (bh_b >= 56.0) and (bw_b >= 3.0 * bh_b)
+            if len(pieces) >= 2 and (not is_wide_giant or max(phs) <= 2.15 * max(min(phs), 1.0)):
                 keep1[i] = False; added.append(np.stack(pieces, 0))
     if not added: return None
     base_q = Q1[keep1]
@@ -459,35 +462,40 @@ def split_stuck(det, g, Q1, limit=None):
     if len(new_q) > 1:
         bn = np.stack([new_q[:, :, 0].min(1), new_q[:, :, 1].min(1), new_q[:, :, 0].max(1), new_q[:, :, 1].max(1)], 1)
         an = np.maximum(1.0, (bn[:, 2] - bn[:, 0]) * (bn[:, 3] - bn[:, 1]))
-        order_n = np.argsort(-an, kind="stable")
-        new_q = new_q[order_n]
+        new_q = new_q[np.argsort(-an, kind="stable")]
     if len(base_q) or len(new_q):
-        # 1倍検出で既に独立検出されていた行、および近接2倍再検出パッチ同士の重複を IoU / 被覆率で除外
-        B_acc = (
+        B_base = (
             [tuple(float(v) for v in row) for row in np.stack([base_q[:, :, 0].min(1), base_q[:, :, 1].min(1), base_q[:, :, 0].max(1), base_q[:, :, 1].max(1)], 1)]
             if len(base_q) else []
         )
+        B_new_acc = []
         keep_new = []
         for nq in new_q:
             nx0, ny0, nx1, ny1 = float(nq[:, 0].min()), float(nq[:, 1].min()), float(nq[:, 0].max()), float(nq[:, 1].max())
-            nh = max(1.0, ny1 - ny0)
-            na = max(1.0, (nx1 - nx0) * nh)
-            ncy = 0.5 * (ny0 + ny1)
+            nw_q = max(1.0, nx1 - nx0); nh_q = max(1.0, ny1 - ny0)
+            na = nw_q * nh_q
             dup = False
-            for bx0, by0, bx1, by1 in B_acc:
+            for bx0, by0, bx1, by1 in B_base:
                 iw = max(0.0, min(nx1, bx1) - max(nx0, bx0))
                 ih = max(0.0, min(ny1, by1) - max(ny0, by0))
-                if iw <= 0.0 or ih <= 0.0:
-                    continue
-                bh_b = max(1.0, by1 - by0)
-                ba = max(1.0, (bx1 - bx0) * bh_b)
-                inter = iw * ih
-                if inter / min(na, ba) >= 0.70 and max(nh, bh_b) <= 1.75 * min(nh, bh_b) and abs(ncy - 0.5 * (by0 + by1)) <= 0.45 * max(nh, bh_b):
-                    dup = True
-                    break
+                if iw > 0.0 and ih > 0.0:
+                    ba = max(1.0, (bx1 - bx0) * (by1 - by0))
+                    if (iw * ih) / min(na, ba) >= 0.72:
+                        dup = True
+                        break
+            if not dup:
+                for bx0, by0, bx1, by1 in B_new_acc:
+                    iw = max(0.0, min(nx1, bx1) - max(nx0, bx0))
+                    ih = max(0.0, min(ny1, by1) - max(ny0, by0))
+                    if iw > 0.0 and ih > 0.0:
+                        ba = max(1.0, (bx1 - bx0) * (by1 - by0))
+                        inter = iw * ih
+                        if inter / max(1.0, na + ba - inter) >= 0.72:
+                            dup = True
+                            break
             if not dup:
                 keep_new.append(nq)
-                B_acc.append((nx0, ny0, nx1, ny1))
+                B_new_acc.append((nx0, ny0, nx1, ny1))
         if not keep_new:
             return base_q if len(base_q) < len(Q1) else None
         new_q = np.stack(keep_new, 0).astype(np.float32)
@@ -865,20 +873,17 @@ def quad_overlap_metrics(qa, qb, tall=False):
 
 
 def dedup_detected_boxes(Q):
-    """認識(crop)前に同一行上の完全重複枠・部分包含小枠を傾斜対応の局所幾何NMSで除外し、二重枠と無駄なCNN推論を同時に防ぐ。
-    複数行を囲む背の高いコンテナ枠(max_h > 1.65 * min_h)は後段の確信度コンテナ判定に委ね、単一行同士のみ統合する。"""
+    """認識(crop)前はほぼ完全一致の重複枠(IoU >= 0.85)のみを統合する。
+    外側の膨張ノイズ枠が内側のタイトな正しい文字枠を認識前に潰さないよう、包含・部分重複の判定は主認識の確信度算出後に行う。"""
     n = len(Q)
     if n < 2:
         return Q
     B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
     bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1)
     bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
-    areas = np.maximum(1.0, bw * bh)
     tall = (bh > 1.6 * bw) & (bh > 48.0)
-    order_idx = np.argsort(-areas, kind="stable")
     kept = []
-    for idx in order_idx:
-        i = int(idx)
+    for i in range(n):
         ti = bool(tall[i])
         x0, y0, x1, y1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
         dup = False
@@ -890,22 +895,14 @@ def dedup_detected_boxes(Q):
             m = quad_overlap_metrics(Q[i], Q[k], tall=ti)
             if m is None:
                 continue
-            iw, ih, inter, ai, ak, thi, thk, d_center = m
-            if max(thi, thk) > 1.65 * min(thi, thk):
-                continue
-            iou = inter / max(1.0, ai + ak - inter)
-            if iou >= 0.58:
-                dup = True
-                break
-            cross_ov = iw if ti else ih
-            if cross_ov >= 0.62 * min(thi, thk) and d_center <= 0.36 * max(thi, thk) and (inter / min(ai, ak)) >= 0.80:
+            _, _, inter, ai, ak, _, _, _ = m
+            if inter / max(1.0, ai + ak - inter) >= 0.85:
                 dup = True
                 break
         if not dup:
             kept.append(i)
     if len(kept) == n:
         return Q
-    kept.sort()
     return Q[kept]
 
 
@@ -1139,12 +1136,10 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
         short_keep = min(m_min, 1344)
         det_lim = max(det_lim, min(4160, int(round(short_keep * asp))))
         tf_lim = max(tf_lim, min(2880, int(round(min(m_min, 1120) * asp))))
+    elif W > H and W >= 2200:
+        det_lim = max(det_lim, min(1920, W))
 
-    # (B) 高解像度スキャン (300〜600dpi: max(H,W) >= 2200): 行検出のみ高解像度化し TableNet は学習解像度(1024)を維持
-    if m_max >= 2200:
-        det_lim = max(det_lim, min(1920, m_max))
-
-    # (C) 4-in-1 集約印刷・高密度元帳 (3×2 局所タイル小文字密度判定)
+    # (B) 4-in-1 集約印刷・極小注記混在ページ・高密度元帳 (局所タイルの小文字密度を実測し、本当に小文字があるページのみ検出解像度を引き上げる)
     if det_lim < 1792 and m_max >= 1150:
         s = min(1.0, 1280.0 / m_max)
         gs = cv2.resize(g, (max(16, int(round(W * s))), max(16, int(round(H * s)))), interpolation=cv2.INTER_AREA) if s < 1.0 else g
@@ -1162,13 +1157,19 @@ def _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long):
                 ok = (big >= 2.5) & (big <= 60) & (ar >= 4) & (big <= 6 * thin + 4)
                 n_ok = int(ok.sum())
                 sm_t = (big < 7.0) | ((ch <= 6.5) & (cw <= 22.0) & (cw >= 1.35 * ch))
+                non_rule = ok & (cw <= 3.5 * np.maximum(ch, 1.0))
                 if n_ok >= 45:
                     for bi in range(6):
                         by0, by1 = bi * hs / 6.0, (bi + 1) * hs / 6.0
                         mb = ok & (cy >= by0) & (cy < by1)
                         if int(mb.sum()) >= 22 and float(sm_t[mb].mean()) >= 0.55 and float(np.median(big[mb])) <= 6.8:
-                            det_lim = max(det_lim, min(2048, max(1600, m_max)))
-                            break
+                            mb_nr = non_rule & (cy >= by0) & (cy < by1)
+                            p85_h = float(np.percentile(ch[mb_nr], 85)) if int(mb_nr.sum()) >= 10 else 8.0
+                            # 通常10pt漢字の部首分裂(p85_h > 10.5)では誤拡大せず、細字注記帯も過剰な 2048 ではなく 1664(極小<=7.5pxのみ1920)に抑える
+                            if p85_h <= 10.5:
+                                cap_lim = 1920 if p85_h <= 7.5 else 1664
+                                det_lim = max(det_lim, min(cap_lim, max(1600, m_max)))
+                                break
                 if n_ok >= 180:
                     glob_sm = float(sm_t[ok].mean())
                     med_big = float(np.median(big[ok]))
@@ -1204,7 +1205,18 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
 
     # 1. 暗い机背景のスマホ斜め撮影なら白紙四角形をホモグラフィ正面補正
     persp_img, h_inv = _detect_paper_homography(bgr_or_gray)
-    src_img = persp_img if persp_img is not None else bgr_or_gray
+    persp_src = persp_img if persp_img is not None else bgr_or_gray
+    Hp, Wp = persp_src.shape[:2]
+    # 標準縦横比(< 1.65)の超高DPI画像(300〜600dpi超: 長辺 > 2600)は色変換・切り抜き前に長辺 2400px(~204dpi)へ事前縮小し、極小潰れ帳票(<=2400px)の解像度は一切落とさない
+    pre_sx = 1.0; pre_sy = 1.0; pre_down = False
+    if max(Hp, Wp) > 2600 and (max(Hp, Wp) / float(max(1, min(Hp, Wp)))) < 1.65:
+        sc_pre = 2400.0 / float(max(Hp, Wp))
+        nw_p = max(48, int(round(Wp * sc_pre)))
+        nh_p = max(48, int(round(Hp * sc_pre)))
+        src_img = cv2.resize(persp_src, (nw_p, nh_p), interpolation=cv2.INTER_AREA)
+        pre_sx = Wp / float(nw_p); pre_sy = Hp / float(nh_p); pre_down = True
+    else:
+        src_img = persp_src
     g_raw = ocr_to_gray(src_img, pol) if src_img.ndim == 3 else src_img
     g = preprocess_page_gray(g_raw, src_img if src_img.ndim == 3 else None)
     H, W = g.shape[:2]
@@ -1213,7 +1225,7 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
     gs = cv2.resize(g, (max(1, int(round(W * f))), max(1, int(round(H * f)))), interpolation=cv2.INTER_AREA)
     if int(gs.max()) - int(gs.min()) < 15:
         det_l, tf_l = _adaptive_dense_and_aspect_limits(g, base_det_limit, base_tf_long)
-        return dict(is_active=(h_inv is not None), work_bgr=src_img, work_g=g, persp_bgr=src_img, rx0=0, ry0=0, sx=1.0, sy=1.0,
+        return dict(is_active=bool(h_inv is not None or pre_down), work_bgr=src_img, work_g=g, persp_bgr=persp_src, rx0=0, ry0=0, sx=pre_sx, sy=pre_sy,
                     ys_scale=1.0, det_limit=det_l, tf_long=tf_l, orig_w=W0, orig_h=H0, h_inv=h_inv, up_s=1.0)
 
     gb = cv2.blur(gs, (3, 3))
@@ -1334,13 +1346,15 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
     if ys_scale > 1.0:
         max_px_det = float(base_det_limit) * (float(base_det_limit) * 0.72)
         det_limit = max(det_limit, int(min(2240, max(base_det_limit, round(math.sqrt(max_px_det * ww2 / max(wh2, 1)))))))
+        if max(ww2, wh2) >= 2200:
+            det_limit = max(det_limit, min(1920, max(ww2, wh2)))
         max_px_tf = float(base_tf_long) * (float(base_tf_long) * 0.72)
         tf_long = max(tf_long, int(min(1920, max(base_tf_long, round(math.sqrt(max_px_tf * ww2 / max(wh2, 1)))))))
 
-    is_act = bool(cropped or up_s > 1.12 or ys_scale > 1.0 or h_inv is not None)
+    is_act = bool(cropped or up_s > 1.12 or ys_scale > 1.0 or h_inv is not None or pre_down)
     return dict(
-        is_active=is_act, work_bgr=work_bgr, work_g=work_g, persp_bgr=src_img,
-        rx0=rx0, ry0=ry0, sx=rw / float(ww2), sy=rh / float(wh2),
+        is_active=is_act, work_bgr=work_bgr, work_g=work_g, persp_bgr=persp_src,
+        rx0=rx0 * pre_sx, ry0=ry0 * pre_sy, sx=(rw / float(ww2)) * pre_sx, sy=(rh / float(wh2)) * pre_sy,
         ys_scale=ys_scale * up_s, raw_ys_scale=ys_scale, det_limit=det_limit, tf_long=tf_long,
         orig_w=W0, orig_h=H0, h_inv=h_inv, up_s=up_s,
     )
@@ -1450,21 +1464,27 @@ def ocr_to_gray(bgr, pol="median"):
     hi_sub = bg_hi_s[by0:by1, bx0:bx1]
     bgy_sub = bg_sy[by0:by1, bx0:bx1]
     sbg_sub = sat_bg_s[by0:by1, bx0:bx1]
-    if rw * rh >= 0.65 * w * h:
-        lo_roi = cv2.resize(bg_lo_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-        hi_roi = cv2.resize(bg_hi_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-        bg_y_roi = cv2.resize(bg_sy, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-        sat_bg_roi = cv2.resize(sat_bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
-    else:
-        sx_r = bw_s / float(w); sy_r = bh_s / float(h)
-        M_roi = np.array([[sx_r, 0.0, (fx0 + 0.5) * sx_r - 0.5 - bx0], [0.0, sy_r, (fy0 + 0.5) * sy_r - 0.5 - by0]], dtype=np.float64)
-        w_flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
-        lo_roi = cv2.warpAffine(lo_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
-        hi_roi = cv2.warpAffine(hi_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
-        bg_y_roi = cv2.warpAffine(bgy_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
-        sat_bg_roi = cv2.warpAffine(sbg_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
     y_roi_full = Y[fy0:fy1, fx0:fx1]
     bgr_roi_full = bgr[fy0:fy1, fx0:fx1]
+    sx_r = bw_s / float(w); sy_r = bh_s / float(h)
+    w_flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    sbg_row_max = sat_bg_s[:, bx0:bx1].max(axis=1) if bx1 > bx0 else np.zeros(bh_s, np.uint8)
+    # 紙全体が黄ばみ・色紙で大半の帯が有彩色の場合は一括リサイズ、白紙主体ページでは有彩色帯のみオンデマンド補間
+    use_bulk_roi = float((sbg_row_max >= 21).mean()) >= 0.40
+    if use_bulk_roi:
+        if rw * rh >= 0.65 * w * h:
+            lo_roi = cv2.resize(bg_lo_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+            hi_roi = cv2.resize(bg_hi_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+            bg_y_roi = cv2.resize(bg_sy, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+            sat_bg_roi = cv2.resize(sat_bg_s, (w, h), interpolation=cv2.INTER_LINEAR)[fy0:fy1, fx0:fx1]
+        else:
+            M_roi = np.array([[sx_r, 0.0, (fx0 + 0.5) * sx_r - 0.5 - bx0], [0.0, sy_r, (fy0 + 0.5) * sy_r - 0.5 - by0]], dtype=np.float64)
+            lo_roi = cv2.warpAffine(lo_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+            hi_roi = cv2.warpAffine(hi_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+            bg_y_roi = cv2.warpAffine(bgy_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+            sat_bg_roi = cv2.warpAffine(sbg_sub, M_roi, (rw, rh), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+    else:
+        lo_roi = hi_roi = bg_y_roi = sat_bg_roi = None
 
     def _proc_range(r0, r1):
         sh = min(32, max(1, r1 - r0))
@@ -1478,22 +1498,39 @@ def ocr_to_gray(bgr, pol="median"):
         hl_loc = []; rl_loc = []
         for s0 in range(r0, r1, sh):
             s1 = min(r1, s0 + sh); ch = s1 - s0
+            Bc, Gc, Rc = bc[:ch], gc[:ch], rc[:ch]
+            satp, Mn = u4[:ch], mnc[:ch]
+            bgr_st = bgr_roi_full[s0:s1]
+            # 画素彩度と背景彩度がともに 22 未満の無彩色帯(白黒文字行・余白)は補間拡大と20段の比較演算を丸ごと省略(ビット完全一致)
+            cv2.split(bgr_st, [Bc, Gc, Rc])
+            cv2.max(Bc, Gc, dst=satp); cv2.max(satp, Rc, dst=satp)
+            cv2.min(Bc, Gc, dst=Mn); cv2.min(Mn, Rc, dst=Mn)
+            cv2.subtract(satp, Mn, dst=satp)
+            by_a = max(0, int((fy0 + s0) * bh_s // h) - 1)
+            by_b = min(bh_s, int(((fy0 + s1) * bh_s + h - 1) // h) + 2)
+            if int(satp.max()) < 22 and (by_b <= by_a or int(sbg_row_max[by_a:by_b].max()) < 21):
+                continue
+            if use_bulk_roi:
+                lo_st, hi_st, bgy_st, sbg_st = lo_roi[s0:s1], hi_roi[s0:s1], bg_y_roi[s0:s1], sat_bg_roi[s0:s1]
+            else:
+                M_st = np.array([[sx_r, 0.0, (fx0 + 0.5) * sx_r - 0.5 - bx0],
+                                 [0.0, sy_r, (fy0 + s0 + 0.5) * sy_r - 0.5 - by0]], dtype=np.float64)
+                lo_st = cv2.warpAffine(lo_sub, M_st, (rw, ch), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+                hi_st = cv2.warpAffine(hi_sub, M_st, (rw, ch), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+                bgy_st = cv2.warpAffine(bgy_sub, M_st, (rw, ch), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
+                sbg_st = cv2.warpAffine(sbg_sub, M_st, (rw, ch), flags=w_flags, borderMode=cv2.BORDER_REPLICATE)
             A3, B3 = a3[:ch], b3[:ch]
-            dc, dcm, dy, satp, t1, t2, Mn = u1[:ch], u2[:ch], u3[:ch], u4[:ch], u5[:ch], u6[:ch], mnc[:ch]
-            Db, Dg, Dr = db[:ch], dg[:ch], dr[:ch]; Bc, Gc, Rc = bc[:ch], gc[:ch], rc[:ch]
-            bgr_st = bgr_roi_full[s0:s1]; y_st = y_roi_full[s0:s1]; bgy_st = bg_y_roi[s0:s1]
-            cv2.subtract(bgr_st, hi_roi[s0:s1], dst=A3)
-            cv2.subtract(lo_roi[s0:s1], bgr_st, dst=B3)
+            dc, dcm, dy, t1, t2 = u1[:ch], u2[:ch], u3[:ch], u5[:ch], u6[:ch]
+            Db, Dg, Dr = db[:ch], dg[:ch], dr[:ch]
+            y_st = y_roi_full[s0:s1]
+            cv2.subtract(bgr_st, hi_st, dst=A3)
+            cv2.subtract(lo_st, bgr_st, dst=B3)
             cv2.max(A3, B3, dst=A3)
             cv2.split(A3, [Db, Dg, Dr])
             cv2.max(Db, Dg, dst=dc); cv2.max(dc, Dr, dst=dc)
             cv2.min(Db, Dg, dst=dcm); cv2.min(dcm, Dr, dst=dcm)
             cv2.subtract(dc, dcm, dst=t1); cv2.compare(t1, 14, cv2.CMP_GE, dst=t1)
-            cv2.split(bgr_st, [Bc, Gc, Rc])
-            cv2.max(Bc, Gc, dst=satp); cv2.max(satp, Rc, dst=satp)
-            cv2.min(Bc, Gc, dst=Mn); cv2.min(Mn, Rc, dst=Mn)
-            cv2.subtract(satp, Mn, dst=satp)
-            cv2.max(satp, sat_bg_roi[s0:s1], dst=satp)
+            cv2.max(satp, sbg_st, dst=satp)
             cv2.compare(satp, 22, cv2.CMP_GE, dst=satp)
             cv2.bitwise_and(t1, satp, dst=t1)
             cv2.absdiff(y_st, bgy_st, dst=dy)
@@ -1530,7 +1567,6 @@ def ocr_to_gray(bgr, pol="median"):
             hl_loc, rl_loc = f.result()
             hits.extend(hl_loc)
             red_pts.extend(rl_loc)
-    del lo_roi, hi_roi, bg_y_roi, sat_bg_roi
     if not hits:
         return Y
     seal_roi = None
@@ -1828,6 +1864,21 @@ def crop_color_linear(bgr_crop, gray_crop, pol="median"):
     return _finish(proj_u8, trim_v=trim_v)
 
 
+def _bbox_has_chroma(bgr, q, pad=4):
+    """3チャンネル透視変換(_warp)の前に、矩形範囲内に有彩色画素(sat >= 26)が実質存在するか O(N) で即判定する。"""
+    H, W = bgr.shape[:2]
+    x0 = max(0, int(math.floor(float(min(q[0][0], q[1][0], q[2][0], q[3][0])))) - pad)
+    y0 = max(0, int(math.floor(float(min(q[0][1], q[1][1], q[2][1], q[3][1])))) - pad)
+    x1 = min(W, int(math.ceil(float(max(q[0][0], q[1][0], q[2][0], q[3][0])))) + pad)
+    y1 = min(H, int(math.ceil(float(max(q[0][1], q[1][1], q[2][1], q[3][1])))) + pad)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return False
+    sub = bgr[y0:y1:2, x0:x1:2] if ((x1 - x0) >= 24 and (y1 - y0) >= 16) else bgr[y0:y1, x0:x1]
+    b_c, g_c, r_c = cv2.split(sub)
+    sat = cv2.subtract(cv2.max(cv2.max(b_c, g_c), r_c), cv2.min(cv2.min(b_c, g_c), r_c))
+    return cv2.countNonZero((sat >= 26).astype(np.uint8)) >= max(2, int(0.012 * sat.size))
+
+
 def crop(g, q, pol="median", short_pad=False, bgr=None):
     """四角形 q(4 点)の行を、高さ 32 の白黒画像にする。縦長枠では常に短辺基準の余白(short_pad=True)を使い隣接列・バーコード混入を防ぐ。"""
     tall = is_tall(q)
@@ -1835,7 +1886,7 @@ def crop(g, q, pol="median", short_pad=False, bgr=None):
     a, w, h = _warp(g, q, use_short)
     if a is None: return None
     if tall: a = cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    if pol == "color" and bgr is not None and bgr.ndim == 3:
+    if pol == "color" and bgr is not None and bgr.ndim == 3 and _bbox_has_chroma(bgr, q):
         b_w, _, _ = _warp(bgr, q, use_short)
         if b_w is not None:
             if tall: b_w = cv2.rotate(b_w, cv2.ROTATE_90_COUNTERCLOCKWISE)
@@ -2155,7 +2206,7 @@ class LineReader:
             ids, w = bucket; x = np.ones((len(ids), 1, 32, w), np.float32)
             for k, i in enumerate(ids): np.multiply(crops[i], inv255, out=x[k, 0, :, :widths[i]], casting="unsafe")
             o = self.sess.run(None, {"image": x})
-            mg = None; f_emb = None; raw_lg = None; z_act = None; act_idx = None
+            mg = None; f_emb = None; raw_lg = None; x_act_keep = None; act_idx = None
             if self.head is not None:
                 f, zb = o; f_emb = f; W, b, tau = self.head; T = zb.shape[1]; lg = np.zeros(zb.shape, np.int64); pm = np.ones(zb.shape, np.float32)
                 m = zb > tau
@@ -2166,7 +2217,7 @@ class LineReader:
                     x_act = np.ascontiguousarray(f.transpose(0, 2, 1)[m], dtype=np.float32)
                     z = self.head_sess.run(None, {"x": x_act})[0] if self.head_sess is not None else (x_act @ W + b)
                     if return_topk:
-                        z_act = z.copy()
+                        x_act_keep = x_act
                         act_idx = np.full(zb.shape, -1, np.int32)
                         act_idx[m] = np.arange(n_act, dtype=np.int32)
                     if return_margin:
@@ -2174,8 +2225,11 @@ class LineReader:
                         mg = np.full(zb.shape, np.float32(1e9), np.float32); mg[m] = top2[:, 1] - top2[:, 0]
                         mx = top2[:, 1:2]
                     else:
-                        mx = z.max(1, keepdims=True)
-                    j = z.argmax(1); z -= mx; np.exp(z, out=z); sum_z = z.sum(1); lg[m] = j; pm[m] = np.float32(1.0) / sum_z
+                        j = z.argmax(1)
+                        mx = z[np.arange(n_act), j][:, None]
+                    if return_margin:
+                        j = z.argmax(1)
+                    z -= mx; np.exp(z, out=z); sum_z = z.sum(1); lg[m] = j; pm[m] = np.float32(1.0) / sum_z
                     if return_topk:
                         lse_act = mx[:, 0] + np.log(sum_z)
             elif len(o) == 2: lg, pm = o
@@ -2208,14 +2262,15 @@ class LineReader:
                             topks[i] = None
                         else:
                             tk = [([cid], [0.0], p1v) for _, p1v, cid in t_bests]
-                            if z_act is not None and act_idx is not None:
+                            if x_act_keep is not None and act_idx is not None:
+                                W_h0, b_h0, _ = self.head
                                 for ri in unc_i:
                                     tb, p1v, _ = t_bests[ri]
                                     ai = int(act_idx[k, tb])
                                     if ai >= 0:
-                                        v = z_act[ai]; lse = float(lse_act[ai])
+                                        v = x_act_keep[ai] @ W_h0 + b_h0; lse = float(lse_act[ai])
                                     else:
-                                        v = f_emb[k, :, tb] @ self.head[0] + self.head[1]
+                                        v = f_emb[k, :, tb] @ W_h0 + b_h0
                                         mxv = float(v.max()); lse = mxv + float(np.log(np.exp(v - mxv).sum()))
                                     ti = np.argpartition(v[1:], -K)[-K:] + 1
                                     ti = ti[np.argsort(-v[ti])]

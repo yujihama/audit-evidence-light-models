@@ -158,8 +158,8 @@ def _anchor_match(ch, cprob, cnn_ch, cnn_prob, slice_u8):
 class GlyphVerifier:
     """INT8 single-character open-set verifier with page-level batching."""
 
-    def __init__(self, onnx_path, chars, threads=2):
-        self.sess = ort.InferenceSession(onnx_path, ort_opts(max(1, min(threads, 2)), arena=True), providers=["CPUExecutionProvider"])
+    def __init__(self, onnx_path, chars, threads=4):
+        self.sess = ort.InferenceSession(onnx_path, ort_opts(max(1, min(threads, 4)), arena=True), providers=["CPUExecutionProvider"])
         self.chars = chars
 
     def verify_page_lines(self, texts, raws, crops, sec_texts=None, vert_flags=None, box_heights=None):
@@ -168,6 +168,7 @@ class GlyphVerifier:
             return texts
         jobs = []
         all_tiles = []
+        refs = glyph_shapes.references()
         for idx, (txt, rw, cr) in enumerate(zip(texts, raws, crops)):
             if not txt or len(txt) < 3 or len(txt) > 32 or "□" in txt or txt.isascii():
                 continue
@@ -182,11 +183,35 @@ class GlyphVerifier:
                 continue
             sec_t = sec_texts[idx] if (sec_texts is not None and idx < len(sec_texts)) else None
             disagreed = sec_t is not None and sec_t != txt
-            if (not disagreed) and min(probs) >= 0.985:
+            min_p = min(probs)
+            # 2モデル不一致が無く全文字 cprob >= 0.975 なら後段のどのOOV置換条件も数学的に発火しないため分割・CNN推論を即スキップ
+            if (not disagreed) and min_p >= 0.975:
                 continue
             segs = segment_glyph_tiles(cr)
             if segs is None or abs(len(segs) - len(txt)) > 4 or len(segs) < 3:
                 continue
+            # 0.94 <= min_p < 0.975 かつ不一致なしの場合、n==m で形状類似度 sim < 0.68 の文字スロットが存在しない限り発火し得ないため ONNX 推論前に厳密除外
+            if (not disagreed) and min_p >= 0.94:
+                if len(segs) != len(txt):
+                    if min_p >= 0.96:
+                        continue
+                else:
+                    med_sw_pre = float(np.median([s[1] - s[0] for s in segs]))
+                    need_cnn = False
+                    for i_c, ch_c in enumerate(txt):
+                        if probs[i_c] >= 0.975 or _is_protected_char(txt, i_c, probs[i_c]):
+                            continue
+                        if int(segs[i_c][2]) < 10 or (("\u4e00" <= ch_c <= "\u9fff") and float(segs[i_c][1] - segs[i_c][0]) < 0.52 * med_sw_pre):
+                            continue
+                        if (sec_t is not None) and len(sec_t) == len(txt) and sec_t[i_c] == ch_c and probs[i_c] >= 0.85:
+                            continue
+                        sig_c = glyph_shapes.signature(segs[i_c][4]) if ch_c in refs else None
+                        sim_c = glyph_shapes.similarity(ch_c, sig_c) if sig_c is not None else -1.0
+                        if 0.0 <= sim_c < 0.68:
+                            need_cnn = True
+                            break
+                    if not need_cnn:
+                        continue
             t0 = len(all_tiles)
             for s_item in segs:
                 all_tiles.append(s_item[3])

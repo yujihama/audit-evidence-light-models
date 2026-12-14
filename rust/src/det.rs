@@ -764,7 +764,10 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
                     ]);
                 }
             }
-            if pieces.len() >= 2 && max_ph <= 2.15 * min_ph.max(1.0) {
+            let bw_b = (b[2] - b[0]).max(1.0);
+            let bh_b = (b[3] - b[1]).max(1.0);
+            let is_wide_giant = bh_b >= 56.0 && bw_b >= 3.0 * bh_b;
+            if pieces.len() >= 2 && (!is_wide_giant || max_ph <= 2.15 * min_ph.max(1.0)) {
                 keep1[i] = false;
                 added.extend(pieces);
             }
@@ -774,11 +777,11 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         return Ok(None);
     }
     let mut base_q = Vec::new();
-    let mut b_acc = Vec::new();
+    let mut b_base = Vec::new();
     for (k, &keep) in keep1.iter().enumerate() {
         if keep {
             base_q.push(q1[k]);
-            b_acc.push(quad_bbox(&q1[k]));
+            b_base.push(quad_bbox(&q1[k]));
         }
     }
     let mut added_with_b: Vec<(Quad, [f32; 4], f32)> = added
@@ -790,30 +793,37 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         })
         .collect();
     added_with_b.sort_by(|a, c| c.2.total_cmp(&a.2));
+    let mut b_new_acc: Vec<[f32; 4]> = Vec::new();
     let mut dedup_new = Vec::new();
     for (nq, nb, na) in added_with_b {
-        let nh = (nb[3] - nb[1]).max(1.0);
-        let ncy = 0.5 * (nb[1] + nb[3]);
         let mut dup = false;
-        for bb in &b_acc {
+        for bb in &b_base {
             let iw = (nb[2].min(bb[2]) - nb[0].max(bb[0])).max(0.0);
             let ih = (nb[3].min(bb[3]) - nb[1].max(bb[1])).max(0.0);
-            if iw <= 0.0 || ih <= 0.0 {
-                continue;
-            }
-            let bh_b = (bb[3] - bb[1]).max(1.0);
-            let ba = ((bb[2] - bb[0]).max(1.0)) * bh_b;
-            let inter = iw * ih;
-            if inter / na.min(ba) >= 0.70
-                && nh.max(bh_b) <= 1.75 * nh.min(bh_b)
-                && (ncy - 0.5 * (bb[1] + bb[3])).abs() <= 0.45 * nh.max(bh_b)
-            {
-                dup = true;
-                break;
+            if iw > 0.0 && ih > 0.0 {
+                let ba = ((bb[2] - bb[0]).max(1.0)) * ((bb[3] - bb[1]).max(1.0));
+                if (iw * ih) / na.min(ba) >= 0.72 {
+                    dup = true;
+                    break;
+                }
             }
         }
         if !dup {
-            b_acc.push(nb);
+            for bb in &b_new_acc {
+                let iw = (nb[2].min(bb[2]) - nb[0].max(bb[0])).max(0.0);
+                let ih = (nb[3].min(bb[3]) - nb[1].max(bb[1])).max(0.0);
+                if iw > 0.0 && ih > 0.0 {
+                    let ba = ((bb[2] - bb[0]).max(1.0)) * ((bb[3] - bb[1]).max(1.0));
+                    let inter = iw * ih;
+                    if inter / (na + ba - inter).max(1.0) >= 0.72 {
+                        dup = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !dup {
+            b_new_acc.push(nb);
             dedup_new.push(nq);
         }
     }
@@ -1495,17 +1505,15 @@ pub fn dedup_detected_boxes(q_in: &[Quad]) -> Vec<Quad> {
         return q_in.to_vec();
     }
     let bboxes: Vec<[f32; 4]> = q_in.iter().map(quad_bbox).collect();
-    let mut areas = Vec::with_capacity(n);
-    let mut tall = Vec::with_capacity(n);
-    for qq in q_in {
-        let (bw, bh) = quad_w_h(qq);
-        areas.push((bw * bh).max(1.0));
-        tall.push(bh > 1.6 * bw && bh > 48.0);
-    }
-    let mut order_idx: Vec<usize> = (0..n).collect();
-    order_idx.sort_by(|&a, &c| areas[c].total_cmp(&areas[a]).then_with(|| a.cmp(&c)));
+    let tall: Vec<bool> = q_in
+        .iter()
+        .map(|qq| {
+            let (bw, bh) = quad_w_h(qq);
+            bh > 1.6 * bw && bh > 48.0
+        })
+        .collect();
     let mut kept: Vec<usize> = Vec::with_capacity(n);
-    for i in order_idx {
+    for i in 0..n {
         let ti = tall[i];
         let [x0, y0, x1, y1] = bboxes[i];
         let mut dup = false;
@@ -1517,19 +1525,10 @@ pub fn dedup_detected_boxes(q_in: &[Quad]) -> Vec<Quad> {
             if x1 <= kx0 || kx1 <= x0 || y1 <= ky0 || ky1 <= y0 {
                 continue;
             }
-            let Some((iw, ih, inter, ai, ak, thi, thk, d_center)) = quad_overlap_metrics(&q_in[i], &q_in[k], ti) else {
+            let Some((_, _, inter, ai, ak, _, _, _)) = quad_overlap_metrics(&q_in[i], &q_in[k], ti) else {
                 continue;
             };
-            if thi.max(thk) > 1.65 * thi.min(thk) {
-                continue;
-            }
-            let iou = inter / (ai + ak - inter).max(1.0);
-            if iou >= 0.58 {
-                dup = true;
-                break;
-            }
-            let cross_ov = if ti { iw } else { ih };
-            if cross_ov >= 0.62 * thi.min(thk) && d_center <= 0.36 * thi.max(thk) && (inter / ai.min(ak)) >= 0.80 {
+            if inter / (ai + ak - inter).max(1.0) >= 0.85 {
                 dup = true;
                 break;
             }
@@ -1541,7 +1540,6 @@ pub fn dedup_detected_boxes(q_in: &[Quad]) -> Vec<Quad> {
     if kept.len() == n {
         return q_in.to_vec();
     }
-    kept.sort_unstable();
     kept.into_iter().map(|i| q_in[i]).collect()
 }
 
@@ -1551,44 +1549,33 @@ pub fn detect_giant_and_spaced_headings(det: &LineDet, g: &GrayImage, q_in: &[Qu
         let (qc, _) = det.detect_with_limit(g, 1.0, 416)?;
         if !qc.is_empty() {
             let b0: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
-            let mut keep_old = vec![true; q.len()];
             let mut add_g = Vec::new();
             for gq in qc {
                 let [gx0, gy0, gx1, gy1] = quad_bbox(&gq);
                 let gw = gx1 - gx0;
                 let gh = (gy1 - gy0).max(1.0);
-                if gh >= 58.0 && gw >= 1.5 * gh {
+                if gh >= 60.0 && gw >= 1.6 * gh {
                     let ga = (gw * gh).max(1.0);
                     let mut inter_sum = 0.0f32;
+                    let mut wraps_normal_line = false;
                     for b in &b0 {
                         let iw = (gx1.min(b[2]) - gx0.max(b[0])).max(0.0);
                         let ih = (gy1.min(b[3]) - gy0.max(b[1])).max(0.0);
-                        inter_sum += iw * ih;
-                    }
-                    if inter_sum / ga < 0.40 {
-                        let pad_y = 0.16 * gh;
-                        for (oi, b) in b0.iter().enumerate() {
-                            let iw = ((gx1 + 6.0).min(b[2]) - (gx0 - 6.0).max(b[0])).max(0.0);
-                            let ih = ((gy1 + pad_y).min(b[3]) - (gy0 - pad_y).max(b[1])).max(0.0);
-                            let h_old = (b[3] - b[1]).max(1.0);
-                            let a_old = ((b[2] - b[0]).max(1.0)) * h_old;
-                            let cx_o = 0.5 * (b[0] + b[2]);
-                            let cy_o = 0.5 * (b[1] + b[3]);
-                            let in_ctr = cx_o >= gx0 && cx_o <= gx1 && cy_o >= gy0 - pad_y && cy_o <= gy1 + pad_y;
-                            if ((iw * ih) / a_old >= 0.45 || in_ctr) && h_old <= 0.90 * gh {
-                                keep_old[oi] = false;
-                            }
+                        let inter = iw * ih;
+                        inter_sum += inter;
+                        let w0_b = (b[2] - b[0]).max(1.0);
+                        let h0_b = (b[3] - b[1]).max(1.0);
+                        let a0_b = w0_b * h0_b;
+                        if inter / a0_b >= 0.65 && h0_b >= 18.0 && h0_b >= 0.34 * gh && w0_b >= 1.7 * h0_b {
+                            wraps_normal_line = true;
                         }
+                    }
+                    if inter_sum / ga < 0.40 && (gh >= 76.0 || !wraps_normal_line) {
                         add_g.push(gq);
                     }
                 }
             }
             if !add_g.is_empty() {
-                q = q
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, qq)| if keep_old[i] { Some(qq) } else { None })
-                    .collect();
                 q.extend(add_g);
             }
         }
