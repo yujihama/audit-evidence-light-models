@@ -71,12 +71,11 @@ _DOCS = collections.OrderedDict()
 _DOC_LOCK = threading.Lock()
 _DOC_BYTES = [0]
 # 単発(in-process)推論時のスレッド配分:
-# 物理4コア以下ではステージ間Pythonスレッド分割(_SUB_PAR)で各モデルを1〜2スレッドに細切れ化するより、
-# 全ステージを物理コア数(最大4)のONNX Runtime内部並列で直列実行する方がGIL競合・遊休コアが無く高速。
+# 物理6コア以上または物理4コア/8vCPU(SMT)環境では、バケット並列の main と単一スレッド画像処理中心の rec・軽量 seal をステージ間オーバーラップ(_SUB_PAR)させる。
 _DET_TH = min(4, max(1, PHYS_CORES))
 _ENV_PAR = os.environ.get("OCR_PAR", "1")
-_SUB_PAR = (_ENV_PAR == "force") or ((_ENV_PAR != "0") and (PHYS_CORES >= 6))
-_READ_TH = max(2, min(4, PHYS_CORES - 2)) if _SUB_PAR else _DET_TH
+_SUB_PAR = (_ENV_PAR == "force") or ((_ENV_PAR != "0") and ((PHYS_CORES >= 6) or (PHYS_CORES >= 4 and LOGICAL_CPUS >= 8)))
+_READ_TH = min(4, max(2, PHYS_CORES)) if (PHYS_CORES < 6) else (max(2, min(4, PHYS_CORES - 2)) if _SUB_PAR else _DET_TH)
 _SEAL_TH = max(2, min(4, PHYS_CORES // 3)) if _SUB_PAR else _DET_TH
 _TAB_TH = _DET_TH
 _BATCH_PAR = _SUB_PAR and (PHYS_CORES >= 8)

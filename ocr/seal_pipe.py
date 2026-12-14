@@ -126,7 +126,7 @@ class SealPipe:
         t = time.time(); p = self.s1.run(None, {"image": x})[0][0, 0][: (h + 3) // 4, : (w + 3) // 4]; self.t[0] += time.time() - t
         if float(p.max()) < 0.055:
             return []
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if bgr.ndim == 3 else cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
+        src_bgr = bgr if bgr.ndim == 3 else cv2.cvtColor(bgr, cv2.COLOR_GRAY2BGR)
         mh, mw = p.shape
 
         out = []; cand = []
@@ -344,10 +344,10 @@ class SealPipe:
             xa, ya, xb, yb = max(X0, 0), max(Y0, 0), min(X1, W), min(Y1, H)
             if xa >= xb or ya >= yb or tbx0 >= tbx1 or tby0 >= tby1:
                 continue
-            canvas = np.full((side, side, 3), 255, np.uint8)
-            canvas[ya - Y0:yb - Y0, xa - X0:xb - X0] = rgb[ya:yb, xa:xb]
-            crop_bgr = cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR)
+            crop_bgr = np.full((side, side, 3), 255, np.uint8)
+            crop_bgr[ya - Y0:yb - Y0, xa - X0:xb - X0] = src_bgr[ya:yb, xa:xb]
             c128_interp = cv2.INTER_AREA if side >= 128 else cv2.INTER_CUBIC
+            c128_rgb = cv2.cvtColor(cv2.resize(crop_bgr, (128, 128), interpolation=c128_interp), cv2.COLOR_BGR2RGB)
             sy_a, sy_b = max(0, sy0), min(h, sy1)
             sx_a, sx_b = max(0, sx0), min(w, sx1)
             has_chr = bool(is_color and (sy_b - sy_a) * (sx_b - sx_a) >= 12 and int(any_chr_all[sy_a:sy_b, sx_a:sx_b].sum()) >= 16)
@@ -357,7 +357,7 @@ class SealPipe:
                 "crop": crop_bgr,
                 "orig_side": int(side),
                 "is_chroma": bool(has_chr),
-                "_c128": cv2.resize(canvas, (128, 128), interpolation=c128_interp),
+                "_c128": c128_rgb,
                 "_raw_crop": crop_bgr,
             })
         if not self.clean: return out

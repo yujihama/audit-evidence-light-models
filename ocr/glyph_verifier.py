@@ -187,9 +187,16 @@ class GlyphVerifier:
             # 2モデル不一致が無く全文字 cprob >= 0.975 なら後段のどのOOV置換条件も数学的に発火しないため分割・CNN推論を即スキップ
             if (not disagreed) and min_p >= 0.975:
                 continue
+            # 保護対象外の文字に (disagreed または cprob < 0.975) の候補が1文字も無ければ n==m / n!=m いずれも絶対に置換されないため即スキップ
+            if not any((not _is_protected_char(txt, i_c, probs[i_c])) and (disagreed or probs[i_c] < 0.975) for i_c in range(len(txt))):
+                continue
             segs = segment_glyph_tiles(cr)
             if segs is None or abs(len(segs) - len(txt)) > 4 or len(segs) < 3:
                 continue
+            if len(segs) != len(txt):
+                # n != m 分岐は prefix>=2, suffix>=1, 中間>=1 (計4要素以上) かつ保護対象外で cprob < 0.95 の文字が必須
+                if min(len(txt), len(segs)) < 4 or not any((not _is_protected_char(txt, i_c, probs[i_c])) and probs[i_c] < 0.95 for i_c in range(len(txt))):
+                    continue
             # 0.94 <= min_p < 0.975 かつ不一致なしの場合、n==m で形状類似度 sim < 0.68 の文字スロットが存在しない限り発火し得ないため ONNX 推論前に厳密除外
             if (not disagreed) and min_p >= 0.94:
                 if len(segs) != len(txt):

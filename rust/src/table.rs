@@ -3947,7 +3947,7 @@ pub fn finish_tables(
                     }
                     let mc_v = if any_nb { min_c } else { 0.0 };
                     mcs_i.push(mc_v);
-                    if crate::reader::want_fp32_second(&texts[i], confs[i], mc_v, 0.72) {
+                    if crate::reader::want_fp32_second(&texts[i], confs[i], mc_v, 0.72, Some((&r.raw_ids, &r.raw_probs))) {
                         need_i.push(i);
                         need_c.push(crops[i].clone());
                     }

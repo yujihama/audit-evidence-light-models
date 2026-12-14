@@ -516,17 +516,24 @@ def find_residual(g, boxes, max_cand=48, max_side=1400):
         ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
     if len(boxes):
         m = np.zeros((h, w), np.uint8); c = boxes.mean(1, keepdims=True); cv2.fillPoly(m, [np.round(c + (q - c) * 1.12).astype(np.int32) for q, c in zip(boxes, c)], 1); ink[m > 0] = 0
-    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    rx0, ry0, rbw, rbh = cv2.boundingRect(ink)
+    if rbw < 5 or rbh < 5:
+        return np.zeros((0, 4, 2), np.float32)
+    rx1 = min(w, rx0 + rbw + 2); ry1 = min(h, ry0 + rbh + 2)
+    rx0 = max(0, rx0 - 2); ry0 = max(0, ry0 - 2)
+    ink_roi = np.ascontiguousarray(ink[ry0:ry1, rx0:rx1])
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink_roi, connectivity=8)
     if n > 1:
         lut = np.where(st[:, 4] >= 5, np.uint8(255), np.uint8(0)); lut[0] = 0
-        ink = lut[lab]
-    if ink.mean() / 255 > 0.02: return np.zeros((0, 4, 2), np.float32)
-    grp = cv2.dilate(ink, np.ones((3, max(3, int(0.9 * th))), np.uint8)); n, lab, st, _ = cv2.connectedComponentsWithStats(grp, connectivity=8); out = []
+        ink_roi = lut[lab]
+    if float(ink_roi.sum()) / (255.0 * float(h * w)) > 0.02:
+        return np.zeros((0, 4, 2), np.float32)
+    grp = cv2.dilate(ink_roi, np.ones((3, max(3, int(0.9 * th))), np.uint8)); n, lab, st, _ = cv2.connectedComponentsWithStats(grp, connectivity=8); out = []
     min_npx = max(14, min(26, int(0.045 * th * th)))
     for k in range(1, n):
-        x, y, bw, bh_, _ = st[k]; sub = ink[y:y + bh_, x:x + bw] > 0; npx = int(sub.sum())
+        x, y, bw, bh_, _ = st[k]; sub = ink_roi[y:y + bh_, x:x + bw] > 0; npx = int(sub.sum())
         if npx < min_npx or bh_ > 2.2 * th or bw < 4 or bw > 30 * th: continue
-        ys, xs = np.nonzero(sub); x0, x1, y0, y1 = x + xs.min(), x + xs.max() + 1, y + ys.min(), y + ys.max() + 1
+        ys, xs = np.nonzero(sub); x0, x1, y0, y1 = rx0 + x + xs.min(), rx0 + x + xs.max() + 1, ry0 + y + ys.min(), ry0 + y + ys.max() + 1
         if (x1 - x0) < 5 or (y1 - y0) < 5: continue
         hh = max(y1 - y0, 0.7 * th); cy = (y0 + y1) / 2; px = 0.25 * hh
         out.append((npx, [[x0 - px, cy - hh * 0.6], [x1 + px, cy - hh * 0.6], [x1 + px, cy + hh * 0.6], [x0 - px, cy + hh * 0.6]]))
@@ -1090,24 +1097,43 @@ _LABIAL_PAIRS = frozenset({
 })
 
 
+_SAFE_PUNCT_SEC = frozenset(":/()・,.- ")
+
+
 def _want_fp32_second(txt, mc, skip_th, cf=None, raw_main=None):
     """_accept_fp32_second が採択し得る行(低確信行・半濁点/濁点行・大文字隣接薄縦線 'I' 候補行)のみ選択的に FP32 2段目モデルへ送る。"""
     if not txt:
         return mc < skip_th
     if (txt.isascii() and len(txt) >= 20) or (len(txt) >= 24 and sum(c.isascii() for c in txt) >= int(0.88 * len(txt))):
         return False
+    # 金額・数値のみの行で mc>=0.55 & cf>=0.88 は _accept_fp32_second(数字置換は p<0.55 必須)・GlyphVerifier・_mask_disagreement いずれも不採択
+    if cf is not None and cf >= 0.88 and mc >= 0.55 and all(c.isdigit() or c in "¥￥$,.-+/%() " for c in txt):
+        return False
+    has_labial = not _LABIAL_DIACRITICS.isdisjoint(txt)
+    has_upper = any("A" <= c <= "Z" for c in txt)
+    has_mix_upper = len(txt) <= 36 and any(not c.isascii() for c in txt) and has_upper
+    ps = _decoded_char_probs(raw_main, len(txt)) if raw_main is not None else None
     if mc < skip_th:
         if cf is None or cf < 0.84:
             return True
         if mc < 0.84 and cf <= 0.975 and (1.0 - mc) >= 0.018 * len(txt):
+            # 高確信行(cf>=0.91)で括弧欠落が無く、低確信(<0.84)が区切り記号または高確信数字(>=0.55)のみの場合は 2段目モデルで変化し得ないため省略
+            if (
+                ps is not None
+                and cf >= 0.91
+                and not has_labial
+                and not has_upper
+                and txt.count("(") == txt.count(")")
+                and txt.count("【") == txt.count("】")
+                and txt.count("「") == txt.count("」")
+                and all(p >= 0.84 or ch in _SAFE_PUNCT_SEC or (ch.isdigit() and p >= 0.55) for ch, p in zip(txt, ps))
+            ):
+                return False
             return True
     elif mc >= 0.995:
         return False
-    has_labial = not _LABIAL_DIACRITICS.isdisjoint(txt)
-    has_mix_upper = len(txt) <= 36 and any(not c.isascii() for c in txt) and any("A" <= c <= "Z" for c in txt)
     if not has_labial and not has_mix_upper:
-        return bool(mc < skip_th and len(txt) <= 36 and any("A" <= c <= "Z" for c in txt))
-    ps = _decoded_char_probs(raw_main, len(txt)) if raw_main is not None else None
+        return bool(mc < skip_th and len(txt) <= 36 and has_upper)
     if has_labial:
         if ps is None:
             return True
@@ -1524,7 +1550,8 @@ class OcrPlus:
             else:
                 try:
                     from page_pool import detect_cpu_topology
-                    self.par = detect_cpu_topology()[0] >= 6
+                    _ph, _lg = detect_cpu_topology()
+                    self.par = (_ph >= 6) or (_ph >= 4 and _lg >= 8)
                 except Exception:
                     self.par = (os.cpu_count() or 1) >= 8
         else:
