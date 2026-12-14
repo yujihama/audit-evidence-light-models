@@ -2782,7 +2782,7 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
         }
     }
 
-    // (2) Bimodal duplex bleed-through ghost suppression (pre-gated on downscaled gs / env_s)
+    // (2) Bimodal duplex bleed-through ghost suppression (pre-gated on downscaled gs + 3x3 min peak OD)
     let mid_ghost_cnt = gs
         .data
         .iter()
@@ -2792,16 +2792,63 @@ pub fn preprocess_page_gray(g: &GrayImage, rgb_opt: Option<&RgbImage>) -> GrayIm
             (0.09..=0.30).contains(&od_p)
         })
         .count();
-    let has_mid_ghost = (mid_ghost_cnt as f32 / (ew * eh).max(1) as f32) >= 0.0045;
+    let mut has_mid_ghost = (mid_ghost_cnt as f32 / (ew * eh).max(1) as f32) >= 0.0045;
     let mut paper_ok = false;
     if has_mid_ghost {
-        let mut sample_p = Vec::with_capacity((h / 4 + 1) * (w / 4 + 1));
-        for y in (0..h).step_by(4) {
-            for x in (0..w).step_by(4) {
-                sample_p.push(out.data[y * w + x] as f32);
+        let mut hist = [0u32; 256];
+        for &v in &out.data {
+            hist[v as usize] += 1;
+        }
+        let target82 = ((0.82 * out.data.len() as f64) as usize).min(out.data.len().saturating_sub(1));
+        let mut acc = 0usize;
+        let mut p82 = 0u8;
+        for (bin, &cnt) in hist.iter().enumerate() {
+            acc += cnt as usize;
+            if acc > target82 {
+                p82 = bin as u8;
+                break;
             }
         }
-        paper_ok = quantile_f32(&sample_p, 0.82) >= 215.0;
+        paper_ok = (p82 as f32) >= 215.0;
+        if paper_ok {
+            let hw = (w + 1) / 2;
+            let hh = (h + 1) / 2;
+            let mut half = vec![255u8; hw * hh];
+            for hy in 0..hh {
+                let sy = (hy * 2).min(h - 1);
+                for hx in 0..hw {
+                    let sx = (hx * 2).min(w - 1);
+                    half[hy * hw + hx] = out.data[sy * w + sx];
+                }
+            }
+            let mut half_er = half.clone();
+            for hy in 0..hh {
+                let y0 = hy.saturating_sub(1);
+                let y1 = (hy + 1).min(hh - 1);
+                for hx in 0..hw {
+                    let x0 = hx.saturating_sub(1);
+                    let x1 = (hx + 1).min(hw - 1);
+                    let mut mn = 255u8;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            mn = mn.min(half[yy * hw + xx]);
+                        }
+                    }
+                    half_er[hy * hw + hx] = mn;
+                }
+            }
+            let gs_pk_pre = resize_area_u8(&GrayImage { w: hw, h: hh, data: half_er }, ew, eh);
+            let pk_mid_cnt = gs_pk_pre
+                .data
+                .iter()
+                .zip(env_s.data.iter())
+                .filter(|(&gv, &ev)| {
+                    let od_pk = (ev as f32 - gv as f32) / (ev as f32).max(60.0);
+                    (0.10..=0.31).contains(&od_pk)
+                })
+                .count();
+            has_mid_ghost = (pk_mid_cnt as f32 / (ew * eh).max(1) as f32) >= 0.0020;
+        }
     }
     if has_mid_ghost && paper_ok {
         let f_b = (1200.0f32 / (h.max(w) as f32)).min(1.0);
@@ -3254,73 +3301,33 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
 
     let gb = blur_box_u8(&gs, 3, 3);
     let mut b = adaptive_threshold_mean_inv(&gb, 25, 15);
-    let b_fine = adaptive_threshold_mean_inv(&gs, 19, 10);
-    let mut f_conn = vec![0u8; sw * sh];
-    for y in 0..sh {
-        for x in 0..sw {
-            if b_fine[y * sw + x] == 0 {
-                continue;
+    let b0_cl = morph_close_bin(&b, sw, sh, 7, 2);
+    let (n0_cc, l0_cc, s0_cc) = connected_components_8(&b0_cl, sw, sh);
+    let mut skip_crop_probe = false;
+    if n0_cc > 1 {
+        let mut keep0 = vec![false; n0_cc];
+        for k in 1..n0_cc {
+            let [_, _, cw, ch, area] = s0_cc[k];
+            if area >= 16 && (cw >= 6 || ch >= 6) {
+                keep0[k] = true;
             }
-            let mut nb = 0u8;
-            for ny in y.saturating_sub(1)..=(y + 1).min(sh - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(sw - 1) {
-                    if b_fine[ny * sw + nx] > 0 {
-                        nb += 1;
-                    }
+        }
+        let mut xs0 = Vec::new();
+        let mut ys0 = Vec::new();
+        for y in 0..sh {
+            for x in 0..sw {
+                let l = l0_cc[y * sw + x] as usize;
+                if l > 0 && keep0[l] {
+                    xs0.push(x as f32);
+                    ys0.push(y as f32);
                 }
             }
-            if nb >= 2 {
-                f_conn[y * sw + x] = 255;
-            }
         }
-    }
-    let f_line = morph_close_bin(&f_conn, sw, sh, 9, 1);
-    let (nf_cc, lf_cc, sf_cc) = connected_components_8(&f_line, sw, sh);
-    if nf_cc > 1 {
-        let mut keep_f = vec![false; nf_cc];
-        for k in 1..nf_cc {
-            let [_, _, cw, ch, area] = sf_cc[k];
-            if area >= 12 && cw >= 10 && ch <= 18 {
-                keep_f[k] = true;
-            }
-        }
-        for i in 0..(sw * sh) {
-            let l = lf_cc[i] as usize;
-            if l > 0 && keep_f[l] {
-                b[i] = 255;
-            }
-        }
-    }
-    let cs_s = resize_area_rgb(&persp_rgb, sw, sh);
-    for (i, px) in cs_s.data.chunks_exact(3).enumerate() {
-        let sat = px[0].max(px[1]).max(px[2]) as i16 - px[0].min(px[1]).min(px[2]) as i16;
-        if sat >= 32 && gs.data[i] < 235 {
-            b[i] = 255;
-        }
-    }
-    let cl_h = morph_close_bin(&b, sw, sh, 7, 2);
-    let cl_v = morph_close_bin(&b, sw, sh, 2, 7);
-    let b_cl: Vec<u8> = cl_h
-        .iter()
-        .zip(cl_v.iter())
-        .map(|(&a, &c)| if a > 0 || c > 0 { 255 } else { 0 })
-        .collect();
-    let (n_cc, lab, st) = connected_components_8(&b_cl, sw, sh);
-    let mut keep_cc = vec![false; n_cc];
-    for i in 1..n_cc {
-        let [_, _, cw, ch, area] = st[i];
-        if area >= 10 && (cw >= 5 || ch >= 5) {
-            keep_cc[i] = true;
-        }
-    }
-    let mut xs_k = Vec::new();
-    let mut ys_k = Vec::new();
-    for y in 0..sh {
-        for x in 0..sw {
-            let l = lab[y * sw + x];
-            if l > 0 && keep_cc[l as usize] {
-                xs_k.push(x as f32);
-                ys_k.push(y as f32);
+        if xs0.len() >= 60 {
+            let w0_span = (quantile_f32(&xs0, 0.99) - quantile_f32(&xs0, 0.01)) / f;
+            let h0_span = (quantile_f32(&ys0, 0.99) - quantile_f32(&ys0, 0.01)) / f;
+            if w0_span * h0_span >= 0.55 * (w * h) as f32 {
+                skip_crop_probe = true;
             }
         }
     }
@@ -3328,22 +3335,94 @@ pub fn prepare_active_view(rgb_orig: &RgbImage, pol: &str, base_det_limit: usize
     let (mut rx0, mut ry0, mut rx1, mut ry1) = (0usize, 0usize, w, h);
     let mut cropped = false;
     let mut ar = 1.0f32;
-    if xs_k.len() >= 20 {
-        let pad = (0.025 * h.max(w) as f32).round() as i32;
-        let cx0 = ((quantile_f32(&xs_k, 0.002) / f).trunc() as i32 - pad).max(0) as usize;
-        let cy0 = ((quantile_f32(&ys_k, 0.002) / f).trunc() as i32 - pad).max(0) as usize;
-        let cx1 = ((quantile_f32(&xs_k, 0.998) / f).trunc() as i32 + pad).clamp(0, w as i32) as usize;
-        let cy1 = ((quantile_f32(&ys_k, 0.998) / f).trunc() as i32 + pad).clamp(0, h as i32) as usize;
-        if cx1 > cx0 && cy1 > cy0 {
-            let cw_a = cx1 - cx0;
-            let ch_a = cy1 - cy0;
-            ar = (cw_a * ch_a) as f32 / (w * h) as f32;
-            if ar < 0.50 && cw_a >= 80 && ch_a >= 48 {
-                rx0 = cx0;
-                ry0 = cy0;
-                rx1 = cx1;
-                ry1 = cy1;
-                cropped = true;
+    if !skip_crop_probe {
+        let b_fine = adaptive_threshold_mean_inv(&gs, 19, 10);
+        let mut f_conn = vec![0u8; sw * sh];
+        for y in 0..sh {
+            for x in 0..sw {
+                if b_fine[y * sw + x] == 0 {
+                    continue;
+                }
+                let mut nb = 0u8;
+                for ny in y.saturating_sub(1)..=(y + 1).min(sh - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(sw - 1) {
+                        if b_fine[ny * sw + nx] > 0 {
+                            nb += 1;
+                        }
+                    }
+                }
+                if nb >= 2 {
+                    f_conn[y * sw + x] = 255;
+                }
+            }
+        }
+        let f_line = morph_close_bin(&f_conn, sw, sh, 9, 1);
+        let (nf_cc, lf_cc, sf_cc) = connected_components_8(&f_line, sw, sh);
+        if nf_cc > 1 {
+            let mut keep_f = vec![false; nf_cc];
+            for k in 1..nf_cc {
+                let [_, _, cw, ch, area] = sf_cc[k];
+                if area >= 12 && cw >= 10 && ch <= 18 {
+                    keep_f[k] = true;
+                }
+            }
+            for i in 0..(sw * sh) {
+                let l = lf_cc[i] as usize;
+                if l > 0 && keep_f[l] {
+                    b[i] = 255;
+                }
+            }
+        }
+        let cs_s = resize_area_rgb(&persp_rgb, sw, sh);
+        for (i, px) in cs_s.data.chunks_exact(3).enumerate() {
+            let sat = px[0].max(px[1]).max(px[2]) as i16 - px[0].min(px[1]).min(px[2]) as i16;
+            if sat >= 32 && gs.data[i] < 235 {
+                b[i] = 255;
+            }
+        }
+        let cl_h = morph_close_bin(&b, sw, sh, 7, 2);
+        let cl_v = morph_close_bin(&b, sw, sh, 2, 7);
+        let b_cl: Vec<u8> = cl_h
+            .iter()
+            .zip(cl_v.iter())
+            .map(|(&a, &c)| if a > 0 || c > 0 { 255 } else { 0 })
+            .collect();
+        let (n_cc, lab, st) = connected_components_8(&b_cl, sw, sh);
+        let mut keep_cc = vec![false; n_cc];
+        for i in 1..n_cc {
+            let [_, _, cw, ch, area] = st[i];
+            if area >= 10 && (cw >= 5 || ch >= 5) {
+                keep_cc[i] = true;
+            }
+        }
+        let mut xs_k = Vec::new();
+        let mut ys_k = Vec::new();
+        for y in 0..sh {
+            for x in 0..sw {
+                let l = lab[y * sw + x];
+                if l > 0 && keep_cc[l as usize] {
+                    xs_k.push(x as f32);
+                    ys_k.push(y as f32);
+                }
+            }
+        }
+        if xs_k.len() >= 20 {
+            let pad = (0.025 * h.max(w) as f32).round() as i32;
+            let cx0 = ((quantile_f32(&xs_k, 0.002) / f).trunc() as i32 - pad).max(0) as usize;
+            let cy0 = ((quantile_f32(&ys_k, 0.002) / f).trunc() as i32 - pad).max(0) as usize;
+            let cx1 = ((quantile_f32(&xs_k, 0.998) / f).trunc() as i32 + pad).clamp(0, w as i32) as usize;
+            let cy1 = ((quantile_f32(&ys_k, 0.998) / f).trunc() as i32 + pad).clamp(0, h as i32) as usize;
+            if cx1 > cx0 && cy1 > cy0 {
+                let cw_a = cx1 - cx0;
+                let ch_a = cy1 - cy0;
+                ar = (cw_a * ch_a) as f32 / (w * h) as f32;
+                if ar < 0.50 && cw_a >= 80 && ch_a >= 48 {
+                    rx0 = cx0;
+                    ry0 = cy0;
+                    rx1 = cx1;
+                    ry1 = cy1;
+                    cropped = true;
+                }
             }
         }
     }

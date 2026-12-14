@@ -749,8 +749,13 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
             }
             ys_s.push(b[3]);
             let mut pieces = Vec::new();
+            let mut min_ph = f32::INFINITY;
+            let mut max_ph = 0.0f32;
             for w_y in ys_s.windows(2) {
-                if w_y[1] - w_y[0] >= min_band_h as f32 {
+                let ph = w_y[1] - w_y[0];
+                if ph >= min_band_h as f32 {
+                    min_ph = min_ph.min(ph);
+                    max_ph = max_ph.max(ph);
                     pieces.push([
                         [b[0], w_y[0]],
                         [b[2], w_y[0]],
@@ -759,7 +764,7 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
                     ]);
                 }
             }
-            if pieces.len() >= 2 {
+            if pieces.len() >= 2 && max_ph <= 2.15 * min_ph.max(1.0) {
                 keep1[i] = false;
                 added.extend(pieces);
             }
@@ -769,40 +774,53 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         return Ok(None);
     }
     let mut base_q = Vec::new();
-    let mut b_base = Vec::new();
+    let mut b_acc = Vec::new();
     for (k, &keep) in keep1.iter().enumerate() {
         if keep {
             base_q.push(q1[k]);
-            b_base.push(quad_bbox(&q1[k]));
+            b_acc.push(quad_bbox(&q1[k]));
         }
     }
-    if !b_base.is_empty() {
-        let mut dedup_new = Vec::new();
-        for nq in added {
+    let mut added_with_b: Vec<(Quad, [f32; 4], f32)> = added
+        .into_iter()
+        .map(|nq| {
             let nb = quad_bbox(&nq);
-            let na = ((nb[2] - nb[0]) * (nb[3] - nb[1])).max(1.0);
-            let mut dup = false;
-            for bb in &b_base {
-                let iw = (nb[2].min(bb[2]) - nb[0].max(bb[0])).max(0.0);
-                let ih = (nb[3].min(bb[3]) - nb[1].max(bb[1])).max(0.0);
-                let inter = iw * ih;
-                let ba = ((bb[2] - bb[0]) * (bb[3] - bb[1])).max(1.0);
-                if inter / na.min(ba) >= 0.72 {
-                    dup = true;
-                    break;
-                }
+            let na = ((nb[2] - nb[0]).max(1.0)) * ((nb[3] - nb[1]).max(1.0));
+            (nq, nb, na)
+        })
+        .collect();
+    added_with_b.sort_by(|a, c| c.2.total_cmp(&a.2));
+    let mut dedup_new = Vec::new();
+    for (nq, nb, na) in added_with_b {
+        let nh = (nb[3] - nb[1]).max(1.0);
+        let ncy = 0.5 * (nb[1] + nb[3]);
+        let mut dup = false;
+        for bb in &b_acc {
+            let iw = (nb[2].min(bb[2]) - nb[0].max(bb[0])).max(0.0);
+            let ih = (nb[3].min(bb[3]) - nb[1].max(bb[1])).max(0.0);
+            if iw <= 0.0 || ih <= 0.0 {
+                continue;
             }
-            if !dup {
-                dedup_new.push(nq);
+            let bh_b = (bb[3] - bb[1]).max(1.0);
+            let ba = ((bb[2] - bb[0]).max(1.0)) * bh_b;
+            let inter = iw * ih;
+            if inter / na.min(ba) >= 0.70
+                && nh.max(bh_b) <= 1.75 * nh.min(bh_b)
+                && (ncy - 0.5 * (bb[1] + bb[3])).abs() <= 0.45 * nh.max(bh_b)
+            {
+                dup = true;
+                break;
             }
         }
-        if dedup_new.is_empty() {
-            return Ok(if base_q.len() < q1.len() { Some(base_q) } else { None });
+        if !dup {
+            b_acc.push(nb);
+            dedup_new.push(nq);
         }
-        base_q.extend(dedup_new);
-    } else {
-        base_q.extend(added);
     }
+    if dedup_new.is_empty() {
+        return Ok(if base_q.len() < q1.len() { Some(base_q) } else { None });
+    }
+    base_q.extend(dedup_new);
     Ok(Some(base_q))
 }
 
@@ -1238,7 +1256,7 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
         .filter(|&i| {
             let bw = b[i][2] - b[i][0];
             let bh = b[i][3] - b[i][1];
-            if !(bw <= 76.0 && bw <= 1.85 * bh) {
+            if !(bw <= 60.0 && bw <= 1.22 * bh) {
                 return false;
             }
             let he = bh.max(8.0);
@@ -1271,7 +1289,7 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
                     k != i && (yk - cys[i]).abs() <= 0.38 * he && {
                         let gl = b[i][0] - b[k][2];
                         let gr = b[k][0] - b[i][2];
-                        (-0.65 * he..=0.75 * he).contains(&gl) || (-0.65 * he..=0.75 * he).contains(&gr)
+                        (-0.65 * he..=1.60 * he).contains(&gl) || (-0.65 * he..=1.60 * he).contains(&gr)
                     }
                 });
             !adj_hl
@@ -1292,8 +1310,9 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
         let mut grp = vec![i];
         let (mut gx0, mut gy0, mut gx1, mut gy1) = (b[i][0], b[i][1], b[i][2], b[i][3]);
         let mut gw = gx1 - gx0;
+        let max_w_cap = gw.max(60.0) * 1.35 * 1.65;
         for &j in &idxs[(pos_a + 1)..] {
-            if b[j][1] - gy1 > 1.35 * gw.max(76.0) + 1.0 {
+            if b[j][1] - gy1 > max_w_cap {
                 break;
             }
             if used.contains(&j) {
@@ -1302,7 +1321,10 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             let [jx0, jy0, jx1, jy1] = b[j];
             let jw = jx1 - jx0;
             let ov_x = gx1.min(jx1) - gx0.max(jx0);
-            if ov_x < 0.65 * gw.min(jw) || gw.max(jw) > 1.65 * gw.min(jw) {
+            if ov_x < 0.65 * gw.min(jw) || gw.max(jw) > 1.55 * gw.min(jw) {
+                continue;
+            }
+            if (0.5 * (jx0 + jx1) - 0.5 * (gx0 + gx1)).abs() > 0.38 * gw.max(jw) {
                 continue;
             }
             let v_gap = jy0 - gy1;
@@ -1331,7 +1353,15 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
             gy1 = gy1.max(jy1);
             gw = gx1 - gx0;
         }
-        if grp.len() >= 2 && (gy1 - gy0) > 1.85 * (gx1 - gx0) && (gy1 - gy0) > 52.0 {
+        let has_tall_piece = grp.iter().any(|&gi| {
+            let bw_g = (b[gi][2] - b[gi][0]).max(1.0);
+            let bh_g = b[gi][3] - b[gi][1];
+            bh_g >= 1.45 * bw_g
+        });
+        if (grp.len() >= 3 || (grp.len() == 2 && has_tall_piece))
+            && (gy1 - gy0) > 2.0 * (gx1 - gx0)
+            && (gy1 - gy0) > 54.0
+        {
             for gi in grp {
                 used.insert(gi);
                 keep_m[gi] = false;
@@ -1351,31 +1381,215 @@ pub fn merge_vertical_fragments(g: &GrayImage, q: &[Quad]) -> Vec<Quad> {
     out
 }
 
+fn has_uncovered_giant_ink(g: &GrayImage, q_in: &[Quad]) -> bool {
+    let h = g.h;
+    let w = g.w;
+    let fs = (256.0f32 / (h.max(w).max(1) as f32)).min(0.125);
+    let sw = ((w as f32 * fs).round() as usize).max(16);
+    let sh = ((h as f32 * fs).round() as usize).max(16);
+    let gs = resize_area_u8(g, sw, sh);
+    let mut hist = [0u32; 256];
+    for &v in &gs.data {
+        hist[v as usize] += 1;
+    }
+    let bg_p = hist_quantile_u8(&hist, sw * sh, 0.80);
+    let thr = (bg_p - 30.0).max(30.0);
+    let mut dark: Vec<u8> = gs.data.iter().map(|&v| if (v as f32) < thr { 255 } else { 0 }).collect();
+    if !dark.iter().any(|&v| v > 0) {
+        return false;
+    }
+    for qq in q_in {
+        let bb = quad_bbox(qq);
+        let x0 = ((bb[0] * fs).floor() as i32).clamp(0, sw as i32) as usize;
+        let y0 = ((bb[1] * fs).floor() as i32).clamp(0, sh as i32) as usize;
+        let x1 = ((bb[2] * fs).ceil() as i32).clamp(0, sw as i32) as usize;
+        let y1 = ((bb[3] * fs).ceil() as i32).clamp(0, sh as i32) as usize;
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                dark[yy * sw + xx] = 0;
+            }
+        }
+    }
+    let min_h = ((42.0 * fs).floor() as i32).max(5);
+    let min_w = ((56.0 * fs).floor() as i32).max(6);
+    if (dark.iter().filter(|&&v| v > 0).count() as i32) < min_h * 3 {
+        return false;
+    }
+    let kw = ((18.0 * fs).round() as usize).max(3);
+    let grp = crate::imgproc::dilate_rect_bin(&dark, sw, sh, kw, 2);
+    let (n_cc, _, st) = crate::imgproc::connected_components_8(&grp, sw, sh);
+    if n_cc <= 1 {
+        return false;
+    }
+    st[1..n_cc].iter().any(|s| s[3] >= min_h && s[2] >= min_w)
+}
+
+pub fn quad_overlap_metrics(qa: &Quad, qb: &Quad, tall: bool) -> Option<(f32, f32, f32, f32, f32, f32, f32, f32)> {
+    if !tall {
+        let xa0 = qa[0][0].min(qa[3][0]);
+        let xa1 = qa[1][0].max(qa[2][0]);
+        let xb0 = qb[0][0].min(qb[3][0]);
+        let xb1 = qb[1][0].max(qb[2][0]);
+        let iw = xa1.min(xb1) - xa0.max(xb0);
+        if iw <= 0.0 {
+            return None;
+        }
+        let xm = 0.5 * (xa0.max(xb0) + xa1.min(xb1));
+        let ta = ((xm - qa[0][0]) / (qa[1][0] - qa[0][0]).max(1.0)).clamp(0.0, 1.0);
+        let mut ya0 = qa[0][1] + ta * (qa[1][1] - qa[0][1]);
+        let mut ya1 = qa[3][1] + ta * (qa[2][1] - qa[3][1]);
+        if ya1 < ya0 {
+            std::mem::swap(&mut ya0, &mut ya1);
+        }
+        let tb = ((xm - qb[0][0]) / (qb[1][0] - qb[0][0]).max(1.0)).clamp(0.0, 1.0);
+        let mut yb0 = qb[0][1] + tb * (qb[1][1] - qb[0][1]);
+        let mut yb1 = qb[3][1] + tb * (qb[2][1] - qb[3][1]);
+        if yb1 < yb0 {
+            std::mem::swap(&mut yb0, &mut yb1);
+        }
+        let ih = ya1.min(yb1) - ya0.max(yb0);
+        if ih <= 0.0 {
+            return None;
+        }
+        let ha = (ya1 - ya0).max(1.0);
+        let hb = (yb1 - yb0).max(1.0);
+        let aa = ((xa1 - xa0) * ha).max(1.0);
+        let ab = ((xb1 - xb0) * hb).max(1.0);
+        return Some((iw, ih, iw * ih, aa, ab, ha, hb, (0.5 * (ya0 + ya1) - 0.5 * (yb0 + yb1)).abs()));
+    }
+    let ya0 = qa[0][1].min(qa[1][1]);
+    let ya1 = qa[2][1].max(qa[3][1]);
+    let yb0 = qb[0][1].min(qb[1][1]);
+    let yb1 = qb[2][1].max(qb[3][1]);
+    let ih = ya1.min(yb1) - ya0.max(yb0);
+    if ih <= 0.0 {
+        return None;
+    }
+    let ym = 0.5 * (ya0.max(yb0) + ya1.min(yb1));
+    let ta = ((ym - qa[0][1]) / (qa[3][1] - qa[0][1]).max(1.0)).clamp(0.0, 1.0);
+    let mut xa0 = qa[0][0] + ta * (qa[3][0] - qa[0][0]);
+    let mut xa1 = qa[1][0] + ta * (qa[2][0] - qa[1][0]);
+    if xa1 < xa0 {
+        std::mem::swap(&mut xa0, &mut xa1);
+    }
+    let tb = ((ym - qb[0][1]) / (qb[3][1] - qb[0][1]).max(1.0)).clamp(0.0, 1.0);
+    let mut xb0 = qb[0][0] + tb * (qb[3][0] - qb[0][0]);
+    let mut xb1 = qb[1][0] + tb * (qb[2][0] - qb[1][0]);
+    if xb1 < xb0 {
+        std::mem::swap(&mut xb0, &mut xb1);
+    }
+    let iw = xa1.min(xb1) - xa0.max(xb0);
+    if iw <= 0.0 {
+        return None;
+    }
+    let wa = (xa1 - xa0).max(1.0);
+    let wb = (xb1 - xb0).max(1.0);
+    let aa = ((ya1 - ya0) * wa).max(1.0);
+    let ab = ((yb1 - yb0) * wb).max(1.0);
+    Some((iw, ih, iw * ih, aa, ab, wa, wb, (0.5 * (xa0 + xa1) - 0.5 * (xb0 + xb1)).abs()))
+}
+
+pub fn dedup_detected_boxes(q_in: &[Quad]) -> Vec<Quad> {
+    let n = q_in.len();
+    if n < 2 {
+        return q_in.to_vec();
+    }
+    let bboxes: Vec<[f32; 4]> = q_in.iter().map(quad_bbox).collect();
+    let mut areas = Vec::with_capacity(n);
+    let mut tall = Vec::with_capacity(n);
+    for qq in q_in {
+        let (bw, bh) = quad_w_h(qq);
+        areas.push((bw * bh).max(1.0));
+        tall.push(bh > 1.6 * bw && bh > 48.0);
+    }
+    let mut order_idx: Vec<usize> = (0..n).collect();
+    order_idx.sort_by(|&a, &c| areas[c].total_cmp(&areas[a]).then_with(|| a.cmp(&c)));
+    let mut kept: Vec<usize> = Vec::with_capacity(n);
+    for i in order_idx {
+        let ti = tall[i];
+        let [x0, y0, x1, y1] = bboxes[i];
+        let mut dup = false;
+        for &k in &kept {
+            if tall[k] != ti {
+                continue;
+            }
+            let [kx0, ky0, kx1, ky1] = bboxes[k];
+            if x1 <= kx0 || kx1 <= x0 || y1 <= ky0 || ky1 <= y0 {
+                continue;
+            }
+            let Some((iw, ih, inter, ai, ak, thi, thk, d_center)) = quad_overlap_metrics(&q_in[i], &q_in[k], ti) else {
+                continue;
+            };
+            if thi.max(thk) > 1.65 * thi.min(thk) {
+                continue;
+            }
+            let iou = inter / (ai + ak - inter).max(1.0);
+            if iou >= 0.58 {
+                dup = true;
+                break;
+            }
+            let cross_ov = if ti { iw } else { ih };
+            if cross_ov >= 0.62 * thi.min(thk) && d_center <= 0.36 * thi.max(thk) && (inter / ai.min(ak)) >= 0.80 {
+                dup = true;
+                break;
+            }
+        }
+        if !dup {
+            kept.push(i);
+        }
+    }
+    if kept.len() == n {
+        return q_in.to_vec();
+    }
+    kept.sort_unstable();
+    kept.into_iter().map(|i| q_in[i]).collect()
+}
+
 pub fn detect_giant_and_spaced_headings(det: &LineDet, g: &GrayImage, q_in: &[Quad]) -> Result<Vec<Quad>, String> {
     let mut q = q_in.to_vec();
-    if g.h.max(g.w) >= 1100 {
+    if g.h.max(g.w) >= 1100 && has_uncovered_giant_ink(g, &q) {
         let (qc, _) = det.detect_with_limit(g, 1.0, 416)?;
         if !qc.is_empty() {
             let b0: Vec<[f32; 4]> = q.iter().map(quad_bbox).collect();
+            let mut keep_old = vec![true; q.len()];
+            let mut add_g = Vec::new();
             for gq in qc {
                 let [gx0, gy0, gx1, gy1] = quad_bbox(&gq);
                 let gw = gx1 - gx0;
-                let gh = gy1 - gy0;
+                let gh = (gy1 - gy0).max(1.0);
                 if gh >= 58.0 && gw >= 1.5 * gh {
                     let ga = (gw * gh).max(1.0);
-                    let cov: f32 = b0
-                        .iter()
-                        .map(|b| {
-                            let iw = (gx1.min(b[2]) - gx0.max(b[0])).max(0.0);
-                            let ih = (gy1.min(b[3]) - gy0.max(b[1])).max(0.0);
-                            iw * ih
-                        })
-                        .sum::<f32>()
-                        / ga;
-                    if cov < 0.40 {
-                        q.push(gq);
+                    let mut inter_sum = 0.0f32;
+                    for b in &b0 {
+                        let iw = (gx1.min(b[2]) - gx0.max(b[0])).max(0.0);
+                        let ih = (gy1.min(b[3]) - gy0.max(b[1])).max(0.0);
+                        inter_sum += iw * ih;
+                    }
+                    if inter_sum / ga < 0.40 {
+                        let pad_y = 0.16 * gh;
+                        for (oi, b) in b0.iter().enumerate() {
+                            let iw = ((gx1 + 6.0).min(b[2]) - (gx0 - 6.0).max(b[0])).max(0.0);
+                            let ih = ((gy1 + pad_y).min(b[3]) - (gy0 - pad_y).max(b[1])).max(0.0);
+                            let h_old = (b[3] - b[1]).max(1.0);
+                            let a_old = ((b[2] - b[0]).max(1.0)) * h_old;
+                            let cx_o = 0.5 * (b[0] + b[2]);
+                            let cy_o = 0.5 * (b[1] + b[3]);
+                            let in_ctr = cx_o >= gx0 && cx_o <= gx1 && cy_o >= gy0 - pad_y && cy_o <= gy1 + pad_y;
+                            if ((iw * ih) / a_old >= 0.45 || in_ctr) && h_old <= 0.90 * gh {
+                                keep_old[oi] = false;
+                            }
+                        }
+                        add_g.push(gq);
                     }
                 }
+            }
+            if !add_g.is_empty() {
+                q = q
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, qq)| if keep_old[i] { Some(qq) } else { None })
+                    .collect();
+                q.extend(add_g);
             }
         }
     }

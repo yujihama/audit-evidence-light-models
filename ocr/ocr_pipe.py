@@ -445,30 +445,49 @@ def split_stuck(det, g, Q1, limit=None):
         if not did_cnn and cuts:
             # 1px行間で CNN 核が分離しきれない場合は検証済み射影谷で直接分割
             ys_s = [b[1]] + [b[1] + float(c_y) for c_y in cuts] + [b[3]]
-            pieces = []
+            pieces = []; phs = []
             for k_s in range(len(ys_s) - 1):
                 ya, yb = ys_s[k_s], ys_s[k_s + 1]
                 if yb - ya >= min_band_h:
                     pieces.append(np.array([[b[0], ya], [b[2], ya], [b[2], yb], [b[0], yb]], np.float32))
-            if len(pieces) >= 2:
+                    phs.append(yb - ya)
+            if len(pieces) >= 2 and max(phs) <= 2.15 * max(min(phs), 1.0):
                 keep1[i] = False; added.append(np.stack(pieces, 0))
     if not added: return None
     base_q = Q1[keep1]
     new_q = np.concatenate(added, 0).astype(np.float32)
-    if len(base_q) and len(new_q):
-        # 1倍検出で既に独立検出されていた行と 2倍分割行の重複を IoU / 被覆率で除外
-        B_base = np.stack([base_q[:, :, 0].min(1), base_q[:, :, 1].min(1), base_q[:, :, 0].max(1), base_q[:, :, 1].max(1)], 1)
+    if len(new_q) > 1:
+        bn = np.stack([new_q[:, :, 0].min(1), new_q[:, :, 1].min(1), new_q[:, :, 0].max(1), new_q[:, :, 1].max(1)], 1)
+        an = np.maximum(1.0, (bn[:, 2] - bn[:, 0]) * (bn[:, 3] - bn[:, 1]))
+        order_n = np.argsort(-an, kind="stable")
+        new_q = new_q[order_n]
+    if len(base_q) or len(new_q):
+        # 1倍検出で既に独立検出されていた行、および近接2倍再検出パッチ同士の重複を IoU / 被覆率で除外
+        B_acc = (
+            [tuple(float(v) for v in row) for row in np.stack([base_q[:, :, 0].min(1), base_q[:, :, 1].min(1), base_q[:, :, 0].max(1), base_q[:, :, 1].max(1)], 1)]
+            if len(base_q) else []
+        )
         keep_new = []
         for nq in new_q:
             nx0, ny0, nx1, ny1 = float(nq[:, 0].min()), float(nq[:, 1].min()), float(nq[:, 0].max()), float(nq[:, 1].max())
-            na = max(1.0, (nx1 - nx0) * (ny1 - ny0))
-            iw = np.maximum(0.0, np.minimum(nx1, B_base[:, 2]) - np.maximum(nx0, B_base[:, 0]))
-            ih = np.maximum(0.0, np.minimum(ny1, B_base[:, 3]) - np.maximum(ny0, B_base[:, 1]))
-            inter = iw * ih
-            ba = np.maximum(1.0, (B_base[:, 2] - B_base[:, 0]) * (B_base[:, 3] - B_base[:, 1]))
-            if float((inter / np.minimum(na, ba)).max()) >= 0.72:
-                continue
-            keep_new.append(nq)
+            nh = max(1.0, ny1 - ny0)
+            na = max(1.0, (nx1 - nx0) * nh)
+            ncy = 0.5 * (ny0 + ny1)
+            dup = False
+            for bx0, by0, bx1, by1 in B_acc:
+                iw = max(0.0, min(nx1, bx1) - max(nx0, bx0))
+                ih = max(0.0, min(ny1, by1) - max(ny0, by0))
+                if iw <= 0.0 or ih <= 0.0:
+                    continue
+                bh_b = max(1.0, by1 - by0)
+                ba = max(1.0, (bx1 - bx0) * bh_b)
+                inter = iw * ih
+                if inter / min(na, ba) >= 0.70 and max(nh, bh_b) <= 1.75 * min(nh, bh_b) and abs(ncy - 0.5 * (by0 + by1)) <= 0.45 * max(nh, bh_b):
+                    dup = True
+                    break
+            if not dup:
+                keep_new.append(nq)
+                B_acc.append((nx0, ny0, nx1, ny1))
         if not keep_new:
             return base_q if len(base_q) < len(Q1) else None
         new_q = np.stack(keep_new, 0).astype(np.float32)
@@ -686,8 +705,8 @@ def merge_vertical_fragments(g, Q):
     H, W = g.shape[:2]
     B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
     bw = B[:, 2] - B[:, 0]; bh = B[:, 3] - B[:, 1]
-    # 幅が狭く(<= 76px)、極端な横長ではない候補を対象にする(ただし左右両側を同一行の横書きセルに挟まれた表内セルは除外)
-    elig = (bw <= 76.0) & (bw <= 1.85 * bh)
+    # 単字正方〜縦長断片(<= 60px & bw <= 1.22*bh)のみを対象にし、横書き2〜3文字の表セルや短語の誤った縦結合を防ぐ
+    elig = (bw <= 60.0) & (bw <= 1.22 * bh)
     if int(elig.sum()) < 2:
         return Q
     cxs = 0.5 * (B[:, 0] + B[:, 2])
@@ -725,7 +744,7 @@ def merge_vertical_fragments(g, Q):
                 if len(sub_hl):
                     gl = B[ie, 0] - B[sub_hl, 2]
                     gr = B[sub_hl, 0] - B[ie, 2]
-                    if bool((((gl >= -0.65 * he) & (gl <= 0.75 * he)) | ((gr >= -0.65 * he) & (gr <= 0.75 * he))).any()):
+                    if bool((((gl >= -0.65 * he) & (gl <= 1.60 * he)) | ((gr >= -0.65 * he) & (gr <= 1.60 * he))).any()):
                         row_flanked[ie] = True
     elig = elig & (~row_flanked)
     if int(elig.sum()) < 2:
@@ -741,7 +760,7 @@ def merge_vertical_fragments(g, Q):
         grp = [i]
         gx0, gy0, gx1, gy1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
         gw = gx1 - gx0
-        max_w_cap = max(gw, 76.0) * 1.35 * 1.65
+        max_w_cap = max(gw, 60.0) * 1.35 * 1.65
         for j in idxs[pos_a + 1:]:
             if j in used:
                 continue
@@ -751,7 +770,9 @@ def merge_vertical_fragments(g, Q):
                 break
             jw = jx1 - jx0
             ov_x = min(gx1, jx1) - max(gx0, jx0)
-            if ov_x < 0.65 * min(gw, jw) or max(gw, jw) > 1.65 * min(gw, jw):
+            if ov_x < 0.65 * min(gw, jw) or max(gw, jw) > 1.55 * min(gw, jw):
+                continue
+            if abs(0.5 * (jx0 + jx1) - 0.5 * (gx0 + gx1)) > 0.38 * max(gw, jw):
                 continue
             gh_cur = gy1 - gy0
             jh_cur = jy1 - jy0
@@ -783,7 +804,8 @@ def merge_vertical_fragments(g, Q):
             gx0, gy0 = min(gx0, jx0), min(gy0, jy0)
             gx1, gy1 = max(gx1, jx1), max(gy1, jy1)
             gw = gx1 - gx0
-        if len(grp) >= 2 and (gy1 - gy0) > 1.85 * (gx1 - gx0) and (gy1 - gy0) > 52.0:
+        has_tall_piece = any(float(bh[gi]) >= 1.45 * max(float(bw[gi]), 1.0) for gi in grp)
+        if (len(grp) >= 3 or (len(grp) == 2 and has_tall_piece)) and (gy1 - gy0) > 2.0 * (gx1 - gx0) and (gy1 - gy0) > 54.0:
             used.update(grp)
             for gi in grp:
                 keep_mask[gi] = False
@@ -791,6 +813,100 @@ def merge_vertical_fragments(g, Q):
     if not added:
         return Q
     return np.concatenate([Q[keep_mask], np.stack(added, 0)], 0).astype(np.float32)
+
+
+def quad_overlap_metrics(qa, qb, tall=False):
+    """傾斜スキャンでも上下隣接行が AABB で誤重複しないよう、重なり区間の中点における局所上端・下端(縦枠は左端・右端)補間で重なり量を算出する。"""
+    if not tall:
+        xa0 = min(float(qa[0][0]), float(qa[3][0])); xa1 = max(float(qa[1][0]), float(qa[2][0]))
+        xb0 = min(float(qb[0][0]), float(qb[3][0])); xb1 = max(float(qb[1][0]), float(qb[2][0]))
+        iw = min(xa1, xb1) - max(xa0, xb0)
+        if iw <= 0.0:
+            return None
+        xm = 0.5 * (max(xa0, xb0) + min(xa1, xb1))
+        ta = min(1.0, max(0.0, (xm - float(qa[0][0])) / max(float(qa[1][0]) - float(qa[0][0]), 1.0)))
+        ya0 = float(qa[0][1]) + ta * (float(qa[1][1]) - float(qa[0][1]))
+        ya1 = float(qa[3][1]) + ta * (float(qa[2][1]) - float(qa[3][1]))
+        if ya1 < ya0:
+            ya0, ya1 = ya1, ya0
+        tb = min(1.0, max(0.0, (xm - float(qb[0][0])) / max(float(qb[1][0]) - float(qb[0][0]), 1.0)))
+        yb0 = float(qb[0][1]) + tb * (float(qb[1][1]) - float(qb[0][1]))
+        yb1 = float(qb[3][1]) + tb * (float(qb[2][1]) - float(qb[3][1]))
+        if yb1 < yb0:
+            yb0, yb1 = yb1, yb0
+        ih = min(ya1, yb1) - max(ya0, yb0)
+        if ih <= 0.0:
+            return None
+        ha = max(1.0, ya1 - ya0); hb = max(1.0, yb1 - yb0)
+        aa = max(1.0, (xa1 - xa0) * ha); ab = max(1.0, (xb1 - xb0) * hb)
+        return iw, ih, iw * ih, aa, ab, ha, hb, abs(0.5 * (ya0 + ya1) - 0.5 * (yb0 + yb1))
+    ya0 = min(float(qa[0][1]), float(qa[1][1])); ya1 = max(float(qa[2][1]), float(qa[3][1]))
+    yb0 = min(float(qb[0][1]), float(qb[1][1])); yb1 = max(float(qb[2][1]), float(qb[3][1]))
+    ih = min(ya1, yb1) - max(ya0, yb0)
+    if ih <= 0.0:
+        return None
+    ym = 0.5 * (max(ya0, yb0) + min(ya1, yb1))
+    ta = min(1.0, max(0.0, (ym - float(qa[0][1])) / max(float(qa[3][1]) - float(qa[0][1]), 1.0)))
+    xa0 = float(qa[0][0]) + ta * (float(qa[3][0]) - float(qa[0][0]))
+    xa1 = float(qa[1][0]) + ta * (float(qa[2][0]) - float(qa[1][0]))
+    if xa1 < xa0:
+        xa0, xa1 = xa1, xa0
+    tb = min(1.0, max(0.0, (ym - float(qb[0][1])) / max(float(qb[3][1]) - float(qb[0][1]), 1.0)))
+    xb0 = float(qb[0][0]) + tb * (float(qb[3][0]) - float(qb[0][0]))
+    xb1 = float(qb[1][0]) + tb * (float(qb[2][0]) - float(qb[1][0]))
+    if xb1 < xb0:
+        xb0, xb1 = xb1, xb0
+    iw = min(xa1, xb1) - max(xa0, xb0)
+    if iw <= 0.0:
+        return None
+    wa = max(1.0, xa1 - xa0); wb = max(1.0, xb1 - xb0)
+    aa = max(1.0, (ya1 - ya0) * wa); ab = max(1.0, (yb1 - yb0) * wb)
+    return iw, ih, iw * ih, aa, ab, wa, wb, abs(0.5 * (xa0 + xa1) - 0.5 * (xb0 + xb1))
+
+
+def dedup_detected_boxes(Q):
+    """認識(crop)前に同一行上の完全重複枠・部分包含小枠を傾斜対応の局所幾何NMSで除外し、二重枠と無駄なCNN推論を同時に防ぐ。
+    複数行を囲む背の高いコンテナ枠(max_h > 1.65 * min_h)は後段の確信度コンテナ判定に委ね、単一行同士のみ統合する。"""
+    n = len(Q)
+    if n < 2:
+        return Q
+    B = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
+    bw = np.linalg.norm(Q[:, 1] - Q[:, 0], axis=1)
+    bh = np.linalg.norm(Q[:, 3] - Q[:, 0], axis=1)
+    areas = np.maximum(1.0, bw * bh)
+    tall = (bh > 1.6 * bw) & (bh > 48.0)
+    order_idx = np.argsort(-areas, kind="stable")
+    kept = []
+    for idx in order_idx:
+        i = int(idx)
+        ti = bool(tall[i])
+        x0, y0, x1, y1 = float(B[i, 0]), float(B[i, 1]), float(B[i, 2]), float(B[i, 3])
+        dup = False
+        for k in kept:
+            if bool(tall[k]) != ti:
+                continue
+            if x1 <= float(B[k, 0]) or float(B[k, 2]) <= x0 or y1 <= float(B[k, 1]) or float(B[k, 3]) <= y0:
+                continue
+            m = quad_overlap_metrics(Q[i], Q[k], tall=ti)
+            if m is None:
+                continue
+            iw, ih, inter, ai, ak, thi, thk, d_center = m
+            if max(thi, thk) > 1.65 * min(thi, thk):
+                continue
+            iou = inter / max(1.0, ai + ak - inter)
+            if iou >= 0.58:
+                dup = True
+                break
+            cross_ov = iw if ti else ih
+            if cross_ov >= 0.62 * min(thi, thk) and d_center <= 0.36 * max(thi, thk) and (inter / min(ai, ak)) >= 0.80:
+                dup = True
+                break
+        if not dup:
+            kept.append(i)
+    if len(kept) == n:
+        return Q
+    kept.sort()
+    return Q[kept]
 
 
 class PPDet:
@@ -906,12 +1022,13 @@ def preprocess_page_gray(g, bgr=None):
     if H < 64 or W < 64:
         return g
     out = g
-    # (1) 1-bit Bilevel FAX scanline 1px dropout bridge
-    # ページ面積全体ではなく非白紙インク領域(out < 238)に対する中間階調比率で判定し、余白の広いアンチエイリアスPDF/小文字ページの誤2値化破壊を防ぐ
-    non_bg_cnt = int((out < 238).sum())
-    mid_cnt = int(((out > 24) & (out < 231)).sum()) if non_bg_cnt > 0 else 0
-    if non_bg_cnt > 0 and (mid_cnt / float(W * H)) <= 0.015 and (mid_cnt / float(non_bg_cnt)) <= 0.12:
-        dark_frac = float((out <= 128).mean())
+    # (1) 1-bit Bilevel FAX scanline 1px dropout bridge (256階調ヒストグラムで全画素ブール配列確保を回避)
+    hist_g = cv2.calcHist([out], [0], None, [256], [0, 256]).ravel()
+    tot_px = float(W * H)
+    non_bg_cnt = float(hist_g[:238].sum())
+    mid_cnt = float(hist_g[25:231].sum()) if non_bg_cnt > 0 else 0.0
+    if non_bg_cnt > 0 and (mid_cnt / tot_px) <= 0.015 and (mid_cnt / non_bg_cnt) <= 0.12:
+        dark_frac = float(hist_g[:129].sum()) / tot_px
         if 0.002 <= dark_frac <= 0.25:
             b = out <= 128
             # 上下または左右の両隣が黒画素の 1px 白抜けのみ埋める
@@ -930,6 +1047,7 @@ def preprocess_page_gray(g, bgr=None):
     gs = cv2.resize(out, (ew, eh), interpolation=cv2.INTER_AREA)
     env_s = cv2.GaussianBlur(cv2.morphologyEx(gs, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)), (0, 0), 2.5)
     core_e = env_s[eh // 8:eh - eh // 8, ew // 8:ew - ew // 8]
+    flattened = False
     if core_e.size >= 32:
         p10, p90 = float(np.percentile(core_e, 10)), float(np.percentile(core_e, 90))
         # (3) 強い片側照明影グラデーション平坦化 (輝度 240 → 85 等)。白紙上の離散的な濃色/有彩色カードは平坦化しない
@@ -947,13 +1065,22 @@ def preprocess_page_gray(g, bgr=None):
             if mid_env >= 0.20 and dark_sat_ok:
                 bg_full = cv2.resize(env_s, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32)
                 out = np.clip(out.astype(np.float32) * 246.0 / np.maximum(bg_full, 45.0), 0, 255).astype(np.uint8)
+                flattened = True
 
     # (2) 両面印刷の裏写り抑制 (表面濃文字 d>=0.52 と裏写り薄文字 0.11<=d<=0.27 の明確な二峰性がある場合のみ)
-    # 既に算出した縮小画像 gs と包絡線 env_s で中間濃度ゴースト画素の存在を事前判定し、通常白紙ページでの 1200px モルフォロジーを省略
-    od_pre = (env_s.astype(np.float32) - gs.astype(np.float32)) / np.maximum(env_s.astype(np.float32), 60.0)
-    has_mid_ghost = float(((od_pre >= 0.09) & (od_pre <= 0.30)).mean()) >= 0.0045
-    paper_p = float(np.percentile(out[::4, ::4], 82)) if has_mid_ghost else 0.0
-    if has_mid_ghost and paper_p >= 215.0:
+    # 通常の黒文字ページでは INTER_AREA 縮小の平均化で濃文字が中間濃度に薄まるため、最小値保持縮小(3x3 erode)でピーク中間濃度ゴーストの有無を事前判定する
+    csum_h = np.cumsum(cv2.calcHist([out], [0], None, [256], [0, 256]).ravel() if flattened else hist_g)
+    paper_p = float(np.searchsorted(csum_h, 0.82 * float(csum_h[-1])))
+    has_mid_ghost = False
+    if paper_p >= 215.0:
+        env_f = np.maximum(env_s.astype(np.float32), 60.0)
+        od_pre = (env_s.astype(np.float32) - gs.astype(np.float32)) / env_f
+        if float(((od_pre >= 0.09) & (od_pre <= 0.30)).mean()) >= 0.0045:
+            out_half = out[::2, ::2]
+            gs_pk_pre = cv2.resize(cv2.erode(out_half, np.ones((3, 3), np.uint8)), (ew, eh), interpolation=cv2.INTER_AREA)
+            od_pk_pre = (env_s.astype(np.float32) - gs_pk_pre.astype(np.float32)) / env_f
+            has_mid_ghost = float(((od_pk_pre >= 0.10) & (od_pk_pre <= 0.31)).mean()) >= 0.0020
+    if has_mid_ghost:
         f_b = min(1.0, 1200.0 / max(H, W))
         bw_s, bh_s = max(32, int(round(W * f_b))), max(32, int(round(H * f_b)))
         gb = cv2.resize(out, (bw_s, bh_s), interpolation=cv2.INTER_AREA) if f_b < 1.0 else out
@@ -1091,46 +1218,60 @@ def prepare_active_view(bgr_or_gray, pol="median", base_det_limit=1280, base_tf_
 
     gb = cv2.blur(gs, (3, 3))
     b = cv2.adaptiveThreshold(gb, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15)
-    # 欄外の極小注記行(3.5〜6pt)が 640px 縮小 + 3x3 ブラーで消えてクロップ除外されるのを防ぐ(孤立1px砂嵐ノイズは除外)
-    b_fine = cv2.adaptiveThreshold(gs, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 19, 10)
-    f_on = (b_fine > 0).astype(np.uint8)
-    f_conn = ((f_on > 0) & (cv2.boxFilter(f_on, cv2.CV_8U, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) >= 2)).astype(np.uint8) * 255
-    f_line = cv2.morphologyEx(f_conn, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
-    nf_cc, lf_cc, sf_cc, _ = cv2.connectedComponentsWithStats(f_line, connectivity=8)
-    if nf_cc > 1:
-        lf_lut = np.zeros(nf_cc, np.uint8)
-        lf_lut[1:][(sf_cc[1:, 4] >= 12) & (sf_cc[1:, 2] >= 10) & (sf_cc[1:, 3] <= 18)] = 255
-        b = b | lf_lut[lf_cc]
-    if src_img.ndim == 3:
-        cs_s = cv2.resize(src_img, (gs.shape[1], gs.shape[0]), interpolation=cv2.INTER_AREA)
-        cb, cg, cr = cv2.split(cs_s)
-        sat_s = cv2.subtract(cv2.max(cv2.max(cb, cg), cr), cv2.min(cv2.min(cb, cg), cr))
-        b = b | (((sat_s >= 32) & (gs < 235)).astype(np.uint8) * 255)
-    b_cl = (cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((2, 7), np.uint8))
-            | cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((7, 2), np.uint8)))
-    n_cc, lab, st, _ = cv2.connectedComponentsWithStats(b_cl, connectivity=8)
-    if n_cc > 1:
-        lut = np.zeros(n_cc, np.uint8)
-        lut[1:][(st[1:, 4] >= 10) & ((st[1:, 2] >= 5) | (st[1:, 3] >= 5))] = 255
-        keep = lut[lab]
-    else:
-        keep = np.zeros_like(b)
-    ys, xs = np.nonzero(keep)
+    # 粗二値マスク単体で既にページ面積の 55% 以上に文字・罫線が広がっている場合、追加画素(細字・彩度)を足しても ar < 0.50 にはなり得ないためクロップ探索を即終了
+    b0_cl = cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((2, 7), np.uint8))
+    n0_cc, l0_cc, s0_cc, _ = cv2.connectedComponentsWithStats(b0_cl, connectivity=8)
+    skip_crop_probe = False
+    if n0_cc > 1:
+        lut0 = np.zeros(n0_cc, np.uint8)
+        lut0[1:][(s0_cc[1:, 4] >= 16) & ((s0_cc[1:, 2] >= 6) | (s0_cc[1:, 3] >= 6))] = 255
+        ys0, xs0 = np.nonzero(lut0[l0_cc])
+        if len(xs0) >= 60:
+            w0_span = (float(np.percentile(xs0, 99.0)) - float(np.percentile(xs0, 1.0))) / f
+            h0_span = (float(np.percentile(ys0, 99.0)) - float(np.percentile(ys0, 1.0))) / f
+            if (w0_span * h0_span) >= 0.55 * float(W * H):
+                skip_crop_probe = True
 
     rx0, ry0, rx1, ry1 = 0, 0, W, H
     cropped = False
     ar = 1.0
-    if len(xs) >= 20:
-        pad = int(round(0.025 * max(H, W)))
-        cx0 = max(0, int(np.percentile(xs, 0.2) / f) - pad)
-        cy0 = max(0, int(np.percentile(ys, 0.2) / f) - pad)
-        cx1 = min(W, int(np.percentile(xs, 99.8) / f) + pad)
-        cy1 = min(H, int(np.percentile(ys, 99.8) / f) + pad)
-        cw_a, ch_a = cx1 - cx0, cy1 - cy0
-        ar = (cw_a * ch_a) / float(W * H)
-        if ar < 0.50 and cw_a >= 80 and ch_a >= 48:
-            rx0, ry0, rx1, ry1 = cx0, cy0, cx1, cy1
-            cropped = True
+    if not skip_crop_probe:
+        # 欄外の極小注記行(3.5〜6pt)が 640px 縮小 + 3x3 ブラーで消えてクロップ除外されるのを防ぐ(孤立1px砂嵐ノイズは除外)
+        b_fine = cv2.adaptiveThreshold(gs, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 19, 10)
+        f_on = (b_fine > 0).astype(np.uint8)
+        f_conn = ((f_on > 0) & (cv2.boxFilter(f_on, cv2.CV_8U, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT) >= 2)).astype(np.uint8) * 255
+        f_line = cv2.morphologyEx(f_conn, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+        nf_cc, lf_cc, sf_cc, _ = cv2.connectedComponentsWithStats(f_line, connectivity=8)
+        if nf_cc > 1:
+            lf_lut = np.zeros(nf_cc, np.uint8)
+            lf_lut[1:][(sf_cc[1:, 4] >= 12) & (sf_cc[1:, 2] >= 10) & (sf_cc[1:, 3] <= 18)] = 255
+            b = b | lf_lut[lf_cc]
+        if src_img.ndim == 3:
+            cs_s = cv2.resize(src_img, (gs.shape[1], gs.shape[0]), interpolation=cv2.INTER_AREA)
+            cb, cg, cr = cv2.split(cs_s)
+            sat_s = cv2.subtract(cv2.max(cv2.max(cb, cg), cr), cv2.min(cv2.min(cb, cg), cr))
+            b = b | (((sat_s >= 32) & (gs < 235)).astype(np.uint8) * 255)
+        b_cl = (cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((2, 7), np.uint8))
+                | cv2.morphologyEx(b, cv2.MORPH_CLOSE, np.ones((7, 2), np.uint8)))
+        n_cc, lab, st, _ = cv2.connectedComponentsWithStats(b_cl, connectivity=8)
+        if n_cc > 1:
+            lut = np.zeros(n_cc, np.uint8)
+            lut[1:][(st[1:, 4] >= 10) & ((st[1:, 2] >= 5) | (st[1:, 3] >= 5))] = 255
+            keep = lut[lab]
+        else:
+            keep = np.zeros_like(b)
+        ys, xs = np.nonzero(keep)
+        if len(xs) >= 20:
+            pad = int(round(0.025 * max(H, W)))
+            cx0 = max(0, int(np.percentile(xs, 0.2) / f) - pad)
+            cy0 = max(0, int(np.percentile(ys, 0.2) / f) - pad)
+            cx1 = min(W, int(np.percentile(xs, 99.8) / f) + pad)
+            cy1 = min(H, int(np.percentile(ys, 99.8) / f) + pad)
+            cw_a, ch_a = cx1 - cx0, cy1 - cy0
+            ar = (cw_a * ch_a) / float(W * H)
+            if ar < 0.50 and cw_a >= 80 and ch_a >= 48:
+                rx0, ry0, rx1, ry1 = cx0, cy0, cx1, cy1
+                cropped = True
 
     roi_g = np.ascontiguousarray(g[ry0:ry1, rx0:rx1]) if cropped else g
     roi_bgr = np.ascontiguousarray(src_img[ry0:ry1, rx0:rx1]) if cropped else src_img
