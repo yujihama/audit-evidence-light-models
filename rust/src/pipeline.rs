@@ -665,13 +665,19 @@ impl OcrEngine {
             }
             _ => {}
         }
+        let allow_vert = !matches!(prof.read.vertical.as_str(), "off" | "none" | "false");
         if !q.is_empty() {
             q = coalesce_inline_boxes(g, &q);
-            q = merge_vertical_fragments(g, &q);
+            if allow_vert {
+                q = merge_vertical_fragments(g, &q);
+            }
         }
         q = detect_giant_and_spaced_headings(&b.det, g, &q)?;
         if !q.is_empty() {
             q.retain(|qq| crop_has_real_contrast(g, qq, 25.0));
+        }
+        if q.len() >= 2 {
+            q = crate::det::dedup_detected_boxes(&q);
         }
         let color_cells_all = if !q.is_empty() && pol == "color" && view.work_rgb.w == g.w && view.work_rgb.h == g.h {
             crate::recognition::refine_color_cells(&view.work_rgb, &mut q)
@@ -899,14 +905,50 @@ impl OcrEngine {
             }
         }
 
-        // 3-way independent orientation selection for tall boxes (vertical columns vs +-90 deg margin serials)
+        // Independent orientation selection & spurious vertical noise suppression for tall boxes
         let mut vert = vec![false; cs.len()];
-        let tall_idx: Vec<usize> = (0..cs.len()).filter(|&k| tall_flags[k]).collect();
+        if !allow_vert && horiz_idx.len() >= 2 {
+            for k in 0..cs.len() {
+                if tall_flags[k] {
+                    p_chk[k][2] = 1.0;
+                }
+            }
+        }
+        let mut tall_idx: Vec<usize> = if allow_vert {
+            (0..cs.len()).filter(|&k| tall_flags[k]).collect()
+        } else {
+            Vec::new()
+        };
+        if !tall_idx.is_empty() && horiz_idx.len() >= 2 {
+            let mut valid_tall = Vec::with_capacity(tall_idx.len());
+            for &k in &tall_idx {
+                let (tw_k, th_k) = quad_w_h(&r_quads[keep[k]]);
+                if tw_k < 11.0 || th_k > 14.0 * tw_k.max(1.0) {
+                    p_chk[k][2] = 1.0;
+                    continue;
+                }
+                valid_tall.push(k);
+            }
+            tall_idx = valid_tall;
+        }
         if !tall_idx.is_empty() {
             let rot_orig: Vec<GrayImage> = tall_idx.iter().map(|&k| cs[k].clone()).collect();
-            let rot_flip: Vec<GrayImage> = rot_orig.iter().map(rot180_u8).collect();
             let o_orig = b.read.run(&rot_orig, false, 0)?;
-            let o_flip = b.read.run(&rot_flip, false, 0)?;
+            let mut rot_flip_map: HashMap<usize, (GrayImage, String, f32)> = HashMap::new();
+            let mut flip_sub_i = Vec::new();
+            let mut flip_sub_im = Vec::new();
+            for (i_t, &k) in tall_idx.iter().enumerate() {
+                if p_chk[k][1] > p_chk[k][0] - 0.10 || o_orig[i_t].conf < 0.86 || o_orig[i_t].text.is_empty() {
+                    flip_sub_i.push(i_t);
+                    flip_sub_im.push(rot180_u8(&cs[k]));
+                }
+            }
+            if !flip_sub_im.is_empty() {
+                let o_flip = b.read.run(&flip_sub_im, false, 0)?;
+                for ((i_t, im_f), fo) in flip_sub_i.into_iter().zip(flip_sub_im.into_iter()).zip(o_flip.into_iter()) {
+                    rot_flip_map.insert(i_t, (im_f, fo.text, fo.conf));
+                }
+            }
 
             let mut rst_map: HashMap<usize, (GrayImage, [f32; 3], [f32; 4], Vec<f32>, String, f32)> = HashMap::new();
             if sp {
@@ -935,31 +977,59 @@ impl OcrEngine {
                 }
             }
 
+            let is_serial_like = |s: &str| -> bool {
+                let ns: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+                if ns.is_empty() {
+                    return false;
+                }
+                let ok = ns
+                    .iter()
+                    .filter(|&&c| c.is_ascii() && (c.is_ascii_alphanumeric() || "-_#./:".contains(c)))
+                    .count();
+                ok >= (6 * ns.len()) / 10
+            };
+
             for (i_t, &k) in tall_idx.iter().enumerate() {
                 let sc_orig = if !o_orig[i_t].text.is_empty() {
                     o_orig[i_t].conf + 0.28 * (p_chk[k][0] - p_chk[k][1])
                 } else {
                     -1.0
                 };
-                let sc_flip = if !o_flip[i_t].text.is_empty() {
-                    o_flip[i_t].conf + 0.28 * (p_chk[k][1] - p_chk[k][0])
-                } else {
-                    -1.0
-                };
                 let mut best_rot_cf = o_orig[i_t].conf;
-                if sc_flip > sc_orig && (p_chk[k][1] > p_chk[k][0] || o_flip[i_t].conf > o_orig[i_t].conf + 0.08) {
-                    cs[k] = rot_flip[i_t].clone();
-                    p_chk[k].swap(0, 1);
-                    fl[k] = !fl[k];
-                    best_rot_cf = o_flip[i_t].conf;
+                let mut best_rot_txt = o_orig[i_t].text.clone();
+                if let Some((im_f, tx_f, cf_f)) = rot_flip_map.remove(&i_t) {
+                    let sc_flip = if !tx_f.is_empty() {
+                        cf_f + 0.28 * (p_chk[k][1] - p_chk[k][0])
+                    } else {
+                        -1.0
+                    };
+                    if sc_flip > sc_orig && (p_chk[k][1] > p_chk[k][0] || cf_f > o_orig[i_t].conf + 0.08) {
+                        cs[k] = im_f;
+                        p_chk[k].swap(0, 1);
+                        fl[k] = !fl[k];
+                        best_rot_cf = cf_f;
+                        best_rot_txt = tx_f;
+                    }
                 }
                 if let Some((r_img, r_p, r_ex, r_ic, r_txt, r_cf)) = rst_map.remove(&k) {
-                    if !r_txt.is_empty() && r_cf > best_rot_cf {
+                    let rot_serial = is_serial_like(&best_rot_txt);
+                    let eff_rot_cf = if rot_serial || (best_rot_cf >= 0.86 && p_chk[k][0] >= 0.55) || horiz_idx.len() < 2 {
+                        best_rot_cf
+                    } else {
+                        best_rot_cf - 0.14
+                    };
+                    if !r_txt.is_empty() && r_cf > eff_rot_cf {
                         cs[k] = r_img;
                         p_chk[k] = r_p;
                         ex_chk[k] = r_ex;
                         ic_probs[k] = r_ic;
                         vert[k] = true;
+                    }
+                }
+                if horiz_idx.len() >= 2 && !vert[k] {
+                    let rot_serial = is_serial_like(&best_rot_txt);
+                    if !((rot_serial && best_rot_cf >= 0.76) || (best_rot_cf >= 0.86 && p_chk[k][0] >= 0.55)) {
+                        p_chk[k][2] = p_chk[k][2].max(0.96);
                     }
                 }
             }
@@ -1127,7 +1197,7 @@ impl OcrEngine {
             cf.push(mo.conf);
             mc.push(if any_nb { (min_c * 1000.0).round() / 1000.0 } else { 0.0 });
             who.push("main");
-            topks.push(if !vert[k] { mo.topk.clone() } else { None });
+            topks.push(mo.topk.clone());
             raw_ids_cur.push(mo.raw_ids.clone());
             raw_probs_cur.push(mo.raw_probs.clone());
         }
@@ -1140,8 +1210,8 @@ impl OcrEngine {
             let mut need_j = Vec::new();
             let mut need_crops = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                let want_gap = pol == "color" && crate::recognition::ink_gap(&rd[j], &raw_ids_cur[j], &cs[k]).is_some();
-                if !vert[k] && (want_gap || crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip)) {
+                let want_gap = pol == "color" && !vert[k] && crate::recognition::ink_gap(&rd[j], &raw_ids_cur[j], &cs[k]).is_some();
+                if want_gap || crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip) {
                     need_j.push(j);
                     need_crops.push(cs[k].clone());
                 }
@@ -1165,7 +1235,7 @@ impl OcrEngine {
                     }
                     let mc_sec = if any_s { min_s } else { 0.0 };
                     let k = good[j];
-                    let recovered = if pol == "color" {
+                    let recovered = if pol == "color" && !vert[k] {
                         crate::recognition::recover_gap(&rd[j], &raw_ids_cur[j], &cs[k], &so.text, &so.raw_ids, &so.raw_probs)
                     } else {
                         None
@@ -1372,6 +1442,12 @@ impl OcrEngine {
                     unknown_spans,
                 } => (text, has_unknown, unknown_spans),
             };
+            if vert[k] && vert.iter().filter(|&&vf| !vf).count() >= 2 {
+                let min_v_cf = if final_text.trim().chars().count() <= 2 { 0.85 } else { 0.76 };
+                if cf[j] < min_v_cf || (1.0 - p_chk[k][2]) < 0.45 {
+                    continue;
+                }
+            }
             if final_text.is_empty()
                 || !LineChecker::filter(
                     &final_text,
@@ -1425,6 +1501,7 @@ impl OcrEngine {
 
         let mut all_lines = det_lines;
         all_lines.extend(filtered_rec);
+        all_lines = dedup_output_lines(all_lines);
         let mut all_icons = det_icons;
         all_icons.append(&mut rec_icons);
 
@@ -2159,6 +2236,160 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
         }
     }
     Ok((out, rec_icons))
+}
+
+fn dedup_output_lines(lines: Vec<LineJson>) -> Vec<LineJson> {
+    let n = lines.len();
+    if n < 2 {
+        return lines;
+    }
+    let bboxes: Vec<[f32; 4]> = lines.iter().map(|o| crate::det::quad_bbox(&o.box_quad)).collect();
+    let areas_bb: Vec<f32> = bboxes
+        .iter()
+        .map(|b| ((b[2] - b[0]).max(1.0)) * ((b[3] - b[1]).max(1.0)))
+        .collect();
+    let talls: Vec<bool> = lines
+        .iter()
+        .map(|o| {
+            if o.vert {
+                return true;
+            }
+            let (bw, bh) = quad_w_h(&o.box_quad);
+            bh > 1.6 * bw && bh > 48.0
+        })
+        .collect();
+    let norm_txts: Vec<String> = lines
+        .iter()
+        .map(|o| norm_wn_chars(&o.text, false).into_iter().collect())
+        .collect();
+    let norm_lens: Vec<usize> = norm_txts.iter().map(|s| s.chars().count()).collect();
+
+    let mut drop = vec![false; n];
+    let horiz_ids: Vec<usize> = (0..n).filter(|&i| !talls[i]).collect();
+    if horiz_ids.len() >= 2 {
+        for i in 0..n {
+            if !talls[i] {
+                continue;
+            }
+            let [vx0, vy0, vx1, vy1] = bboxes[i];
+            let va = areas_bb[i];
+            let mut ov_sum = 0.0f32;
+            let mut hit_strong_h = false;
+            for &h in &horiz_ids {
+                let [hx0, hy0, hx1, hy1] = bboxes[h];
+                let iw = vx1.min(hx1) - vx0.max(hx0);
+                if iw <= 0.0 {
+                    continue;
+                }
+                let ih = vy1.min(hy1) - vy0.max(hy0);
+                if ih <= 0.0 {
+                    continue;
+                }
+                let inter = iw * ih;
+                if lines[h].conf >= lines[i].conf - 0.08 {
+                    ov_sum += inter;
+                }
+                if inter / va.min(areas_bb[h]) >= 0.48 && lines[h].conf >= lines[i].conf - 0.05 {
+                    hit_strong_h = true;
+                    break;
+                }
+            }
+            if hit_strong_h || (ov_sum / va) >= 0.40 {
+                drop[i] = true;
+            }
+        }
+    }
+
+    let scores: Vec<f32> = (0..n)
+        .map(|i| {
+            lines[i].conf
+                + if lines[i].src == "det" { 0.04 } else { 0.0 }
+                + 0.004 * (norm_lens[i].min(24) as f32)
+        })
+        .collect();
+    let mut order_idx: Vec<usize> = (0..n).filter(|&i| !drop[i]).collect();
+    order_idx.sort_by(|&a, &c| scores[c].total_cmp(&scores[a]).then_with(|| a.cmp(&c)));
+
+    let mut kept: Vec<usize> = Vec::with_capacity(n);
+    for i in order_idx {
+        let ti = talls[i];
+        let [bx0, by0, bx1, by1] = bboxes[i];
+        let tx_i = &norm_txts[i];
+        let cf_i = lines[i].conf;
+        let mut is_dup = false;
+        for idx_pos in 0..kept.len() {
+            let k = kept[idx_pos];
+            if talls[k] != ti {
+                continue;
+            }
+            let [kx0, ky0, kx1, ky1] = bboxes[k];
+            if bx1 <= kx0 || kx1 <= bx0 || by1 <= ky0 || ky1 <= by0 {
+                continue;
+            }
+            let Some((iw, ih, inter, ai, ak, thi, thk, d_center)) =
+                crate::det::quad_overlap_metrics(&lines[i].box_quad, &lines[k].box_quad, ti)
+            else {
+                continue;
+            };
+            let cov_min = inter / ai.min(ak);
+            if cf_i < 0.55 && lines[k].conf >= cf_i + 0.15 && (inter / ai) >= 0.72 {
+                is_dup = true;
+                break;
+            }
+            if thk >= 52.0
+                && lines[k].conf >= 0.88
+                && norm_lens[k] >= 3
+                && thi <= 0.68 * thk
+                && (cf_i < 0.86 || lines[i].src == "rec")
+            {
+                let pad_g = 0.18 * thk;
+                let iw_g = bx1.min(kx1 + 6.0) - bx0.max(kx0 - 6.0);
+                let ih_g = by1.min(ky1 + pad_g) - by0.max(ky0 - pad_g);
+                if iw_g > 0.0 && ih_g > 0.0 && (iw_g * ih_g) / ai >= 0.60 {
+                    is_dup = true;
+                    break;
+                }
+            }
+            if thi.max(thk) > 1.80 * thi.min(thk) {
+                continue;
+            }
+            let cross_ov = if ti { iw } else { ih };
+            if cross_ov < 0.54 * thi.min(thk) || d_center > 0.42 * thi.max(thk) {
+                continue;
+            }
+            let iou = inter / (ai + ak - inter).max(1.0);
+            let tx_k = &norm_txts[k];
+            let same_or_sub = !tx_i.is_empty()
+                && !tx_k.is_empty()
+                && (tx_i == tx_k || tx_i.contains(tx_k.as_str()) || tx_k.contains(tx_i.as_str()));
+            let fuzzy_same = norm_lens[i] >= 4
+                && norm_lens[k] >= 4
+                && cov_min >= 0.48
+                && text_sim_wn(&lines[i].text, &lines[k].text) >= 0.55;
+            if (same_or_sub && cov_min >= 0.58) || fuzzy_same || iou >= 0.55 || cov_min >= 0.76 {
+                if !tx_i.is_empty()
+                    && !tx_k.is_empty()
+                    && norm_lens[i] > norm_lens[k]
+                    && tx_i.contains(tx_k.as_str())
+                    && ai > 1.15 * ak
+                    && cf_i >= (lines[k].conf - 0.12).max(0.68)
+                {
+                    kept[idx_pos] = i;
+                }
+                is_dup = true;
+                break;
+            }
+        }
+        if !is_dup {
+            kept.push(i);
+        }
+    }
+    let kept_set: HashSet<usize> = kept.into_iter().collect();
+    lines
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, o)| if kept_set.contains(&i) { Some(o) } else { None })
+        .collect()
 }
 
 fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJson> {

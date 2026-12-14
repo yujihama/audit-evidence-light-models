@@ -10,10 +10,10 @@ _BPOOL = ThreadPoolExecutor(8)
 _POOL = ThreadPoolExecutor(8)
 import numpy as np, cv2, onnxruntime as ort
 from ocr_pipe import (
-    LineDet, LineReader, coalesce_inline_boxes, crop, crop_restack, fix_vertical,
-    is_tall, map_box_view, map_quad_view, merge_scales, merge_vertical_fragments,
+    LineDet, LineReader, coalesce_inline_boxes, crop, crop_restack, dedup_detected_boxes,
+    fix_vertical, is_tall, map_box_view, map_quad_view, merge_scales, merge_vertical_fragments,
     need_second, ocr_to_gray, order, ort_opts, prepare_active_view,
-    preprocess_page_gray, second_local, split_stuck,
+    preprocess_page_gray, quad_overlap_metrics, second_local, split_stuck,
 )
 
 
@@ -504,7 +504,16 @@ def find_residual(g, boxes, max_cand=250, max_side=1400):
     if int(g.max()) - int(g.min()) < 26:
         return np.zeros((0, 4, 2), np.float32)
     h, w = g.shape; ink = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 18); bh = np.linalg.norm(boxes[:, 3] - boxes[:, 0], axis=1) if len(boxes) else np.array([24.0]); th = float(np.clip(np.median(np.minimum(bh, np.linalg.norm(boxes[:, 1] - boxes[:, 0], axis=1)) if len(boxes) else bh), 12, 60))
-    L = int(max(40, 2.5 * th)); lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, L), np.uint8)) | cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((L, 1), np.uint8)); ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
+    # O(1)/pixel 積分フィルタで長尺 1xL / Lx1 二値オープニング(罫線除去)を高速実行
+    L = int(max(41, int(round(2.5 * th)))) | 1
+    ink01 = (ink > 0).astype(np.uint8)
+    er_h = (cv2.boxFilter(ink01, cv2.CV_16U, (L, 1), normalize=False, borderType=cv2.BORDER_CONSTANT) == L).astype(np.uint8)
+    op_h = cv2.boxFilter(er_h, cv2.CV_16U, (L, 1), normalize=False, borderType=cv2.BORDER_CONSTANT) > 0
+    er_v = (cv2.boxFilter(ink01, cv2.CV_16U, (1, L), normalize=False, borderType=cv2.BORDER_CONSTANT) == L).astype(np.uint8)
+    op_v = cv2.boxFilter(er_v, cv2.CV_16U, (1, L), normalize=False, borderType=cv2.BORDER_CONSTANT) > 0
+    lines = (op_h | op_v).astype(np.uint8)
+    if lines.any():
+        ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 0] = 0
     if len(boxes):
         m = np.zeros((h, w), np.uint8); c = boxes.mean(1, keepdims=True); cv2.fillPoly(m, [np.round(c + (q - c) * 1.12).astype(np.int32) for q, c in zip(boxes, c)], 1); ink[m > 0] = 0
     n, lab, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
@@ -543,11 +552,35 @@ def _crop_has_real_contrast(g, q, min_contrast=26.0):
     return float(p96 - p04) >= min_contrast
 
 
+def _has_uncovered_giant_ink(g, Q):
+    """1/8 縮小サムネイル上で既存検出枠 Q に覆われていない特大見出し塊(原寸高さ >= 42px, 幅 >= 56px)の有無を 0.2ms で事前判定する。"""
+    H, W = g.shape[:2]
+    fs = min(0.125, 256.0 / max(H, W))
+    sw, sh = max(16, int(round(W * fs))), max(16, int(round(H * fs)))
+    gs = cv2.resize(g, (sw, sh), interpolation=cv2.INTER_AREA)
+    bg_p = float(np.percentile(gs, 80))
+    dark = (gs < max(30.0, bg_p - 30.0)).astype(np.uint8) * 255
+    if not dark.any():
+        return False
+    if len(Q):
+        polys = [np.round(q * np.float32(fs)).astype(np.int32) for q in Q]
+        cv2.fillPoly(dark, polys, 0)
+    min_h = max(5, int(math.floor(42.0 * fs)))
+    min_w = max(6, int(math.floor(56.0 * fs)))
+    if int((dark > 0).sum()) < min_h * 3:
+        return False
+    grp = cv2.dilate(dark, np.ones((2, max(3, int(round(18.0 * fs)))), np.uint8))
+    n_cc, _, st, _ = cv2.connectedComponentsWithStats(grp, connectivity=8)
+    if n_cc <= 1:
+        return False
+    return bool(((st[1:, cv2.CC_STAT_HEIGHT] >= min_h) & (st[1:, cv2.CC_STAT_WIDTH] >= min_w)).any())
+
+
 def _detect_giant_and_spaced_headings(det, g, Q):
     """特大見出し(72〜110pt)の粗スケール補完および、字間が大きく空いた単文字分裂見出し枠の同一ベースライン統合を行う。"""
     H, W = g.shape[:2]
-    # 1. 特大見出し救済: 長辺 >= 1100 のページで粗スケール(limit=416)検出を行い、既存枠が覆っていない背の高い横長枠のみ補完
-    if max(H, W) >= 1100:
+    # 1. 特大見出し救済: 未検出の大面積インク塊が存在するページのみ粗スケール(limit=416)検出を実行し、採用時は内部の細切れ小枠を置換して親子二重枠を防ぐ
+    if max(H, W) >= 1100 and _has_uncovered_giant_ink(g, Q):
         Qc = det(g, up=1.0, limit=416)
         if len(Qc):
             bc = np.stack([Qc[:, :, 0].min(1), Qc[:, :, 1].min(1), Qc[:, :, 0].max(1), Qc[:, :, 1].max(1)], 1)
@@ -558,17 +591,29 @@ def _detect_giant_and_spaced_headings(det, g, Q):
                     Q = Qc[giant_idx]
                 else:
                     b0 = np.stack([Q[:, :, 0].min(1), Q[:, :, 1].min(1), Q[:, :, 0].max(1), Q[:, :, 1].max(1)], 1)
+                    h0 = np.maximum(1.0, b0[:, 3] - b0[:, 1])
+                    a0 = np.maximum(1.0, (b0[:, 2] - b0[:, 0]) * h0)
+                    keep_old = np.ones(len(Q), bool)
                     add_g = []
                     for gi in giant_idx:
                         gx0, gy0, gx1, gy1 = bc[int(gi)]
-                        ga = max(1.0, float((gx1 - gx0) * (gy1 - gy0)))
+                        gh = max(1.0, float(gy1 - gy0))
+                        ga = max(1.0, float((gx1 - gx0) * gh))
                         iw = np.maximum(0.0, np.minimum(gx1, b0[:, 2]) - np.maximum(gx0, b0[:, 0]))
                         ih = np.maximum(0.0, np.minimum(gy1, b0[:, 3]) - np.maximum(gy0, b0[:, 1]))
-                        cov = float((iw * ih).sum()) / ga
+                        inter = iw * ih
+                        cov = float(inter.sum()) / ga
                         if cov < 0.40:
                             add_g.append(Qc[int(gi)])
+                            pad_y = 0.16 * gh
+                            iw_p = np.maximum(0.0, np.minimum(gx1 + 6.0, b0[:, 2]) - np.maximum(gx0 - 6.0, b0[:, 0]))
+                            ih_p = np.maximum(0.0, np.minimum(gy1 + pad_y, b0[:, 3]) - np.maximum(gy0 - pad_y, b0[:, 1]))
+                            cx0_o = 0.5 * (b0[:, 0] + b0[:, 2])
+                            cy0_o = 0.5 * (b0[:, 1] + b0[:, 3])
+                            in_ctr = (cx0_o >= gx0) & (cx0_o <= gx1) & (cy0_o >= gy0 - pad_y) & (cy0_o <= gy1 + pad_y)
+                            keep_old &= ~((((iw_p * ih_p) / a0 >= 0.45) | in_ctr) & (h0 <= 0.90 * gh))
                     if add_g:
-                        Q = np.concatenate([Q, np.stack(add_g, 0)], 0).astype(np.float32)
+                        Q = np.concatenate([Q[keep_old], np.stack(add_g, 0)], 0).astype(np.float32)
 
     # 2. 字間が大きく空いた表題(「監  査  報  告  書」等)で1文字ずつ分裂した正方形状ボックスを同一ベースラインで結合
     if len(Q) >= 3:
@@ -674,6 +719,105 @@ def _filter_dup_rec(det_lines, rec_lines, cov_th=0.68, min_det_conf=0.65):
             continue
         kept.append(r)
     return kept
+
+
+def _dedup_output_lines(lines):
+    """最終出力直前で det/rec 横断の重複枠・同一行内の低確信部分重複ゴースト枠・横書き行と交差する誤検出縦枠を一括除去する。"""
+    n = len(lines)
+    if n < 2:
+        return lines
+    quads = [np.asarray(o["box"], np.float32) for o in lines]
+    bboxes = [
+        (float(q[:, 0].min()), float(q[:, 1].min()), float(q[:, 0].max()), float(q[:, 1].max()))
+        for q in quads
+    ]
+    areas_bb = [max(1.0, (b[2] - b[0]) * (b[3] - b[1])) for b in bboxes]
+    talls = [bool(o.get("vert", False) or is_tall(q)) for o, q in zip(lines, quads)]
+    confs = [float(o.get("conf", 0.0)) for o in lines]
+    norm_txts = [_wn(str(o.get("text") or "")) for o in lines]
+
+    drop = [False] * n
+    # 1. 横書き行と交差する孤立縦枠の棄却(表の縦列誤結合や罫線沿いの縦幻覚枠が横書きセルと二重出力されるのを防ぐ)
+    horiz_ids = [i for i in range(n) if not talls[i]]
+    if len(horiz_ids) >= 2:
+        for i in range(n):
+            if not talls[i]:
+                continue
+            vx0, vy0, vx1, vy1 = bboxes[i]
+            va = areas_bb[i]
+            ov_sum = 0.0
+            hit_strong_h = False
+            for h in horiz_ids:
+                hx0, hy0, hx1, hy1 = bboxes[h]
+                iw = min(vx1, hx1) - max(vx0, hx0)
+                if iw <= 0.0:
+                    continue
+                ih = min(vy1, hy1) - max(vy0, hy0)
+                if ih <= 0.0:
+                    continue
+                inter = iw * ih
+                if confs[h] >= confs[i] - 0.08:
+                    ov_sum += inter
+                if inter / min(va, areas_bb[h]) >= 0.48 and confs[h] >= confs[i] - 0.05:
+                    hit_strong_h = True
+                    break
+            if hit_strong_h or (ov_sum / va) >= 0.40:
+                drop[i] = True
+
+    # 2. 同一向き・同一行帯での重複枠除去(傾斜スキャンでも上下隣接行を誤結合しない局所中点補間メトリクスを使用)
+    scores = [
+        confs[i] + (0.04 if lines[i].get("src") == "det" else 0.0) + 0.004 * min(len(norm_txts[i]), 24)
+        for i in range(n)
+    ]
+    order_idx = sorted((i for i in range(n) if not drop[i]), key=lambda i: (-scores[i], i))
+    kept = []
+    for i in order_idx:
+        ti = talls[i]
+        bx0, by0, bx1, by1 = bboxes[i]
+        tx_i = norm_txts[i]
+        cf_i = confs[i]
+        is_dup = False
+        for idx_pos, k in enumerate(kept):
+            if talls[k] != ti:
+                continue
+            kx0, ky0, kx1, ky1 = bboxes[k]
+            if bx1 <= kx0 or kx1 <= bx0 or by1 <= ky0 or ky1 <= by0:
+                continue
+            m = quad_overlap_metrics(quads[i], quads[k], tall=ti)
+            if m is None:
+                continue
+            iw, ih, inter, ai, ak, thi, thk, d_center = m
+            cov_min = inter / min(ai, ak)
+            # 高確信枠の内部に包含される低確信ゴースト断片、および特大見出し(高さ>=52px)の上下端に張り付く画の一部スライス/rec断片を除去
+            if cf_i < 0.55 and confs[k] >= cf_i + 0.15 and (inter / ai) >= 0.72:
+                is_dup = True
+                break
+            if thk >= 52.0 and confs[k] >= 0.88 and len(norm_txts[k]) >= 3 and thi <= 0.68 * thk and (cf_i < 0.86 or lines[i].get("src") == "rec"):
+                pad_g = 0.18 * thk
+                iw_g = min(bx1, kx1 + 6.0) - max(bx0, kx0 - 6.0)
+                ih_g = min(by1, ky1 + pad_g) - max(by0, ky0 - pad_g)
+                if iw_g > 0.0 and ih_g > 0.0 and (iw_g * ih_g) / ai >= 0.60:
+                    is_dup = True
+                    break
+            if max(thi, thk) > 1.80 * min(thi, thk):
+                continue
+            cross_ov = iw if ti else ih
+            if cross_ov < 0.54 * min(thi, thk) or d_center > 0.42 * max(thi, thk):
+                continue
+            iou = inter / max(1.0, ai + ak - inter)
+            tx_k = norm_txts[k]
+            same_or_sub = bool(tx_i and tx_k and (tx_i == tx_k or tx_i in tx_k or tx_k in tx_i))
+            fuzzy_same = bool(len(tx_i) >= 4 and len(tx_k) >= 4 and cov_min >= 0.48 and _sim(tx_i, tx_k) >= 0.55)
+            if (same_or_sub and cov_min >= 0.58) or fuzzy_same or iou >= 0.55 or cov_min >= 0.76:
+                # 部分枠(k)が先に採択されていたが、後続の全体枠(i)が文字列を完全包含し十分な確信度を持つ場合は全体枠へ置換
+                if tx_i and tx_k and len(tx_i) > len(tx_k) and (tx_k in tx_i) and ai > 1.15 * ak and cf_i >= max(0.68, confs[k] - 0.12):
+                    kept[idx_pos] = i
+                is_dup = True
+                break
+        if not is_dup:
+            kept.append(i)
+    kept_set = set(kept)
+    return [lines[i] for i in range(n) if i in kept_set]
 
 
 def _filter_seal_noise_lines(lines, seals):
@@ -1257,7 +1401,21 @@ class OcrPlus:
         self.det = LineDet(det_onnx, threads, limit=P["detect"]["limit"] if det_limit is None else det_limit, th=P["detect"]["th"]); self.read = LineReader(line_onnx, rt, fix=fix, pool=bp, words=kw); self.chk = LineChecker(check_onnx, threads)
         self.drop, self.accept, self.recover, self.drop_conf = pick(drop, "drop"), pick(accept, "accept"), recover, pick(drop_conf, "drop_conf"); self.flag_conf = pick(flag_conf, "flag_conf"); self.flag_sim = C.get("flag_sim"); self.flip, self.p_hand = pick(flip, "flip"), pick(p_hand, "p_hand"); self.loose = pick(loose, "loose")
         st2_th = max(rt, min(4, threads))
-        self.second = LineReader(second, st2_th, fix=fix, pool=bp, words=kw) if second else None; self.par = (os.environ.get("OCR_PAR", "1") != "0") if par is None else par
+        self.second = LineReader(second, st2_th, fix=fix, pool=bp, words=kw) if second else None
+        if par is None:
+            env_par = os.environ.get("OCR_PAR", "1")
+            if env_par == "force":
+                self.par = True
+            elif env_par == "0":
+                self.par = False
+            else:
+                try:
+                    from page_pool import detect_cpu_topology
+                    self.par = detect_cpu_topology()[0] >= 6
+                except Exception:
+                    self.par = (os.cpu_count() or 1) >= 8
+        else:
+            self.par = bool(par)
         self.route = Router(route[0], route[1], self.read.chars, self.second.chars, threads, pick(tau, "tau"), pool=bp, fix=fix, words=kw) if route and self.second else None
         self.code = CodeSpecialist(code, max(1, min(threads, 4)), pool=bp) if code else None
         if rescore:
@@ -1320,7 +1478,7 @@ class OcrPlus:
         if self.second_skip is not None:
             need = []
             for k in range(len(cs)):
-                if bad[k] or (vert is not None and vert[k] and self.route is None):
+                if bad[k]:
                     continue
                 nb = raw1[k][0] > 0
                 mc_k = float(raw1[k][1][nb].min()) if nb.any() else 0.0
@@ -1357,11 +1515,14 @@ class OcrPlus:
         Q = (why[1] if why[0] == "stuck" else merge_scales(Q, why[1])) if why else Q
         if len(Q):
             Q = coalesce_inline_boxes(g, Q)
-            Q = merge_vertical_fragments(g, Q)
+            if self.vertical not in ("off", "none", False):
+                Q = merge_vertical_fragments(g, Q)
         Q = _detect_giant_and_spaced_headings(self.det, g, Q)
         if len(Q):
             real_m = np.array([_crop_has_real_contrast(g, q, 25.0) for q in Q], bool)
             Q = Q[real_m]
+        if len(Q) >= 2:
+            Q = dedup_detected_boxes(Q)
         if len(Q) and self.pol == "color" and bgr.ndim == 3 and bgr.shape[:2] == g.shape[:2]:
             Q, color_cells = _refine_color_cells(bgr, Q)
         else:
@@ -1442,14 +1603,42 @@ class OcrPlus:
                 k = int(horiz_idx[int(loc_i)])
                 cs[k] = np.ascontiguousarray(cs[k][::-1, ::-1]); P[k] = P[k, [1, 0, 2]]; fl[k] = True; nflip += 1
 
-        # 縦長枠(縦書き見出し/本文 または 左右余白の ±90° 部分回転シリアル)の3方向独立向き選択
+        # 縦長枠(縦書き見出し/本文 または 左右余白の ±90° 部分回転シリアル)の向き選択と誤検出縦ノイズ抑制
         vert = [False] * len(cs)
-        tall_idx = np.where(tall_flags)[0].tolist()
+        allow_vert = self.vertical not in ("off", "none", False)
+        tall_idx = np.where(tall_flags)[0].tolist() if allow_vert else []
+        if not allow_vert and tall_flags.any() and len(horiz_idx) >= 2:
+            for k_t in np.where(tall_flags)[0]:
+                P[int(k_t), 2] = 1.0
+        if tall_idx:
+            valid_tall = []
+            for k in tall_idx:
+                q_tk = R[keep[k]]
+                tw_k = max(float(np.linalg.norm(q_tk[1] - q_tk[0])), float(np.linalg.norm(q_tk[2] - q_tk[3])))
+                th_k = max(float(np.linalg.norm(q_tk[3] - q_tk[0])), float(np.linalg.norm(q_tk[2] - q_tk[1])))
+                # 極細の縦罫線・枠端ノイズ(幅 < 11px または 縦横比 > 14)は3方向推論せず除外
+                if len(horiz_idx) >= 2 and (tw_k < 11.0 or th_k > 14.0 * max(tw_k, 1.0)):
+                    P[k, 2] = 1.0
+                    continue
+                valid_tall.append(k)
+            tall_idx = valid_tall
         if tall_idx:
             rot_orig = [cs[k] for k in tall_idx]
-            rot_flip = [np.ascontiguousarray(cs[k][::-1, ::-1]) for k in tall_idx]
             t_orig, cf_orig, _ = self.read.run(rot_orig)
-            t_flip, cf_flip, _ = self.read.run(rot_flip)
+            need_flip_sub = [
+                i_t for i_t, k in enumerate(tall_idx)
+                if float(P[k, 1]) > float(P[k, 0]) - 0.10 or float(cf_orig[i_t]) < 0.86 or not t_orig[i_t]
+            ]
+            t_flip = [""] * len(tall_idx)
+            cf_flip = [0.0] * len(tall_idx)
+            rot_flip_map = {}
+            if need_flip_sub:
+                fl_imgs = [np.ascontiguousarray(cs[tall_idx[i_t]][::-1, ::-1]) for i_t in need_flip_sub]
+                tf_sub, cff_sub, _ = self.read.run(fl_imgs)
+                for i_t, im_f, tx_f, cf_f in zip(need_flip_sub, fl_imgs, tf_sub, cff_sub):
+                    t_flip[i_t] = tx_f
+                    cf_flip[i_t] = float(cf_f)
+                    rot_flip_map[i_t] = im_f
             rst_map = {}
             if sp:
                 rst_cands = []
@@ -1470,13 +1659,25 @@ class OcrPlus:
                 sc_orig = float(cf_orig[i_t]) + 0.28 * float(P[k, 0] - P[k, 1]) if t_orig[i_t] else -1.0
                 sc_flip = float(cf_flip[i_t]) + 0.28 * float(P[k, 1] - P[k, 0]) if t_flip[i_t] else -1.0
                 best_rot_cf = float(cf_orig[i_t])
-                if sc_flip > sc_orig and (P[k, 1] > P[k, 0] or float(cf_flip[i_t]) > float(cf_orig[i_t]) + 0.08):
-                    cs[k] = rot_flip[i_t]; P[k] = P[k, [1, 0, 2]]; fl[k] = not fl[k]; nflip += 1
+                best_rot_txt = t_orig[i_t]
+                if i_t in rot_flip_map and sc_flip > sc_orig and (P[k, 1] > P[k, 0] or float(cf_flip[i_t]) > float(cf_orig[i_t]) + 0.08):
+                    cs[k] = rot_flip_map[i_t]; P[k] = P[k, [1, 0, 2]]; fl[k] = not fl[k]; nflip += 1
                     best_rot_cf = float(cf_flip[i_t])
+                    best_rot_txt = t_flip[i_t]
                 if k in rst_map:
                     r_img, r_P, r_EX, r_IC, r_txt, r_cf = rst_map[k]
-                    if r_txt and r_cf > best_rot_cf:
+                    # 横書きページ内の縦長枠では、±90°回転が英数シリアルまたは高確信でない限り縦組み切り貼り(restack)を優先
+                    rot_ns = [c for c in (best_rot_txt or "") if not c.isspace()]
+                    rot_is_serial = bool(rot_ns) and (sum(c.isascii() and (c.isalnum() or c in "-_#./:") for c in rot_ns) >= int(0.6 * len(rot_ns)))
+                    eff_rot_cf = best_rot_cf if (rot_is_serial or (best_rot_cf >= 0.86 and float(P[k, 0]) >= 0.55) or len(horiz_idx) < 2) else (best_rot_cf - 0.14)
+                    if r_txt and r_cf > eff_rot_cf:
                         cs[k] = r_img; P[k] = r_P; EX[k] = r_EX; IC[k] = r_IC; vert[k] = True
+                # 横書き主体ページに混じる低確信の孤立縦枠(罫線・括弧・縦誤結合幻覚)を棄却
+                if len(horiz_idx) >= 2 and not vert[k]:
+                    rot_ns = [c for c in (best_rot_txt or "") if not c.isspace()]
+                    rot_is_serial = bool(rot_ns) and (sum(c.isascii() and (c.isalnum() or c in "-_#./:") for c in rot_ns) >= int(0.6 * len(rot_ns)))
+                    if not ((rot_is_serial and best_rot_cf >= 0.76) or (best_rot_cf >= 0.86 and float(P[k, 0]) >= 0.55)):
+                        P[k, 2] = max(float(P[k, 2]), 0.96)
             info["vertical"] = [len(tall_idx), int(sum(vert))]
         for k in range(len(cs)):
             if (not vert[k]) and (bool(up) ^ bool(fl[k])) and len(IC[k]):
@@ -1623,18 +1824,18 @@ class OcrPlus:
         # INT8 主モデルと FP32 2段目モデル(second)の純粋ニューラル確信度合議
         if sec is not None and good:
             for j, k in enumerate(good):
-                if not vert[k] and r2[j] and sec[2][k] is not None:
+                if r2[j] and sec[2][k] is not None:
                     c_sec = float(sec[1][k])
                     rw_s = sec[2][k]
                     nb_s = rw_s[0] > 0
                     mc_sec = float(rw_s[1][nb_s].min()) if nb_s.any() else 0.0
-                    recovered = _recover_gap(rd[j], raw_cur[j], cs[k], r2[j], rw_s) if self.pol == "color" else None
+                    recovered = _recover_gap(rd[j], raw_cur[j], cs[k], r2[j], rw_s) if (self.pol == "color" and not vert[k]) else None
                     if recovered is not None or _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec, raw_main=raw_cur[j]):
                         rd[j] = recovered if recovered is not None else r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
                         mc[j] = round(mc_sec, 3)
         if self.rescore is not None and topks is not None and good:
             t_r = time.time()
-            tk_good = [topks[k] if (who[j] == "main" and not vert[k]) else None for j, k in enumerate(good)]
+            tk_good = [topks[k] if who[j] == "main" else None for j, k in enumerate(good)]
             rd = self.rescore.rescore_lines(rd, tk_good)
             self.t[6] += time.time() - t_r
         if self.code is not None and good:
@@ -1746,6 +1947,11 @@ class OcrPlus:
                 continue
             if not txt_u:
                 continue
+            if vert[k] and sum(not v_f for v_f in vert) >= 2:
+                min_v_cf = 0.85 if len(txt_u.strip()) <= 2 else 0.76
+                if float(c) < min_v_cf or float(1.0 - P[k, 2]) < 0.45:
+                    dropped_boxes.append(qb_line)
+                    continue
             if not self.chk.filter(txt_u, float(c), float(1.0 - P[k, 2]), has_unk=has_unk, drop=self.drop, drop_conf=self.drop_conf, strict_short=len(IC[k]) > 0):
                 dropped_boxes.append(qb_line)
                 continue
@@ -1764,7 +1970,7 @@ class OcrPlus:
         elif st.get("seal_fn") is not None and "seals" not in info:
             info["seals"], info["t_seal"] = st["seal_fn"]()
         rec = _filter_dup_rec(out, rec)
-        all_out = out + rec
+        all_out = _dedup_output_lines(out + rec)
         if info.get("seals"):
             all_out = _filter_seal_noise_lines(all_out, info["seals"])
             all_icons = _filter_seal_overlap_items(all_icons, info["seals"])
