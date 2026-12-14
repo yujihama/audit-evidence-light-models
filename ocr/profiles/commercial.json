@@ -16,7 +16,8 @@
       "rescore_alpha": 0.1,
       "hard": "models/h1_clean/line_body.onnx",
       "second": "models/g1_clean/line_body.onnx",
-      "ver": "models/v4_clean/ver.onnx"
+      "ver": "models/v4_clean/ver.onnx",
+      "glyph": "models/glyph_verifier.onnx"
     }
   },
   "check": {

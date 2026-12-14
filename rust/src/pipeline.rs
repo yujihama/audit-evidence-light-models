@@ -296,6 +296,7 @@ pub struct ProfileBundle {
     pub chk: Arc<LineChecker>,
     pub code: Option<Arc<CodeSpecialist>>,
     pub rescore: Option<Arc<CTCRescorer>>,
+    pub glyph: Option<Arc<crate::glyph_verifier::GlyphVerifier>>,
     pub models_map: BTreeMap<String, String>,
 }
 
@@ -454,7 +455,7 @@ impl OcrEngine {
             let chk_rel = prof.check.model.as_deref().unwrap_or("models/c2_clean/check.onnx");
             let chk_p = resolve_model_path(ocr_dir, chk_rel);
 
-            let det = Arc::new(LineDet::new(get_sess(&det_p, true)?, prof.detect.limit, prof.detect.th));
+            let det = Arc::new(LineDet::new(get_sess(&det_p, false)?, prof.detect.limit, prof.detect.th));
             let read = Arc::new(LineReader::load(get_sess(&main_p, true)?, &main_p)?);
             let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)? });
 
@@ -489,6 +490,20 @@ impl OcrEngine {
                 None
             };
 
+            let glyph = if let Some(g_rel) = prof.read.model_str("glyph") {
+                let gp = resolve_model_path(ocr_dir, g_rel);
+                if gp.exists() {
+                    Some(Arc::new(crate::glyph_verifier::GlyphVerifier::new(
+                        get_sess(&gp, true)?,
+                        read.chars.clone(),
+                    )))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             let mut models_map = BTreeMap::new();
             models_map.insert("det".into(), rel_str(ocr_dir, &det_p));
             models_map.insert("main".into(), rel_str(ocr_dir, &main_p));
@@ -504,6 +519,11 @@ impl OcrEngine {
             if let Some(r_rel) = prof.read.model_str("rescore") {
                 models_map.insert("rescore".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, r_rel)));
             }
+            if glyph.is_some() {
+                if let Some(g_rel) = prof.read.model_str("glyph") {
+                    models_map.insert("glyph".into(), rel_str(ocr_dir, &resolve_model_path(ocr_dir, g_rel)));
+                }
+            }
 
             bundles.insert(
                 pn.to_string(),
@@ -517,6 +537,7 @@ impl OcrEngine {
                     chk,
                     code,
                     rescore,
+                    glyph,
                     models_map,
                 },
             );
@@ -652,6 +673,11 @@ impl OcrEngine {
         if !q.is_empty() {
             q.retain(|qq| crop_has_real_contrast(g, qq, 25.0));
         }
+        let color_cells_all = if !q.is_empty() && pol == "color" && view.work_rgb.w == g.w && view.work_rgb.h == g.h {
+            crate::recognition::refine_color_cells(&view.work_rgb, &mut q)
+        } else {
+            vec![false; q.len()]
+        };
         let ms_det = t0.elapsed().as_secs_f64();
 
         let empty_page = |ms_det: f64| -> Result<PageResultJson, String> {
@@ -784,10 +810,17 @@ impl OcrEngine {
         let sp = prof.read.vertical == "restack";
         let mut keep = Vec::new();
         let mut cs = Vec::new();
+        let mut color_cells = Vec::new();
         for (idx, qq) in r_quads.iter().enumerate() {
-            if let Some(c) = crop_with_rgb(&g_or, qq, pol, sp, Some(&rgb_or)) {
+            if let Some(mut c) = crop_with_rgb(&g_or, qq, pol, sp, Some(&rgb_or)) {
+                if pol == "color" {
+                    if let Some(uf) = crate::recognition::unframe_cell(&c) {
+                        c = uf;
+                    }
+                }
                 keep.push(idx);
                 cs.push(c);
+                color_cells.push(color_cells_all.get(idx).copied().unwrap_or(false));
             }
         }
         let ms_crop = t1.elapsed().as_secs_f64();
@@ -1032,7 +1065,7 @@ impl OcrEngine {
         let mut bad_m = vec![false; main_outs.len()];
         for (k, mo) in main_outs.iter().enumerate() {
             if (p_chk[k][2] >= prof.check.drop && mo.conf < prof.check.drop_conf)
-                || (p_chk[k][2] >= 0.62 && mo.text.trim().chars().count() <= 2 && mo.conf < 0.85)
+                || (!ic_probs[k].is_empty() && p_chk[k][2] >= 0.62 && mo.text.trim().chars().count() <= 2 && mo.conf < 0.85)
             {
                 bad_m[k] = true;
             }
@@ -1101,12 +1134,14 @@ impl OcrEngine {
 
         // Selective FP32 second-reader pure neural confidence arbitration (retaining r2 & pre-merge sim for agree/diff/check)
         let mut r2: Vec<Option<String>> = vec![None; good.len()];
+        let mut r2_raw: Vec<Option<(Vec<usize>, Vec<f32>)>> = vec![None; good.len()];
         let mut sm: Vec<Option<f32>> = vec![None; good.len()];
         if let Some(sec_reader) = &b.second {
             let mut need_j = Vec::new();
             let mut need_crops = Vec::new();
             for (j, &k) in good.iter().enumerate() {
-                if !vert[k] && crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip) {
+                let want_gap = pol == "color" && crate::recognition::ink_gap(&rd[j], &raw_ids_cur[j], &cs[k]).is_some();
+                if !vert[k] && (want_gap || crate::reader::want_fp32_second(&rd[j], cf[j], mc[j], b.second_skip)) {
                     need_j.push(j);
                     need_crops.push(cs[k].clone());
                 }
@@ -1116,6 +1151,7 @@ impl OcrEngine {
                 for (j, so) in need_j.into_iter().zip(sec_outs) {
                     let s_val = text_sim_wn(&rd[j], &so.text);
                     r2[j] = Some(so.text.clone());
+                    r2_raw[j] = Some((so.raw_ids.clone(), so.raw_probs.clone()));
                     sm[j] = Some(s_val);
                     let mut min_s = 1.0f32;
                     let mut any_s = false;
@@ -1128,8 +1164,24 @@ impl OcrEngine {
                         }
                     }
                     let mc_sec = if any_s { min_s } else { 0.0 };
-                    if crate::reader::accept_fp32_second(&rd[j], cf[j], mc[j], &so.text, so.conf, mc_sec, Some((&raw_ids_cur[j], &raw_probs_cur[j]))) {
-                        rd[j] = so.text;
+                    let k = good[j];
+                    let recovered = if pol == "color" {
+                        crate::recognition::recover_gap(&rd[j], &raw_ids_cur[j], &cs[k], &so.text, &so.raw_ids, &so.raw_probs)
+                    } else {
+                        None
+                    };
+                    if recovered.is_some()
+                        || crate::reader::accept_fp32_second(
+                            &rd[j],
+                            cf[j],
+                            mc[j],
+                            &so.text,
+                            so.conf,
+                            mc_sec,
+                            Some((&raw_ids_cur[j], &raw_probs_cur[j])),
+                        )
+                    {
+                        rd[j] = recovered.unwrap_or(so.text);
                         cf[j] = so.conf;
                         mc[j] = (mc_sec * 1000.0).round() / 1000.0;
                         who[j] = "second";
@@ -1268,6 +1320,16 @@ impl OcrEngine {
             }
         }
 
+        if let Some(gv) = &b.glyph {
+            if !good.is_empty() {
+                let crops_g: Vec<&GrayImage> = good.iter().map(|&k| &cs[k]).collect();
+                let sec_g: Vec<Option<&str>> = r2.iter().map(|o| o.as_deref()).collect();
+                let vert_g: Vec<bool> = good.iter().map(|&k| vert[k]).collect();
+                let bhs_g: Vec<f32> = good.iter().map(|&k| quad_w_h(&r_quads[keep[k]]).1).collect();
+                gv.verify_page_lines(&mut rd, &raw_ids_cur, &raw_probs_cur, &crops_g, &sec_g, &vert_g, &bhs_g)?;
+            }
+        }
+
         let mut det_lines = Vec::new();
         for (j, &k) in good.iter().enumerate() {
             let qb = q[keep[k]];
@@ -1277,8 +1339,26 @@ impl OcrEngine {
                 [(qb[2][0] * 10.0).round() / 10.0, (qb[2][1] * 10.0).round() / 10.0],
                 [(qb[3][0] * 10.0).round() / 10.0, (qb[3][1] * 10.0).round() / 10.0],
             ];
+            if pol == "color" && who[j] == "main" && !vert[k] {
+                if let (Some(sec_txt), Some((s_ids, s_prs))) = (r2[j].as_deref(), r2_raw[j].as_ref()) {
+                    crate::recognition::mask_disagreement(
+                        &mut rd[j],
+                        &raw_ids_cur[j],
+                        &raw_probs_cur[j],
+                        sec_txt,
+                        s_ids,
+                        s_prs,
+                    );
+                }
+            }
             let is_hand = ex_chk[k][0] >= prof.check.p_hand;
-            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], &ic_probs[k], is_hand, Some(b.chk.as_ref())) {
+            let cell_txt = crate::recognition::is_protected_color_cell_text(
+                color_cells.get(k).copied().unwrap_or(false),
+                &rd[j],
+                cf[j],
+            );
+            let ic_slice: &[f32] = if cell_txt { &[] } else { &ic_probs[k] };
+            let (final_text, has_unknown, unknown_spans) = match resolve_icon_line(&rd[j], &raw_ids_cur[j], &raw_probs_cur[j], &cs[k], ic_slice, is_hand, Some(b.chk.as_ref())) {
                 IconResolveResult::IconOnly { p_icon } => {
                     det_icons.push(IconJson {
                         box_quad: rbox,
@@ -1300,6 +1380,7 @@ impl OcrEngine {
                     has_unknown,
                     prof.check.drop,
                     prof.check.drop_conf,
+                    !ic_probs[k].is_empty(),
                 )
             {
                 continue;
@@ -1587,6 +1668,7 @@ impl OcrEngine {
                                                 has_unknown,
                                                 prof.check.drop,
                                                 prof.check.drop_conf,
+                                                !lic_probs[k_i].is_empty(),
                                             )
                                         {
                                             continue;
@@ -2014,7 +2096,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
             };
             if final_text.is_empty()
                 || mo.conf < 0.5
-                || !LineChecker::filter(&final_text, mo.conf, p2[k][0], has_unknown, drop, drop_conf)
+                || !LineChecker::filter(&final_text, mo.conf, p2[k][0], has_unknown, drop, drop_conf, !ic2[k].is_empty())
             {
                 continue;
             }
@@ -2084,18 +2166,17 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
     if det_lines.is_empty() || rec_lines.is_empty() {
         return rec_lines;
     }
-    let db: Vec<[f32; 4]> = det_lines
-        .iter()
-        .filter(|o| o.conf >= 0.65)
-        .map(|o| {
-            [
-                o.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min),
-                o.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min),
-                o.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max),
-                o.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max),
-            ]
-        })
-        .collect();
+    let mut db: Vec<[f32; 4]> = Vec::new();
+    let mut dtx: Vec<String> = Vec::new();
+    for o in det_lines.iter().filter(|o| o.conf >= 0.65) {
+        db.push([
+            o.box_quad.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min),
+            o.box_quad.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min),
+            o.box_quad.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max),
+            o.box_quad.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max),
+        ]);
+        dtx.push(o.text.chars().filter(|c| !c.is_whitespace()).collect());
+    }
     if db.is_empty() {
         return rec_lines;
     }
@@ -2118,6 +2199,22 @@ fn filter_dup_rec(det_lines: &[LineJson], rec_lines: Vec<LineJson>) -> Vec<LineJ
             .collect();
         if ov.is_empty() {
             kept.push(r);
+            continue;
+        }
+        let rcy = 0.5 * (ry0 + ry1);
+        let rt: String = r.text.chars().filter(|c| !c.is_whitespace()).collect();
+        if !rt.is_empty()
+            && ov.iter().any(|&k| {
+                let [dx0, dy0, dx1, dy1] = db[k];
+                let dh = dy1 - dy0;
+                let iw_k = (rx1.min(dx1) - rx0.max(dx0)).max(0.0);
+                let ih_k = (ry1.min(dy1) - ry0.max(dy0)).max(0.0);
+                iw_k >= 0.6 * rw
+                    && ih_k >= 0.6 * dh
+                    && (rcy - 0.5 * (dy0 + dy1)).abs() <= 0.42 * rh.max(dh)
+                    && dtx[k].contains(&rt)
+            })
+        {
             continue;
         }
         let mut cov_cnt = 0usize;

@@ -99,7 +99,7 @@ def boxes_from_map(prob, hmap, s=2, th=0.5, min_area=3, pad_x=0.25, pad_y=0.12, 
 class LineDet:
     """ページ画像 → 行の四角形(元の画像の画素、[N, 4, 2])。"""
     def __init__(self, onnx, threads=4, limit=1280, th=0.3, pad_x=None, pad_y=None):
-        so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
+        so = ort_opts(threads); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.limit = limit; self.th = th
         self.pad_x = float(os.environ.get("PADX", 0.2)) if pad_x is None else pad_x; self.pad_y = float(os.environ.get("PADY", 0.08)) if pad_y is None else pad_y
 
     def __call__(self, g, return_score=False, up=1.0, limit=None):
@@ -398,6 +398,14 @@ def second_local(det, g, Q, mx=64, max_frac=0.5, limit=None):
     return np.concatenate(out).astype(np.float32)
 
 
+def _ink_height(g, bb):
+    """枠 (x0, y0, x1, y1) の中の、インクのある行の範囲の高さ(画素)。インクが無ければ 0。"""
+    x0, y0, x1, y1 = bb; a = g[y0:y1, x0:x1]
+    if a.size == 0: return 0
+    d = np.abs(a.astype(np.int16) - int(np.median(a))); ys = np.where((d > max(24.0, 0.45 * float(np.percentile(d, 98)))).any(1))[0]
+    return int(ys[-1] - ys[0] + 1) if len(ys) else 0
+
+
 def split_stuck(det, g, Q1, limit=None):
     """横書き 2 段以上の行がくっついている枠を局所 2 倍検出(極小 1px 行間時は射影谷フォールバック)で分割し、既存単独枠との IoU 重複も除去する。"""
     if len(Q1) == 0: return None
@@ -409,6 +417,8 @@ def split_stuck(det, g, Q1, limit=None):
     cand = []
     for i in np.where((h >= min_stuck_h) & ((w > 1.2 * h) | (w >= 32.0)))[0]:
         ok, cuts, bb_i = _find_stuck_cuts(g, Q1[int(i)], min_band_h=min_band_h)
+        if ok and w[int(i)] <= 1.25 * h[int(i)] and len(Q1) >= 5 and _ink_height(g, bb_i) < 1.15 * base_h:
+            continue
         if ok:
             cand.append((int(i), cuts, bb_i))
     if not cand: return None
@@ -1367,7 +1377,7 @@ def ocr_to_gray(bgr, pol="median"):
                     rl_loc.append((ys[red_i] + s0, xs[red_i]))
         return hl_loc, rl_loc
 
-    if rw * rh < 1_000_000 or rh < 128:
+    if rw * rh < 1_000_000 or rh < 128 or os.environ.get("OCR_GRAY_THREADS", "0") != "1":
         hits, red_pts = _proc_range(0, rh)
     else:
         nw = min(6, max(2, os.cpu_count() or 4), rh // 32)
@@ -1494,7 +1504,7 @@ def _finish(a, trim_v=False):
             y_b = min(ph, int(ink_rows[-1]) + 4)
             if y_b - y_a >= 12 and (y_b - y_a) < ph - 3:
                 a = a[y_a:y_b, :]
-    elif ph >= 36 and pw >= 1.25 * ph:
+    elif ph >= 36 and pw >= 0.7 * ph:
         bg = float(np.percentile(a, 85))
         if bg >= 195.0:
             b_ink = a < min(200.0, bg - 42.0)
@@ -1903,10 +1913,43 @@ def _make_gemm_onnx_bytes(W, b):
     return _pb_field(1, 0, 8) + _pb_field(7, 2, graph) + _pb_field(8, 2, _pb_field(2, 0, 13))
 
 
+def _straighten_line(a):
+    """一貫した線形傾きを持つ長文行(h=32, w>=192)のみ8区間重心フィットで水平化・縦解像度を回復する。"""
+    h, w = a.shape
+    if h != 32 or w < 192:
+        return a
+    step = w // 8
+    ink = a[:, :8 * step].reshape(h, 8, step) < 140
+    mass = ink.sum(axis=2)
+    counts = mass.sum(axis=0)
+    if counts.min() < 16:
+        return a
+    centers = (np.arange(h) @ mass) / counts
+    if np.ptp(centers) < 5:
+        return a
+    left, right = np.triu_indices(8, 2)
+    drift = 8 * np.median((centers[right] - centers[left]) / (right - left))
+    if not 6 <= abs(drift) <= min(24, 0.07 * w):
+        return a
+    slope = drift / (8 * step)
+    intercept = np.median(centers - drift * (np.arange(8) + 0.5) / 8)
+    if np.count_nonzero(np.abs(centers - intercept - slope * step * (np.arange(8) + 0.5)) < 2) < 6:
+        return a
+    y, x = np.nonzero(a < 140)
+    offset = y - slope * x
+    lo, hi = np.percentile(offset, (2, 98))
+    height = hi - lo + 1
+    if not 7 <= height <= 21 or height > 0.82 * (y.max() - y.min() + 1):
+        return a
+    scale = min(2.5, 23 / height, 4800 / w)
+    mat = np.array([[scale, 0, 0], [-scale * slope, scale, 15.5 - scale * (lo + hi) / 2]])
+    return cv2.warpAffine(a, mat, (round(w * scale), 32), flags=cv2.INTER_CUBIC, borderValue=255)
+
+
 class LineReader:
     """行画像(高さ 32、白黒)の一覧 → (文字の一覧, 自信の一覧)。"""
-    def __init__(self, onnx, threads=4, fix=False, pool=None, words=None):
-        self.pool = pool; so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+    def __init__(self, onnx, threads=4, fix=False, pool=None, words=None, straighten=False):
+        self.pool = pool; self.straighten = bool(straighten); so = ort_opts(threads, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
         self.head = None; self.head_sess = None; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:
@@ -1920,12 +1963,14 @@ class LineReader:
                 dp = os.path.join(os.path.dirname(mdir), "g4_clean_qat_int8", "line_head_delta.json")
             if os.path.isfile(dp):
                 import base64, json as _json
-                d_obj = _json.load(open(dp, encoding="utf-8"))
-                rows_d = d_obj["rows"]
-                sc_d = np.asarray(d_obj["scales"], dtype=np.float32)[:, None]
-                q_d = np.frombuffer(base64.b64decode(d_obj["q_dW_b64"]), dtype=np.int8).reshape(len(rows_d), int(d_obj["dim"]))
-                W_h[rows_d] += q_d.astype(np.float32) * sc_d
-                b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
+                with open(dp, encoding="utf-8") as f_delta:
+                    d_obj = _json.load(f_delta)
+                if d_obj.get("model", os.path.basename(mdir)) == os.path.basename(mdir):
+                    rows_d = d_obj["rows"]
+                    sc_d = np.asarray(d_obj["scales"], dtype=np.float32)[:, None]
+                    q_d = np.frombuffer(base64.b64decode(d_obj["q_dW_b64"]), dtype=np.int8).reshape(len(rows_d), int(d_obj["dim"]))
+                    W_h[rows_d] += q_d.astype(np.float32) * sc_d
+                    b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
             W_t = np.ascontiguousarray(W_h.T, dtype=np.float32)
             b_v = np.ascontiguousarray(b_h, dtype=np.float32)
             self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
@@ -1948,6 +1993,8 @@ class LineReader:
             if return_margin: return (*res, np.zeros(0, np.float32))
             if return_topk: return (*res, [])
             return res
+        if self.straighten:
+            crops = [_straighten_line(c) for c in crops]
         widths = [c.shape[1] for c in crops]
         out = [""] * n_crops; conf = np.zeros(n_crops); raw_ = [None] * n_crops; margins = np.zeros(n_crops, np.float32) if return_margin else None; topks = [None] * n_crops if return_topk else None
         order_ = np.argsort(widths, kind="stable")

@@ -122,7 +122,7 @@ fn finish_crop(img: &GrayImage, trim_v: bool) -> GrayImage {
                 }
             }
         }
-    } else if a.h >= 36 && a.w as f32 >= 1.25 * a.h as f32 {
+    } else if a.h >= 36 && a.w as f32 >= 0.7 * a.h as f32 {
         let af: Vec<f32> = a.data.iter().map(|&v| v as f32).collect();
         let bg = quantile_f32(&af, 0.85);
         if bg >= 195.0 {
@@ -720,6 +720,8 @@ impl LineReader {
                 use base64::Engine as _;
                 #[derive(serde::Deserialize)]
                 struct HeadDelta {
+                    #[serde(default)]
+                    model: Option<String>,
                     dim: usize,
                     rows: Vec<usize>,
                     scales: Vec<f32>,
@@ -731,10 +733,12 @@ impl LineReader {
                     .map_err(|e| format!("Failed reading {}: {e}", delta_path.display()))?;
                 let hd: HeadDelta = serde_json::from_str(&d_str)
                     .map_err(|e| format!("Invalid {}: {e}", delta_path.display()))?;
+                let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let model_ok = hd.model.as_deref().unwrap_or(dir_name) == dir_name;
                 let raw_q = base64::engine::general_purpose::STANDARD
                     .decode(hd.q_dw_b64.trim())
                     .map_err(|e| format!("Invalid base64 in {}: {e}", delta_path.display()))?;
-                if hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
+                if model_ok && hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
                     for (ri, &row_idx) in hd.rows.iter().enumerate() {
                         if row_idx < nc {
                             let sc = hd.scales[ri];
@@ -1145,21 +1149,23 @@ pub struct LineChecker {
 }
 
 impl LineChecker {
-    pub fn filter(text: &str, cf: f32, p_text: f32, has_unk: bool, drop: f32, drop_conf: f32) -> bool {
+    pub fn filter(text: &str, cf: f32, p_text: f32, has_unk: bool, drop: f32, drop_conf: f32, strict_short: bool) -> bool {
         let t = text.trim();
         let n = t.chars().count();
         let p_bg = 1.0 - p_text;
         if p_bg >= drop && cf < drop_conf {
             return false;
         }
-        if p_bg >= 0.62 && n <= 2 && cf < 0.85 {
-            return false;
-        }
-        if n <= 2 && (has_unk || t.contains('□') || t.contains('■')) && cf < 0.50 && p_text < 0.72 {
-            return false;
-        }
-        if n <= 2 && cf < 0.28 && p_text < 0.60 {
-            return false;
+        if strict_short {
+            if p_bg >= 0.62 && n <= 2 && cf < 0.85 {
+                return false;
+            }
+            if n <= 2 && (has_unk || t.contains('□') || t.contains('■')) && cf < 0.50 && p_text < 0.72 {
+                return false;
+            }
+            if n <= 2 && cf < 0.28 && p_text < 0.60 {
+                return false;
+            }
         }
         true
     }
@@ -1295,7 +1301,7 @@ pub enum IconResolveResult {
     },
 }
 
-fn is_icon_shape_alias(c: char) -> bool {
+pub(crate) fn is_icon_shape_alias(c: char) -> bool {
     matches!(
         c,
         '○' | '●' | '◎' | '△' | '▲' | '▽' | '▼' | '◇' | '◆' | '☆' | '★' | 'O' | '口' | 'ロ' | '図' | '回' | '田' | '凹' | '凸'
@@ -1409,6 +1415,28 @@ pub fn resolve_icon_line(
     is_hand: bool,
     chk: Option<&LineChecker>,
 ) -> IconResolveResult {
+    let mut weak_owned: Option<String> = None;
+    if !text.is_empty()
+        && !icon_prob.is_empty()
+        && !raw_ids.is_empty()
+        && raw_ids.len() == raw_probs.len()
+        && raw_probs.iter().copied().fold(1.0f32, f32::min) < 0.20
+    {
+        let chs: Vec<char> = text.chars().collect();
+        if let Some(ps) = decoded_char_probs(raw_ids, raw_probs, chs.len()) {
+            let trigger = (ps.len() == 1 && ps[0] < 0.10)
+                || (ps[0] >= 0.80 && *ps.last().unwrap() >= 0.80 && ps.iter().all(|&p| p < 0.20 || p >= 0.80));
+            if trigger {
+                weak_owned = Some(
+                    chs.into_iter()
+                        .zip(ps)
+                        .map(|(ch, p)| if p < 0.20 && !ch.is_whitespace() { '□' } else { ch })
+                        .collect(),
+                );
+            }
+        }
+    }
+    let text = weak_owned.as_deref().unwrap_or(text);
     let t_strip = text.trim();
     let t_strip_chars = t_strip.chars().count();
 
@@ -2281,7 +2309,7 @@ fn is_single_i_insertion(shorter: &[char], longer: &[char]) -> bool {
     left_up || right_up
 }
 
-fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
+pub(crate) fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
     let mut out = Vec::with_capacity(n_chars);
     let mut prev = 0usize;
     let mut cur_p = 0.0f32;
@@ -2392,11 +2420,12 @@ mod tests {
 
     #[test]
     fn test_line_checker_filter_rules() {
-        assert!(!LineChecker::filter("■m", 0.43, 0.12, true, 0.9, 0.7));
-        assert!(!LineChecker::filter("■", 0.45, 0.70, true, 0.9, 0.7));
-        assert!(LineChecker::filter("■", 0.65, 0.80, true, 0.9, 0.7));
-        assert!(!LineChecker::filter("ab", 0.25, 0.55, false, 0.9, 0.7));
-        assert!(LineChecker::filter("高", 0.95, 0.99, false, 0.9, 0.7));
+        assert!(!LineChecker::filter("■m", 0.43, 0.12, true, 0.9, 0.7, true));
+        assert!(!LineChecker::filter("■", 0.45, 0.70, true, 0.9, 0.7, true));
+        assert!(LineChecker::filter("■", 0.65, 0.80, true, 0.9, 0.7, true));
+        assert!(!LineChecker::filter("ab", 0.25, 0.55, false, 0.9, 0.7, true));
+        assert!(LineChecker::filter("高", 0.95, 0.99, false, 0.9, 0.7, true));
+        assert!(LineChecker::filter("ab", 0.75, 0.30, false, 0.9, 0.7, false));
     }
 
     #[test]

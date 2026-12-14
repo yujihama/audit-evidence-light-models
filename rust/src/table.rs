@@ -2921,10 +2921,23 @@ impl TableFinder {
                         2 * xs[c + 2],
                     ) {
                         Some(false) => {
-                            let ra = fd(&mut par, r * nc_g + c);
-                            let rb = fd(&mut par, r * nc_g + c + 1);
-                            par[ra] = rb;
-                            continue;
+                            let has_body_v = cid > 0
+                                || (self.lines
+                                    && y_all1 > y_all0
+                                    && (y_all0..y_all1)
+                                        .filter(|&yy| {
+                                            ((2 * xv).saturating_sub(3)..(2 * xv + 4).min(sw))
+                                                .any(|xx| vl_ref[yy * sw + xx])
+                                        })
+                                        .count() as f32
+                                        / (y_all1 - y_all0) as f32
+                                        >= 0.18);
+                            if has_body_v {
+                                let ra = fd(&mut par, r * nc_g + c);
+                                let rb = fd(&mut par, r * nc_g + c + 1);
+                                par[ra] = rb;
+                                continue;
+                            }
                         }
                         Some(true) => continue,
                         None => {}
@@ -3751,10 +3764,14 @@ pub fn finish_tables(
                         if contig {
                             let cy0_u = m_cells.iter().map(|c| c.y0).fold(f32::INFINITY, f32::min);
                             let cy1_u = m_cells.iter().map(|c| c.y1).fold(f32::NEG_INFINITY, f32::max);
+                            let t_has_vrules = t.ruled
+                                || (0..m_cells.len() - 1).any(|k| {
+                                    has_phys_vrule(g_tab, m_cells[k].x1, ty0, ty1, ty0, ty1)
+                                });
                             let has_sep = (0..m_cells.len() - 1).any(|k| {
                                 has_phys_vrule(g_tab, m_cells[k].x1, cy0_u, cy1_u, lbb[1], lbb[3])
                             });
-                            if !has_sep {
+                            if t_has_vrules && !has_sep {
                                 let rc0 = (m_cells[0].r0, m_cells[0].c0);
                                 buckets.entry(rc0).or_default().push((
                                     0.5 * (lbb[1] + lbb[3]),

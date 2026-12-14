@@ -313,9 +313,11 @@ def build_suite(out_dir, fonts_info):
     # U7a: Inline Cyrillic/Greek OOV glyphs in NotoSansJP
     doov.text((74, 128), "確認事項: ДЖЩФ 完了", fill=(18, 22, 30), font=fo_text)
     # U7b: Inline procedural unlearned OOV glyph
-    doov.text((74, 210), "分類", fill=(18, 22, 30), font=fo_text)
-    _paste_icon(im_oov, (132, 214), "oov_glyph", 26)
-    doov.text((166, 210), "要対応", fill=(18, 22, 30), font=fo_text)
+    doov.text((74, 195), "分類", fill=(18, 22, 30), font=fo_text)
+    _paste_icon(im_oov, (132, 199), "oov_glyph", 26)
+    doov.text((166, 195), "要対応", fill=(18, 22, 30), font=fo_text)
+    # U7c: Inline unseen OOV kanji outside 3,459 vocab
+    doov.text((74, 260), "監査対象: 薔薇・檸檬 検収完了", fill=(18, 22, 30), font=fo_text)
 
     # U8: Unreadable smeared/corrupted ink blob + extreme squashed horizontal noise strip
     blob = Image.new("RGB", (180, 64), (255, 255, 255))
@@ -355,7 +357,8 @@ def eval_profile(prof_name, suite, da_mod):
     """Evaluate a single profile across all color, icon, pill, footnote, and OOV cases."""
     os.environ["OCR_PROFILE"] = prof_name
     da_mod.PNAME = prof_name
-    da_mod.OCRP = da_mod._PIPES[prof_name]
+    if prof_name in da_mod._PIPES:
+        da_mod.OCRP = da_mod._PIPES[prof_name]
 
     r1 = da_mod.run(open(suite["p_c1"], "rb").read(), do_seal=True, do_table=False)
     r2 = da_mod.run(open(suite["p_c2"], "rb").read(), do_seal=True, do_table=False)
@@ -418,16 +421,18 @@ def eval_profile(prof_name, suite, da_mod):
         return 0.5 * (float(box[1]) + float(box[3])) if box else 0.0
 
     oov_lines = [l for l in ro["lines"] if "OOV" not in l["text"] and "判読不能" not in l["text"]]
-    u7_oov_cyr = [l for l in oov_lines if "確認事項" in norm_s(l["text"]) or _ymid(l["box"]) < 190]
-    u7_oov_rune = [l for l in oov_lines if "分類" in norm_s(l["text"]) or "要対応" in norm_s(l["text"]) or 190 <= _ymid(l["box"]) < 290]
-    cyr_ok = any(l.get("has_unknown") or ("■" in l["text"]) or l.get("check") for l in u7_oov_cyr)
-    rune_ok = any(l.get("has_unknown") or ("■" in l["text"]) or l.get("check") for l in u7_oov_rune) or any(
-        180 <= _ymid(ic["box"]) < 290 for ic in ro.get("icons", [])
+    u7_oov_cyr = [l for l in oov_lines if "確認事項" in norm_s(l["text"]) or _ymid(l["box"]) < 170]
+    u7_oov_rune = [l for l in oov_lines if "分類" in norm_s(l["text"]) or "要対応" in norm_s(l["text"]) or 170 <= _ymid(l["box"]) < 235]
+    u7_oov_kanji = [l for l in oov_lines if "監査対象" in norm_s(l["text"]) or "検収完了" in norm_s(l["text"]) or 235 <= _ymid(l["box"]) < 305]
+    cyr_ok = any(l.get("has_unknown") and ("■" in l["text"]) for l in u7_oov_cyr)
+    rune_ok = any(l.get("has_unknown") and ("■" in l["text"]) for l in u7_oov_rune) or any(
+        170 <= _ymid(ic["box"]) < 235 for ic in ro.get("icons", [])
     )
-    u_res["U7_oov_unlearned_glyphs"] = bool(cyr_ok and rune_ok)
+    kanji_ok = any(l.get("has_unknown") and ("■" in l["text"]) for l in u7_oov_kanji)
+    u_res["U7_oov_unlearned_glyphs"] = bool(cyr_ok and rune_ok and kanji_ok)
 
-    # U8 corrupted blobs (y >= 300): never hallucinated as clean high-confidence text
-    blob_lines = [l for l in oov_lines if _ymid(l["box"]) >= 300]
+    # U8 corrupted blobs (y >= 310): never hallucinated as clean high-confidence text
+    blob_lines = [l for l in oov_lines if _ymid(l["box"]) >= 310]
     u_res["U8_unreadable_blob"] = all(
         l.get("check") or l.get("has_unknown") or float(l.get("conf", 0.0)) < 0.70 or "■" in l["text"]
         for l in blob_lines
@@ -437,7 +442,7 @@ def eval_profile(prof_name, suite, da_mod):
     pill_all_txt = norm_s("".join(l["text"] for l in rp["lines"]))
     pill_missing = [tok for _, tok, _, _, _ in suite["pill_rows"] if norm_s(tok) not in pill_all_txt]
     pill_has_unk = any("■" in l["text"] or l.get("has_unknown") for l in rp["lines"])
-    fn_hits, _ = hit_tokens(rp, ["月次", "予算列", "合計", "池田", "恒", "累計実績", "年間予算", "稟議書", "閾値"])
+    fn_hits, _ = hit_tokens(rp, ["月次", "予算列", "合計", "池田", "恒", "累計実績", "÷", "年間予算", "稟議書", "閾値"])
 
     extra_res = {
         "pills_zero_false_icons": len(rp.get("icons", [])) == 0,

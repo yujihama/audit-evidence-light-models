@@ -632,7 +632,9 @@ class TableFinder:
                     x = xs[c + 1]
                     db_state = self._dark_banner_vdiv(2 * s0, 2 * s1, 2 * x, 2 * xs[c], 2 * xs[c + 2])
                     if db_state is False:
-                        par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
+                        has_body_v = bool(cid) or (self.lines and y_all1 > y_all0 and float(self._vl[y_all0:y_all1, max(2 * x - 3, 0):2 * x + 4].max(1).mean()) >= 0.18)
+                        if has_body_v:
+                            par[fd(r * nc + c)] = fd(r * nc + c + 1); continue
                     if db_state is True:
                         continue
                     if self.lines and self._vl[2 * s0:2 * s1, max(2 * x - 3, 0):2 * x + 4].max(1).mean() >= 0.5: continue
@@ -1323,8 +1325,9 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                         if contig:
                             cy0_u = min(mc[5] for mc in m_cells)
                             cy1_u = max(mc[7] for mc in m_cells)
+                            t_has_vrules = bool(t.get("ruled")) or any(_has_phys_vrule(m_cells[k][6], ty0, ty1, ty0, ty1) for k in range(len(m_cells) - 1))
                             has_sep = any(_has_phys_vrule(m_cells[k][6], cy0_u, cy1_u, y0, y1) for k in range(len(m_cells) - 1))
-                            if not has_sep:
+                            if t_has_vrules and not has_sep:
                                 rc0 = (m_cells[0][0], m_cells[0][1])
                                 buckets.setdefault(rc0, []).append((0.5 * float(y0 + y1), lh, float(x0), L_or[li]["text"]))
                                 line_cnt[rc0] = line_cnt.get(rc0, 0) + 1

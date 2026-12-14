@@ -617,6 +617,42 @@ pub fn split_stuck(det: &LineDet, g: &GrayImage, q1: &[Quad]) -> Result<Option<V
     split_stuck_with_limit(det, g, q1, det.limit.max(1) as usize)
 }
 
+fn ink_height(g: &GrayImage, bb: &[f32; 4]) -> usize {
+    let x0 = (bb[0].floor().max(0.0) as usize).min(g.w);
+    let y0 = (bb[1].floor().max(0.0) as usize).min(g.h);
+    let x1 = (bb[2].ceil().max(0.0) as usize).min(g.w);
+    let y1 = (bb[3].ceil().max(0.0) as usize).min(g.h);
+    if x1 <= x0 || y1 <= y0 {
+        return 0;
+    }
+    let mut vals = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    for y in y0..y1 {
+        for &px in &g.data[y * g.w + x0..y * g.w + x1] {
+            vals.push(px as f32);
+        }
+    }
+    let med = median_f32(&vals).round() as i32;
+    let mut diffs = Vec::with_capacity(vals.len());
+    for y in y0..y1 {
+        for &px in &g.data[y * g.w + x0..y * g.w + x1] {
+            diffs.push(((px as i32) - med).abs() as f32);
+        }
+    }
+    let thr = 24.0f32.max(0.45 * quantile_f32(&diffs, 0.98));
+    let mut first = None;
+    let mut last = 0usize;
+    let w_sub = x1 - x0;
+    for ry in 0..(y1 - y0) {
+        if diffs[ry * w_sub..(ry + 1) * w_sub].iter().any(|&d| d > thr) {
+            if first.is_none() {
+                first = Some(ry);
+            }
+            last = ry;
+        }
+    }
+    first.map_or(0, |f| last - f + 1)
+}
+
 pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: usize) -> Result<Option<Vec<Quad>>, String> {
     if q1.is_empty() {
         return Ok(None);
@@ -643,6 +679,9 @@ pub fn split_stuck_with_limit(det: &LineDet, g: &GrayImage, q1: &[Quad], limit: 
         let (w, h) = quad_w_h(q);
         if h >= min_stuck_h && (w > 1.2 * h || w >= 32.0) {
             let (ok, cuts) = find_stuck_cuts(g, q, min_band_h);
+            if ok && w <= 1.25 * h && q1.len() >= 5 && (ink_height(g, &quad_bbox(q)) as f32) < 1.15 * base_h {
+                continue;
+            }
             if ok {
                 cand.push((i, h, cuts));
             }
