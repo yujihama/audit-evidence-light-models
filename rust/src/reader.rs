@@ -122,7 +122,7 @@ fn finish_crop(img: &GrayImage, trim_v: bool) -> GrayImage {
                 }
             }
         }
-    } else if a.h >= 36 && a.w as f32 >= 1.25 * a.h as f32 {
+    } else if a.h >= 36 && a.w as f32 >= 0.7 * a.h as f32 {
         let af: Vec<f32> = a.data.iter().map(|&v| v as f32).collect();
         let bg = quantile_f32(&af, 0.85);
         if bg >= 195.0 {
@@ -720,6 +720,8 @@ impl LineReader {
                 use base64::Engine as _;
                 #[derive(serde::Deserialize)]
                 struct HeadDelta {
+                    #[serde(default)]
+                    model: Option<String>,
                     dim: usize,
                     rows: Vec<usize>,
                     scales: Vec<f32>,
@@ -731,10 +733,12 @@ impl LineReader {
                     .map_err(|e| format!("Failed reading {}: {e}", delta_path.display()))?;
                 let hd: HeadDelta = serde_json::from_str(&d_str)
                     .map_err(|e| format!("Invalid {}: {e}", delta_path.display()))?;
+                let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let model_ok = hd.model.as_deref().unwrap_or(dir_name) == dir_name;
                 let raw_q = base64::engine::general_purpose::STANDARD
                     .decode(hd.q_dw_b64.trim())
                     .map_err(|e| format!("Invalid base64 in {}: {e}", delta_path.display()))?;
-                if hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
+                if model_ok && hd.dim == emb && raw_q.len() == hd.rows.len() * emb && hd.scales.len() == hd.rows.len() && hd.db.len() == hd.rows.len() {
                     for (ri, &row_idx) in hd.rows.iter().enumerate() {
                         if row_idx < nc {
                             let sc = hd.scales[ri];
@@ -825,9 +829,10 @@ impl LineReader {
                 }
             }
             let outs = self.sess.run_f32(&x, &[bs as i64, 1, 32, w as i64])?;
-            let (lg_all, pm_all, mg_all, topk_cache, t_len) = if let Some(head) = &self.head {
-                let f_out = &outs[0];
-                let zb_out = &outs[1];
+            let (lg_all, pm_all, mg_all, topk_cache, raw_full, t_len) = if let Some(head) = &self.head {
+                let mut outs_it = outs.into_iter();
+                let f_out = outs_it.next().ok_or("Missing emb output from LineReader")?;
+                let zb_out = outs_it.next().ok_or("Missing zb output from LineReader")?;
                 let emb_dim = f_out.shape[1] as usize;
                 let t_len = f_out.shape[2] as usize;
                 let mut lg = vec![0usize; bs * t_len];
@@ -849,11 +854,23 @@ impl LineReader {
                 let mut cache_opt: Option<(Vec<f32>, Vec<f32>, Vec<i32>)> = None;
                 if n_act > 0 {
                     let mut f_act = vec![0.0f32; n_act * emb_dim];
-                    for (r, &(k, t)) in act_coords.iter().enumerate() {
-                        for c in 0..emb_dim {
-                            f_act[r * emb_dim + c] = f_out.data[(k * emb_dim + c) * t_len + t];
+                    let mut r_start = 0usize;
+                    while r_start < n_act {
+                        let k = act_coords[r_start].0;
+                        let mut r_end = r_start + 1;
+                        while r_end < n_act && act_coords[r_end].0 == k {
+                            r_end += 1;
                         }
+                        for c in 0..emb_dim {
+                            let src = &f_out.data[(k * emb_dim + c) * t_len..(k * emb_dim + c + 1) * t_len];
+                            for r in r_start..r_end {
+                                f_act[r * emb_dim + c] = src[act_coords[r].1];
+                            }
+                        }
+                        r_start = r_end;
                     }
+                    drop(f_out);
+                    drop(zb_out);
                     let (mut z, bias_added) = if let Some(gs) = &head.gemm_sess {
                         (gs.run_f32(&f_act, &[n_act as i64, emb_dim as i64])?.into_iter().next().unwrap().data, true)
                     } else {
@@ -919,9 +936,9 @@ impl LineReader {
                         cache_opt = Some((z, lse_vec, act_map));
                     }
                 }
-                (lg, pm, mg, cache_opt, t_len)
+                (lg, pm, mg, cache_opt, None, t_len)
             } else {
-                let raw = &outs[0];
+                let raw = outs.into_iter().next().ok_or("Missing output from LineReader")?;
                 let nc = raw.shape[1] as usize;
                 let t_len = raw.shape[2] as usize;
                 let mut lg = vec![0usize; bs * t_len];
@@ -958,10 +975,9 @@ impl LineReader {
                         }
                     }
                 }
-                (lg, pm, mg, None, t_len)
+                (lg, pm, mg, None, Some(raw), t_len)
             };
 
-            let raw_full = if self.head.is_none() { Some(&outs[0]) } else { None };
             let mut b_out = Vec::with_capacity(ids.len());
             for (k, &i) in ids.iter().enumerate() {
                 let n = ((widths[i] * t_len + w - 1) / w + 1).min(t_len);
@@ -1059,7 +1075,7 @@ impl LineReader {
                             };
                         }
                         Some(tk)
-                    } else if let Some(raw) = raw_full {
+                    } else if let Some(ref raw) = raw_full {
                         let nc = raw.shape[1] as usize;
                         let mut tk: Vec<TopKItem> = t_bests
                             .iter()
@@ -1133,6 +1149,27 @@ pub struct LineChecker {
 }
 
 impl LineChecker {
+    pub fn filter(text: &str, cf: f32, p_text: f32, has_unk: bool, drop: f32, drop_conf: f32, strict_short: bool) -> bool {
+        let t = text.trim();
+        let n = t.chars().count();
+        let p_bg = 1.0 - p_text;
+        if p_bg >= drop && cf < drop_conf {
+            return false;
+        }
+        if strict_short {
+            if p_bg >= 0.62 && n <= 2 && cf < 0.85 {
+                return false;
+            }
+            if n <= 2 && (has_unk || t.contains('□') || t.contains('■')) && cf < 0.50 && p_text < 0.72 {
+                return false;
+            }
+            if n <= 2 && cf < 0.28 && p_text < 0.60 {
+                return false;
+            }
+        }
+        true
+    }
+
     #[allow(dead_code)]
     pub fn check(&self, crops: &[GrayImage]) -> Result<(Vec<[f32; 3]>, Vec<[f32; 4]>), String> {
         let (p, ex, _) = self.check_with_icons(crops)?;
@@ -1264,7 +1301,7 @@ pub enum IconResolveResult {
     },
 }
 
-fn is_icon_shape_alias(c: char) -> bool {
+pub(crate) fn is_icon_shape_alias(c: char) -> bool {
     matches!(
         c,
         '○' | '●' | '◎' | '△' | '▲' | '▽' | '▼' | '◇' | '◆' | '☆' | '★' | 'O' | '口' | 'ロ' | '図' | '回' | '田' | '凹' | '凸'
@@ -1363,6 +1400,12 @@ pub fn extract_icon_spans_shifted(crop_img: &GrayImage, icon_prob: &[f32], px_sh
     spans
 }
 
+/// Returns true if character `i0` has an immediate ASCII alphanumeric or `punct` neighbor.
+fn has_ascii_neighbor(chars: &[char], i0: usize, punct: &str) -> bool {
+    let is_adj = |c: char| c.is_ascii() && (c.is_ascii_alphanumeric() || punct.contains(c));
+    (i0 > 0 && is_adj(chars[i0 - 1])) || (i0 + 1 < chars.len() && is_adj(chars[i0 + 1]))
+}
+
 pub fn resolve_icon_line(
     text: &str,
     raw_ids: &[usize],
@@ -1372,43 +1415,34 @@ pub fn resolve_icon_line(
     is_hand: bool,
     chk: Option<&LineChecker>,
 ) -> IconResolveResult {
-    if is_hand {
-        if !text.contains('□') {
-            return IconResolveResult::Line {
-                text: text.to_string(),
-                has_unknown: false,
-                unknown_spans: Vec::new(),
-            };
-        }
-        let mut final_text = String::with_capacity(text.len());
-        let mut unknown_spans = Vec::new();
-        let mut prev_unk = false;
-        let mut out_idx = 0usize;
-        for ch in text.chars() {
-            if ch == '□' {
-                if prev_unk {
-                    continue;
-                }
-                final_text.push('■');
-                unknown_spans.push([out_idx, out_idx + 1]);
-                prev_unk = true;
-            } else {
-                final_text.push(ch);
-                prev_unk = false;
+    let mut weak_owned: Option<String> = None;
+    if !text.is_empty()
+        && !icon_prob.is_empty()
+        && !raw_ids.is_empty()
+        && raw_ids.len() == raw_probs.len()
+        && raw_probs.iter().copied().fold(1.0f32, f32::min) < 0.20
+    {
+        let chs: Vec<char> = text.chars().collect();
+        if let Some(ps) = decoded_char_probs(raw_ids, raw_probs, chs.len()) {
+            let trigger = (ps.len() == 1 && ps[0] < 0.10)
+                || (ps[0] >= 0.80 && *ps.last().unwrap() >= 0.80 && ps.iter().all(|&p| p < 0.20 || p >= 0.80));
+            if trigger {
+                weak_owned = Some(
+                    chs.into_iter()
+                        .zip(ps)
+                        .map(|(ch, p)| if p < 0.20 && !ch.is_whitespace() { '□' } else { ch })
+                        .collect(),
+                );
             }
-            out_idx += 1;
         }
-        let has_unknown = !unknown_spans.is_empty();
-        return IconResolveResult::Line {
-            text: final_text,
-            has_unknown,
-            unknown_spans,
-        };
     }
+    let text = weak_owned.as_deref().unwrap_or(text);
+    let t_strip = text.trim();
+    let t_strip_chars = t_strip.chars().count();
 
     let mut used_phase_shift = false;
     let mut raw_spans = extract_icon_spans_shifted(crop_img, icon_prob, 0);
-    if raw_spans.is_empty() && crop_img.w > 0 && crop_img.h == 32 && !icon_prob.is_empty() {
+    if !is_hand && raw_spans.is_empty() && crop_img.w > 0 && crop_img.h == 32 && !icon_prob.is_empty() {
         if let Some(c_chk) = chk {
             let mx0 = icon_prob.iter().copied().fold(0.0f32, f32::max);
             if (0.42..0.80).contains(&mx0) {
@@ -1502,9 +1536,30 @@ pub fn resolve_icon_line(
 
     let non_ws_cnt = t_chars.iter().filter(|&&ch| !ch.is_whitespace() && ch != '□').count();
     let ov_pad: f32 = if non_ws_cnt == 1 && crop_img.w <= 68 { 10.0 } else { 3.0 };
+    let real_cxs: Vec<f32> = t_chars
+        .iter()
+        .zip(cxs.iter())
+        .filter_map(|(&ch, &cx)| if !ch.is_whitespace() && ch != '□' { Some(cx) } else { None })
+        .collect();
+    let med_cw = if real_cxs.len() >= 2 {
+        let diffs: Vec<f32> = real_cxs
+            .windows(2)
+            .filter_map(|win| if win[1] > win[0] { Some(win[1] - win[0]) } else { None })
+            .collect();
+        if !diffs.is_empty() {
+            median_f32(&diffs)
+        } else {
+            w / (t_chars.len().max(1) as f32)
+        }
+    } else {
+        w / (t_chars.len().max(1) as f32)
+    };
 
     let mut spans: Vec<(usize, usize, f32)> = Vec::with_capacity(raw_spans.len());
     for (px0, px1, pk, mn) in raw_spans {
+        if is_hand && t_strip_chars >= 3 && (pk < 0.97 || mn < 0.90) {
+            continue;
+        }
         let w_sp = px1.saturating_sub(px0);
         let ov_idx: Vec<usize> = t_chars
             .iter()
@@ -1551,6 +1606,16 @@ pub fn resolve_icon_line(
         for &i0 in &ov_idx {
             let ch0 = t_chars[i0];
             if ch0.is_ascii() && (ch0.is_ascii_alphanumeric() || matches!(ch0, '+' | '-' | '.' | ',')) && !matches!(ch0, '0' | 'O') {
+                if ov_idx.len() == 1
+                    && (non_ws_cnt >= 2 || !ch0.is_ascii_digit())
+                    && !has_ascii_neighbor(&t_chars, i0, "-_.,")
+                    && cprobs[i0] < 0.50
+                    && w_sp >= 16
+                    && pk >= 0.96
+                    && mn >= 0.90
+                {
+                    continue;
+                }
                 all_ok = false;
                 break;
             }
@@ -1566,39 +1631,56 @@ pub fn resolve_icon_line(
                 all_ok = false;
                 break;
             }
-            if cprobs[i0] < 0.86 {
-                continue;
-            }
-            if w_sp >= 16 && (is_icon_shape_alias(ch0) || ch0 == '0') {
-                if is_icon_enclosed_kanji(ch0) && has_num_prefix {
-                    all_ok = false;
-                    break;
+            if is_icon_shape_alias(ch0) {
+                if cprobs[i0] < 0.84 {
+                    continue;
                 }
-                let (req_pk, req_mn) = if is_icon_enclosed_kanji(ch0) {
-                    (0.94f32, 0.84f32)
-                } else {
-                    (0.92f32, 0.82f32)
-                };
-                if pk >= req_pk && mn >= req_mn {
-                    if ch0 == 'O' || ch0 == '0' {
-                        let adj_l = i0 > 0 && (t_chars[i0 - 1].is_ascii_alphanumeric() || matches!(t_chars[i0 - 1], '-' | '_'));
-                        let adj_r = i0 + 1 < t_chars.len() && (t_chars[i0 + 1].is_ascii_alphanumeric() || matches!(t_chars[i0 + 1], '-' | '_'));
-                        if adj_l || adj_r {
+                if w_sp >= 16 {
+                    if is_icon_enclosed_kanji(ch0) && has_num_prefix {
+                        all_ok = false;
+                        break;
+                    }
+                    let (req_pk, req_mn) = if is_icon_enclosed_kanji(ch0) {
+                        (0.94f32, 0.84f32)
+                    } else {
+                        (0.92f32, 0.82f32)
+                    };
+                    if pk >= req_pk && mn >= req_mn {
+                        if ch0 == 'O' && has_ascii_neighbor(&t_chars, i0, "-_") {
                             all_ok = false;
                             break;
                         }
+                        continue;
                     }
+                }
+                all_ok = false;
+                break;
+            }
+            if ch0 == '0' {
+                if non_ws_cnt == 1 && cprobs[i0] < 0.78 && w_sp >= 16 && pk >= 0.88 && mn >= 0.78 {
                     continue;
                 }
+                if cprobs[i0] < 0.84
+                    && w_sp >= 16
+                    && pk >= 0.92
+                    && mn >= 0.82
+                    && !has_ascii_neighbor(&t_chars, i0, "-_")
+                {
+                    continue;
+                }
+                all_ok = false;
+                break;
             }
-            if non_ws_cnt == 1 && ch0 == '0' && w_sp >= 16 && pk >= 0.88 && mn >= 0.78 {
+            if cprobs[i0] < 0.84 {
                 continue;
             }
             if ov_idx.len() == 1
                 && w_sp >= 16
                 && !ch0.is_ascii()
                 && !has_num_prefix
-                && ((pk >= 0.94 && mn >= 0.82) || (used_phase_shift && pk >= 0.88 && mn >= 0.75))
+                && (w_sp as f32) > 1.85 * med_cw
+                && pk >= 0.985
+                && mn >= 0.93
             {
                 continue;
             }
@@ -1628,16 +1710,35 @@ pub fn resolve_icon_line(
             let span_sum: usize = spans.iter().map(|&(px0, px1, _)| px1.saturating_sub(px0)).sum();
             let span_cov = (span_sum as f32) / w.max(1.0);
             let max_pk = spans.iter().map(|s| s.2).fold(0.0f32, f32::max);
-            let t_str = text.trim();
-            let is_rule_punct = !t_str.is_empty()
-                && t_str.chars().all(|c| matches!(c, '-' | 'ー' | '―' | '─' | '━' | '_' | '=' | '~' | '〜' | '・' | '.'));
-            let is_ascii_alnum_tok = !t_str.is_empty()
-                && t_str
+            let is_rule_punct = !t_strip.is_empty()
+                && t_strip.chars().all(|c| matches!(c, '-' | 'ー' | '―' | '─' | '━' | '_' | '=' | '~' | '〜' | '・' | '.'));
+            let mut is_ascii_alnum_tok = !t_strip.is_empty()
+                && t_strip
                     .chars()
                     .all(|c| c.is_ascii() && (c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ',')))
-                && t_str != "0"
-                && t_str != "O";
-            if max_pk >= 0.84 && span_cov >= 0.32 && !is_rule_punct && !is_ascii_alnum_tok {
+                && t_strip != "0"
+                && t_strip != "O";
+            if is_ascii_alnum_tok && t_strip_chars == 1 && max_pk >= 0.96 {
+                let mut max_cp = f32::NEG_INFINITY;
+                let mut any_cp = false;
+                for (&ch, &cp) in t_chars.iter().zip(cprobs.iter()) {
+                    if !ch.is_whitespace() && ch != '□' {
+                        max_cp = max_cp.max(cp);
+                        any_cp = true;
+                    }
+                }
+                if any_cp && max_cp < 0.50 {
+                    is_ascii_alnum_tok = false;
+                }
+            }
+            let req_pk_only = if is_hand { 0.88 } else { 0.84 };
+            let req_cov_only = if is_hand { 0.38 } else { 0.32 };
+            if !(is_hand && t_strip_chars >= 3)
+                && max_pk >= req_pk_only
+                && span_cov >= req_cov_only
+                && !is_rule_punct
+                && !is_ascii_alnum_tok
+            {
                 return IconResolveResult::IconOnly { p_icon: max_pk };
             }
             if !text.contains('□') {
@@ -2208,7 +2309,7 @@ fn is_single_i_insertion(shorter: &[char], longer: &[char]) -> bool {
     left_up || right_up
 }
 
-fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
+pub(crate) fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: usize) -> Option<Vec<f32>> {
     let mut out = Vec::with_capacity(n_chars);
     let mut prev = 0usize;
     let mut cur_p = 0.0f32;
@@ -2301,4 +2402,123 @@ pub fn accept_fp32_second(
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_dark_box_crop(w: usize, h: usize, x0: usize, x1: usize) -> GrayImage {
+        let mut g = GrayImage::new(w, h, 250);
+        for y in 4..(h - 4) {
+            for x in x0..x1.min(w) {
+                g.data[y * w + x] = 20;
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn test_line_checker_filter_rules() {
+        assert!(!LineChecker::filter("■m", 0.43, 0.12, true, 0.9, 0.7, true));
+        assert!(!LineChecker::filter("■", 0.45, 0.70, true, 0.9, 0.7, true));
+        assert!(LineChecker::filter("■", 0.65, 0.80, true, 0.9, 0.7, true));
+        assert!(!LineChecker::filter("ab", 0.25, 0.55, false, 0.9, 0.7, true));
+        assert!(LineChecker::filter("高", 0.95, 0.99, false, 0.9, 0.7, true));
+        assert!(LineChecker::filter("ab", 0.75, 0.30, false, 0.9, 0.7, false));
+    }
+
+    #[test]
+    fn test_resolve_icon_line_is_hand_standalone_and_high_conf_protection() {
+        // Standalone gear icon misclassified as is_hand=true and decoded as "※"
+        let crop = make_dark_box_crop(44, 32, 8, 36);
+        let icon_p = vec![0.95f32; 11];
+        let raw_ids = vec![0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0];
+        let raw_probs = vec![0.99, 0.99, 0.99, 0.99, 0.99, 0.80, 0.78, 0.99, 0.99, 0.99, 0.99];
+        match resolve_icon_line("※", &raw_ids, &raw_probs, &crop, &icon_p, true, None) {
+            IconResolveResult::IconOnly { p_icon } => assert!(p_icon >= 0.94),
+            _ => panic!("Expected IconOnly for standalone icon even when is_hand=true"),
+        }
+
+        // High-confidence "恒" inside normal text line must NOT be overwritten to "■"
+        let crop_txt = make_dark_box_crop(80, 32, 52, 76);
+        let mut icon_txt = vec![0.1f32; 20];
+        for v in &mut icon_txt[13..19] {
+            *v = 0.95;
+        }
+        let raw_ids_t = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0];
+        let raw_probs_t = vec![0.99, 0.98, 0.97, 0.99, 0.99, 0.96, 0.99, 0.96, 0.95, 0.99];
+        match resolve_icon_line("池田恒", &raw_ids_t, &raw_probs_t, &crop_txt, &icon_txt, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "池田恒");
+                assert!(!has_unknown);
+            }
+            _ => panic!("Expected high-conf 池田恒 to be preserved"),
+        }
+
+        // U3_trail_bell: trailing icon misdecoded as low-conf ASCII 'A' after CJK char -> replaced with ■
+        let crop_u3 = make_dark_box_crop(100, 32, 74, 98);
+        let mut icon_u3 = vec![0.05f32; 25];
+        for v in &mut icon_u3[18..25] {
+            *v = 0.99;
+        }
+        // 5 characters: '添', '付', '参', '照', 'A'
+        let raw_ids_u3 = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut raw_probs_u3 = vec![0.99f32; 25];
+        // Map last char directly over icon span using equal-length tokens
+        let raw_ids_u3_eq = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0];
+        let _ = raw_ids_u3;
+        raw_probs_u3[20] = 0.397;
+        raw_probs_u3[21] = 0.397;
+        raw_probs_u3[22] = 0.397;
+        match resolve_icon_line("添付参照A", &raw_ids_u3_eq, &raw_probs_u3, &crop_u3, &icon_u3, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "添付参照■");
+                assert!(has_unknown);
+            }
+            _ => panic!("Expected 添付参照A with low-conf A to become 添付参照■"),
+        }
+
+        // ASCII-flanked low-conf 'A' ("CTL-0A", "添付参照1A", "添付参照-A") must be preserved
+        let raw_ids_fl = vec![0, 1, 1, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 5, 5, 0, 0, 0, 0, 0, 6, 6, 6, 0, 0];
+        let mut raw_probs_fl = vec![0.99f32; 25];
+        raw_probs_fl[20] = 0.35;
+        raw_probs_fl[21] = 0.35;
+        raw_probs_fl[22] = 0.35;
+        for flanked in ["添付参照1A", "添付参照-A", "CTL-0A"] {
+            match resolve_icon_line(flanked, &raw_ids_fl, &raw_probs_fl, &crop_u3, &icon_u3, false, None) {
+                IconResolveResult::Line { text, has_unknown, .. } => {
+                    assert_eq!(text, flanked);
+                    assert!(!has_unknown);
+                }
+                _ => panic!("Expected flanked {flanked} to be preserved"),
+            }
+        }
+
+        // Standalone single low-conf non-digit 'A' (< 0.50, pk >= 0.96) -> IconOnly;
+        // standalone high-conf 'A' (0.92) or low-conf digit '9' (0.30) -> preserved.
+        let crop_s1 = make_dark_box_crop(40, 32, 8, 36);
+        let icon_s1 = vec![0.98f32; 10];
+        let raw_ids_s1 = vec![0, 0, 0, 1, 1, 1, 0, 0, 0, 0];
+        let raw_probs_lo = vec![0.99, 0.99, 0.99, 0.38, 0.38, 0.38, 0.99, 0.99, 0.99, 0.99];
+        match resolve_icon_line("A", &raw_ids_s1, &raw_probs_lo, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::IconOnly { p_icon } => assert!(p_icon >= 0.96),
+            _ => panic!("Expected standalone low-conf 'A' to become IconOnly"),
+        }
+        match resolve_icon_line("9", &raw_ids_s1, &raw_probs_lo, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "9");
+                assert!(!has_unknown);
+            }
+            _ => panic!("Expected standalone low-conf digit '9' to be preserved"),
+        }
+        let raw_probs_hi = vec![0.99, 0.99, 0.99, 0.92, 0.92, 0.92, 0.99, 0.99, 0.99, 0.99];
+        match resolve_icon_line("A", &raw_ids_s1, &raw_probs_hi, &crop_s1, &icon_s1, false, None) {
+            IconResolveResult::Line { text, has_unknown, .. } => {
+                assert_eq!(text, "A");
+                assert!(!has_unknown);
+            }
+            _ => panic!("Expected standalone high-conf 'A' to be preserved"),
+        }
+    }
 }
