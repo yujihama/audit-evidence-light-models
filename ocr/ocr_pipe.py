@@ -2406,7 +2406,14 @@ class LineReader:
                         topks[i] = None
             return st_act, st_tot
         if exec_pool is not None and len(buckets) > 1:
-            stats_b = list(exec_pool.map(one, buckets))
+            # 同時実行数を指定スレッド数(nw_eff)に抑える: 処理量の多い順に最も空いている組へ割り当て(LPT)、各組は直列に実行する。
+            # プールの空きワーカー数だけ同時に走ると、指定より多くのコアを使い、押印・補完の並行処理と取り合いになる。
+            n_grp = min(nw_eff, len(buckets)); groups = [[] for _ in range(n_grp)]; loads = [0] * n_grp
+            for bk in buckets:
+                gi = loads.index(min(loads)); groups[gi].append(bk); loads[gi] += len(bk[0]) * bk[1]
+            run_g = lambda grp: [one(bk) for bk in grp]
+            futs = [exec_pool.submit(run_g, grp) for grp in groups[1:]]
+            stats_b = run_g(groups[0]) + [st for f in futs for st in f.result()]
         else:
             stats_b = [one(b) for b in buckets]
         for sa, st in stats_b:

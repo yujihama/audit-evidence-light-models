@@ -137,6 +137,14 @@ pub fn load_profile(ocr_dir: &Path, name: &str) -> Result<Profile, String> {
             }
         }
     }
+    // OCR_FULL_INT8=1: commercial の主認識を全段 INT8 版(read.models.main_int8)に切り替える(既定は切り替えない)。
+    if std::env::var("OCR_FULL_INT8").as_deref() == Ok("1") && merged.get("name").and_then(|v| v.as_str()) == Some("commercial") {
+        if let Some(models) = merged.get_mut("read").and_then(|v| v.get_mut("models")).and_then(|v| v.as_object_mut()) {
+            if let Some(full) = models.get("main_int8").filter(|v| v.is_string()).cloned() {
+                models.insert("main".into(), full);
+            }
+        }
+    }
     serde_json::from_value(merged).map_err(|e| format!("Failed to decode profile {name}: {e}"))
 }
 

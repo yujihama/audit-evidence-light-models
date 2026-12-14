@@ -241,6 +241,16 @@ def main():
         ms_lt_k = int(round((time.perf_counter() - t0) * 1000.0))
         del rd_lt
 
+    # 全段 INT8 版の主認識(OCR_FULL_INT8=1 で使う任意モデル)。i8 と比べて、この CPU での短縮幅を見る
+    ms_fi8_k = -1
+    if os.path.isfile("models/g4_clean_qat_int8_full/line_body.onnx"):
+        rd_fi8 = ocr_pipe.LineReader("models/g4_clean_qat_int8_full/line_body.onnx", det_th)
+        _ = rd_fi8.run(syn_crops[:2])
+        t0 = time.perf_counter()
+        _ = rd_fi8.run(syn_crops)
+        ms_fi8_k = int(round((time.perf_counter() - t0) * 1000.0))
+        del rd_fi8
+
     syn_page = np.full((1280, 896), 245, np.uint8)
     _ = ocr_def.det._one(syn_page[:256, :256])
     t0 = time.perf_counter()
@@ -259,15 +269,23 @@ def main():
     if im_ref is None:
         im_ref = warm
 
-    def _run_e2e(ocr_obj, seal_obj, im, do_seal=True, reps=2):
+    cpu_ms = {}
+
+    def _run_e2e(ocr_obj, seal_obj, im, do_seal=True, reps=2, tag=None):
         best = 1e9
+        best_cpu = 1e9
         for _ in range(reps):
+            c_s = time.process_time()
             t_s = time.perf_counter()
             run_ocr_and_tables(im, ocr_obj, tf=None, sealp=seal_obj, do_seal=do_seal, do_table=False)
             best = min(best, (time.perf_counter() - t_s) * 1000.0)
+            best_cpu = min(best_cpu, (time.process_time() - c_s) * 1000.0)
+        if tag:
+            cpu_ms[tag] = int(round(best_cpu))
         return int(round(best))
 
-    ms_def = _run_e2e(ocr_def, seal_def, im_ref, do_seal=True)
+    # cpu = 全スレッド合計の CPU 時間(ms)、avg = 平均使用コア数。def(経過時間)だけでは並列化で隠れる計算量を見る
+    ms_def = _run_e2e(ocr_def, seal_def, im_ref, do_seal=True, reps=3, tag="def")
     ms_noseal = _run_e2e(ocr_def, seal_def, im_ref, do_seal=False)
 
     im_216 = cv2.resize(
@@ -355,8 +373,9 @@ def main():
     os_short = {"Windows": "Win", "Linux": "Linux", "Darwin": "Mac"}.get(platform.system(), platform.system())
     q_part = f",q={cg_q}" if cg_q is not None else ""
     print(f"ENV : {os_short} {cpu_short} | {phys}p/{logical}l(raw={raw_cpus}{q_part}) {isa} | ort={ort.__version__} cv={cv2.__version__}")
-    print(f"KERN: i8={ms_i8} f32={ms_f32} lite={ms_lt_k} det={ms_det_k} s1={ms_s1_k} (ms,th={det_th},par={int(sub_par)})")
-    print(f"MODE: def={ms_def} ser={ms_ser} th1={ms_th1} noseal={ms_noseal} lite={ms_lite} p216={ms_216}")
+    print(f"KERN: i8={ms_i8} fi8={ms_fi8_k} f32={ms_f32} lite={ms_lt_k} det={ms_det_k} s1={ms_s1_k} (ms,th={det_th},par={int(sub_par)})")
+    cpu_def = cpu_ms.get("def", 0)
+    print(f"MODE: def={ms_def} cpu={cpu_def} avg={cpu_def / max(ms_def, 1):.1f}c ser={ms_ser} th1={ms_th1} noseal={ms_noseal} lite={ms_lite} p216={ms_216}")
     print(
         f"STG : v={int(round(stg['v']))} det={int(round(stg['det']))} crp={int(round(stg['crp']))} "
         f"chk={int(round(stg['chk']))} main={int(round(stg['main']))} rec={int(round(stg['rec']))} "
