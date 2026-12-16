@@ -11,6 +11,7 @@
     "vertical": "restack",
     "models": {
       "main": "models/g4_clean_qat_int8/line_body.onnx",
+      "main_int8": "models/g4_clean_qat_int8_full/line_body.onnx",
       "code": "models/code_clean/line_body.onnx",
       "rescore": "models/rescore_clean/rescore.onnx",
       "rescore_alpha": 0.1,
