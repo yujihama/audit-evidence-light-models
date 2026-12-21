@@ -1,0 +1,23 @@
+{
+  "reference_receipt": "3f163912b8b56274622a42e89e3b032717749b1887c96bc613482b266d22020c",
+  "source": {
+    "split": "cropvar",
+    "fields": 32864,
+    "features": "paired-visual-1",
+    "preprocess": "paper-light-v1",
+    "manifest": "bfa8fb2610edb2601be8bd4de66fc70b9c107af39554476ac2e1306b0b7bf8e5",
+    "truth": "7aac2fd79e60bddf01ae46ecf9d072dcd95ec32c6c43020d0c8e0a4435dfb075",
+    "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+    "seed": 338103449,
+    "fonts": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+    "templates": [
+      "T00",
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05"
+    ],
+    "erased": 724
+  }
+}

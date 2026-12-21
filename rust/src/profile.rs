@@ -24,6 +24,8 @@ pub struct ReadCfg {
     pub models: HashMap<String, Value>,
     #[serde(default = "default_alpha")]
     pub rescore_alpha: f32,
+    #[serde(default = "one_f32")]
+    pub ctc_temp: f32,
 }
 
 impl ReadCfg {
@@ -130,18 +132,21 @@ pub fn load_profile(ocr_dir: &Path, name: &str) -> Result<Profile, String> {
     }
     if let Some(obj) = merged.as_object_mut() {
         if let Some(rm) = obj.get("read").and_then(|v| v.get("models")).cloned() {
-            if let Some(ra) = rm.get("rescore_alpha").cloned() {
-                if let Some(robj) = obj.get_mut("read").and_then(|v| v.as_object_mut()) {
-                    robj.entry("rescore_alpha").or_insert(ra);
+            for key in ["rescore_alpha", "ctc_temp"] {
+                if let (Some(value), Some(robj)) = (rm.get(key), obj.get_mut("read").and_then(|v| v.as_object_mut())) {
+                    robj.insert(key.to_owned(), value.clone());
                 }
             }
         }
     }
-    // OCR_FULL_INT8=1: commercial の主認識を全段 INT8 版(read.models.main_int8)に切り替える(既定は切り替えない)。
+    // OCR_FULL_INT8=1: commercial の主認識・補完認識を全段 INT8 版(read.models.main_int8 / second_int8)に切り替える(既定は切り替えない)。
     if std::env::var("OCR_FULL_INT8").as_deref() == Ok("1") && merged.get("name").and_then(|v| v.as_str()) == Some("commercial") {
         if let Some(models) = merged.get_mut("read").and_then(|v| v.get_mut("models")).and_then(|v| v.as_object_mut()) {
             if let Some(full) = models.get("main_int8").filter(|v| v.is_string()).cloned() {
                 models.insert("main".into(), full);
+            }
+            if let Some(sec_full) = models.get("second_int8").filter(|v| v.is_string()).cloned() {
+                models.insert("second".into(), sec_full);
             }
         }
     }

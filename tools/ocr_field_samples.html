@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>監査OCR　画像と読取結果の見比べ</title>
+<style>
+:root{--ink:#142c38;--line:#d2dee3;--dim:#465e68;--up:#056754;--down:#ab3127}
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f5;color:var(--ink);font:16px/1.65 system-ui,"Yu Gothic UI",sans-serif}
+main{max-width:1150px;margin:auto;padding:30px 4% 68px}
+h1{line-height:1.25;font-size:clamp(24px,4vw,34px);letter-spacing:.02em;margin:7px 0 14px}
+p{margin:9px 0}
+small,.muted{color:var(--dim);font-size:14px}
+small{font-weight:650;letter-spacing:.08em}
+fieldset,select{border:1px solid var(--line);border-radius:7px}
+fieldset{display:flex;align-items:center;flex-wrap:wrap;gap:12px;background:white;padding:15px;margin:20px 0 0}
+label{font-size:14px;font-weight:600}
+select{display:block;margin-top:3px;color:var(--ink);background:#f5f9fa;font:inherit;font-size:16px;padding:7px 31px 7px 10px;max-width:100%}
+input{accent-color:var(--up);margin-right:8px}
+.result{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(405px,100%),1fr));gap:16px;margin-top:17px}
+article{min-width:0;overflow:hidden;background:#fff;border:1px solid var(--line);border-radius:10px;padding:17px}
+article header{display:flex;flex-flow:row wrap;gap:7px 12px;align-items:baseline;margin-bottom:12px}
+h2{font-size:17px;margin:0}
+figure{display:grid;place-items:center;margin:0 0 12px;padding:12px 6px;background:#f5f6f2;min-height:86px;border:1px solid #e3e5df}
+img{display:block;width:100%;max-height:139px;object-fit:contain}
+dl{display:grid;grid-template-columns:6em 1fr;gap:5px 10px;margin:0}
+dt{font-size:14px;align-self:center;color:var(--dim);font-weight:600}
+dd{margin:0;overflow-wrap:anywhere;font-size:18px;font-weight:600;white-space:pre-wrap;letter-spacing:.025em;font-variant-numeric:tabular-nums}
+dd.ref{font-weight:700}
+.good{color:var(--up)}.bad{color:var(--down)}
+.label{padding:2px 9px;background:#f0f5f7;border-radius:5px;font-size:14px;font-weight:600}
+.fix{color:var(--up);background:#e6f5ec}.damage{color:var(--down);background:#fff0ea}
+.id{font:13px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--dim)}
+.detail{border-top:1px solid var(--line);padding-top:9px;margin-top:12px}
+#count{font-weight:650}
+#desc{padding:14px 3px 0}
+details{border-top:1px solid var(--line);padding:12px 0;margin-top:22px}
+summary{font-weight:650;cursor:pointer}
+:focus-visible{outline:3px solid #2160a3;outline-offset:2px}
+@media(max-width:480px){main{padding:20px 13px}article{padding:13px}fieldset{padding:12px}dl{grid-template-columns:5em 1fr}dd{font-size:17px}}
+@media print{fieldset{display:none}article{break-inside:avoid}.result{display:block}article{margin-bottom:10px}}
+</style>
+</head>
+<body>
+<main>
+<small>監査OCR　／　独立評価の標本</small>
+<h1>画像と読取結果を見比べる</h1>
+<p>全て新しく作った合成原稿です。改善と悪化の両方から、印刷条件別に最大3例ずつ選びました。表示件数の割合から全体の正解率は推定できません。</p>
+<fieldset aria-label="表示する標本">
+<label>対象<select id="section"></select></label>
+<label>判定<select id="kind"></select></label>
+<label>画像条件<select id="mode"></select></label>
+<label><input type="checkbox" id="answers" checked>正解と判定を表示</label>
+</fieldset>
+<div id="desc"></div>
+<div id="count" role="status"></div>
+<div class="result" id="result"></div>
+<noscript>このファイルは端末内でJavaScriptを使って表示します。</noscript>
+<details><summary>標本を選んだ方法</summary>
+<p id="method"></p>
+<p>英数字欄は台帳の座標で切り出した原画像です。和文行は認識用に大きさをそろえた画像です。追加の4書体は認識前の切り抜きです。表示に合わせて拡大縮小しています。</p>
+<p>「改善」は誤りから正解になった欄、「悪化」は正解から誤りになった欄です。どちらも誤りの場合は、異なる誤答も含みます。候補を自動転記できるとは限りません。</p>
+</details>
+</main>
+<script type="application/json" id="store">__SAMPLES__</script>
+<script>
+"use strict";
+const get=id=>document.getElementById(id);
+const {data,groups,seed,limit,extra}=JSON.parse(get("store").textContent);
+const result=get("result"),section=get("section"),mode=get("mode"),kind=get("kind"),answers=get("answers");
+const modeNames={native:"原稿",tilted:"傾斜",thermal:"感熱印刷",wire:"低解像度",recopy:"再複写",uneven:"照明むら",clean:"鮮明",phone:"撮影",fax:"FAX",reprint:"再複写"};
+const segments={
+ "字形の再読":{labels:["再読前","再読後"],desc:"開発用の帳票で選んだ英数字の字形再読器が、候補を変更した欄から選びました。初回の合成印字版と比べます。どちらも人が照合する候補です。"},
+ "和文行":{labels:["従来の和文","合成印字版"],desc:"従来の和文読取器の初回と、合成印字版の限定再読後を、空白も含めて文字列で比較します。文字のある行だけを対象にしています。"},
+ "英数字欄":{labels:["従来の候補","追加学習後"],desc:"ページ認識と欄の読取器を併用したINT8構成です。全半角などをNFKCで統一し、空白を除いて照合します。読みの下には従来と追加学習後の監査判定を順に表示します。"},
+ "追加の4書体":{labels:["合成印字版","追加候補"],desc:extra?"合成印字版と開発時に選定した "+extra.chosen+" の限定再読後を比較します。"+(extra.eligible?"この候補は採用条件を満たしました。":"この候補は採用条件を満たしていません。"):""}
+};
+function node(tag,value,cls){
+ const el=document.createElement(tag);
+ if(value!=null)el.textContent=value;
+ if(cls)el.className=cls;
+ return el;
+}
+function options(sel,items){
+ const old=sel.value;
+ sel.replaceChildren();
+ for(const [key,value] of items){
+  const opt=node("option",value);opt.value=key;sel.append(opt);
+ }
+ if(items.some(i=>i[0]===old))sel.value=old;
+}
+options(section,Object.keys(segments).filter(k=>data.some(r=>r.section===k)).map(k=>[k,k]));
+options(kind,[["","全て"],...Object.entries(groups)]);
+get("method").textContent="対象、画像条件、判定に分け、各組で原稿が重複しないようにしました。固定値 "+seed+"、対象、識別番号からSHA-256を計算し、小さい順に最大"+limit+"例を選びました。見出しに示す母数はこの3項目の組み合わせに該当した全件です。";
+function render(){
+ const group=segments[section.value],reveal=answers.checked;
+ const rows=data.filter(r=>r.section===section.value&&(!kind.value||r.key===kind.value)&&(!mode.value||r.mode===mode.value));
+ get("count").textContent="表示中　"+rows.length+" 件";
+ get("desc").textContent=group.desc;
+ const cards=document.createDocumentFragment();
+ for(const r of rows){
+  const card=node("article"),h=node("header");
+  h.append(node("h2",modeNames[r.mode]||r.mode));
+  if(reveal)h.append(node("span",groups[r.key],"label "+r.key),node("span","該当 "+r.size.toLocaleString("ja-JP")+" 件","muted"));
+  const fig=node("figure"),img=node("img");
+  img.src="data:image/png;base64,"+r.image;img.alt="合成印字 "+r.ref;img.loading="lazy";fig.append(img);
+  const dl=node("dl");
+  if(reveal)dl.append(node("dt","正解"),node("dd",r.truth||"（空欄）","ref"));
+  const normalize=s=>r.section==="英数字欄"?s.normalize("NFKC").replace(/\s/gu,""):s;
+  for(let i=0;i<2;i++){
+   const value=r.values[i];
+   const hit=normalize(value)===normalize(r.truth);
+   const mark=reveal?(hit?" ○":" ×"):"";
+   dl.append(node("dt",group.labels[i]+mark),node("dd",value||"（出力なし）",reveal?(hit?"good":"bad"):""));
+  }
+  card.append(h,fig,dl,node("div",r.detail,"detail muted"),node("div",r.ref,"id"));
+  cards.append(card);
+ }
+ if(!rows.length)cards.append(node("p","該当する標本はありません。"));
+ result.replaceChildren(cards);
+}
+function changeSection(){
+ options(mode,[["","全て"],...Array.from(new Set(data.filter(r=>r.section===section.value).map(r=>r.mode)),v=>[v,modeNames[v]||v])]);
+ render();
+}
+section.addEventListener("change",changeSection);
+for(const el of [kind,mode,answers])el.addEventListener("change",render);
+changeSection();
+</script>
+</body>
+</html>

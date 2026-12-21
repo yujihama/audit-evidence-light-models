@@ -1,0 +1,6947 @@
+{
+ "frozen": {
+  "utc": "2026-12-19T06:21:04.246012+00:00",
+  "state": {
+   "files": {
+    "field.onnx": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "fonts.json": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+    "grid.json": "7475d6196d24e8794cbaed1d7a091e831792f9026f684c7fc5704c1fba7dd50e",
+    "grid.onnx": "b280f39cacac37dbf00c4ddd043e06d0b004670da716cbbec2522a71f74a00f6",
+    "phase.json": "7a465674f75706f59f524956518de6d8d6c08327a759e397971338485db0ee5f",
+    "phase.onnx": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59",
+    "risk_commercial.json": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "risk_commercial_int8.json": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "stroke.json": "b1b6fab71596b96c68ab1de7dd1228aa28fc98a24214b862a04c6ef8a2498c87",
+    "stroke.onnx": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "train.json": "eb20766b476edf8b13042a9a2864a3bbe873a16e1aff990aa23f10220124129a"
+   },
+   "fonts": 30,
+   "fitted": {
+    "risk": {
+     "fields": 32864,
+     "manifest_sha256": "9dbaa8afc8bf4626ce31fc3d5718747d2126875f4ba75dd7ae1b216ddd36c651",
+     "truth_sha256": "d81ec2c36773139098c8f4b9d601c73e3cc944a38c93e1b8b54d6daa626d74fc"
+    },
+    "calibrate": {
+     "fields": 9912,
+     "manifest_sha256": "29fc33f6659cbbeb7bb85030380c243b22bad0c62bc56518f0c6a28d518c9962",
+     "truth_sha256": "dcc382a431a72c2a34f510b17ea804b44dddbaeff391709ea5079075ec244d26"
+    },
+    "tune": {
+     "fields": 6392,
+     "manifest_sha256": "f4cef7bc5002b0f524f96aa3d72350e79cc99c5830e0af76170a9363cf65efcd",
+     "truth_sha256": "0ea8f63847e01193792c0b8b4084bf46c2fe3c8805fb834fdfa979ce5a9a3b04"
+    }
+   },
+   "corpus": {
+    "risk": {
+     "fields": 32864,
+     "manifest_sha256": "9dbaa8afc8bf4626ce31fc3d5718747d2126875f4ba75dd7ae1b216ddd36c651",
+     "truth_sha256": "d81ec2c36773139098c8f4b9d601c73e3cc944a38c93e1b8b54d6daa626d74fc",
+     "templates": [
+      "T00",
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05"
+     ],
+     "seed": 134807,
+     "pages": 896
+    },
+    "calibrate": {
+     "fields": 9912,
+     "manifest_sha256": "29fc33f6659cbbeb7bb85030380c243b22bad0c62bc56518f0c6a28d518c9962",
+     "truth_sha256": "dcc382a431a72c2a34f510b17ea804b44dddbaeff391709ea5079075ec244d26",
+     "templates": [
+      "T06",
+      "T07",
+      "T08"
+     ],
+     "seed": 419567,
+     "pages": 256
+    },
+    "tune": {
+     "fields": 6392,
+     "manifest_sha256": "f4cef7bc5002b0f524f96aa3d72350e79cc99c5830e0af76170a9363cf65efcd",
+     "truth_sha256": "0ea8f63847e01193792c0b8b4084bf46c2fe3c8805fb834fdfa979ce5a9a3b04",
+     "templates": [
+      "T09",
+      "T10",
+      "T11"
+     ],
+     "seed": 712339,
+     "pages": 160
+    },
+    "test": {
+     "fields": 12160,
+     "manifest_sha256": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+     "truth_sha256": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+     "templates": [
+      "T12",
+      "T13",
+      "T14",
+      "T15"
+     ],
+     "seed": 975157,
+     "pages": 320
+    },
+    "stress": {
+     "fields": 1280,
+     "manifest_sha256": "652060034da909f49a441f83a5f49eace2ee038558a7d9ed627d3c7db8c6f821",
+     "truth_sha256": "996c830c0d7a2363ff2a0f0972fd050a1f0a3e9ce7292b50c8f6961256a715c7",
+     "templates": [
+      "T16",
+      "T17",
+      "T18",
+      "T19"
+     ],
+     "seed": 712930,
+     "pages": 32
+    },
+    "novel": {
+     "fields": 2890,
+     "manifest_sha256": "994815490993decd1d17a5328fcd510d22910c70fa25d49957a4f03627734e64",
+     "truth_sha256": "cf348c2ca296a90a4d295e91bf664e65e9db6d3de104ccb19e27011fac4f8dc0",
+     "templates": [
+      "T20",
+      "T21"
+     ],
+     "seed": 196213,
+     "pages": 68
+    }
+   },
+   "rust_binary": "eaa67aa34470cafb33c772685cb1c265a0ad46fb7f12cc1ad6b00dacf11a6d95",
+   "verified_font_files": 30,
+   "versions": {
+    "python": "3.10.12",
+    "numpy": "2.2.6",
+    "onnxruntime": "1.23.2",
+    "opencv-python-headless": "5.1.0.95",
+    "pillow": "12.2.0",
+    "torch": "2.13.0+cu130",
+    "onnx": "1.23.2",
+    "fonttools": "4.65.0",
+    "rapidfuzz": "3.14.5",
+    "regex": "2026.7.19",
+    "pypdfium2": "5.15.2"
+   },
+   "affinity": [
+    0,
+    2,
+    4,
+    6
+   ],
+   "system": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+   "selection": "Fixed prior to evaluation. Do not fit on test, stress or novel.",
+   "objectives": {
+    "automatic_rate_min": 0.85,
+    "accepted_accuracy_min": 0.995,
+    "accepted_D_or_amount_max": 0
+   },
+   "code": {
+    "ocr/checks.py": "d70d00ee31f4dd30e258abed8af74826ace47c644147a18240e855b506603ff0",
+    "ocr/domain.py": "6c33c384910aa7f4ebd0bd55e1f3e243db9f4d71bf8cd08c157dd054c82d26a9",
+    "ocr/field_audit/__init__.py": "ce4067e6eaed50138c7dde0ce587e6a1c6b6e31925483107bc4a577e2e70be35",
+    "ocr/field_audit/__main__.py": "1bf0bc271c953d7fa9cb120b97ce6046fdd37470623f677f6d0553d1d7e90e93",
+    "ocr/field_audit/benchmark.py": "63382c14c021b39289f6133cec9444de741d1d2bfebb39a40d9ffc152c12d6d5",
+    "ocr/field_audit/collect.py": "b840e87c5d4fd2990d25a782a636c0f2a277020d67f794ad982fdadafff04af6",
+    "ocr/field_audit/compare.py": "8df58f597a3d34cb185850ce6c78f3fa6f036a6b89ecc4835771b2ab2609ffd6",
+    "ocr/field_audit/corpus.py": "7e4aece271c1fbed93f9b4aecaac56ae08b7c90733d35e8e8d4ec9da6ff7d11d",
+    "ocr/field_audit/decision.py": "3bd28ef599767f8ace94a347e77ab24cf081c658688d3111db7589deb89e0d88",
+    "ocr/field_audit/engine.py": "0536484067cde3f1645dbea46e91902f0cd5426b339a55dad64ca7a8d569b40b",
+    "ocr/field_audit/evaluate.py": "d86ceec6c4ff3c24d9d8aea24d544dbe616ba32ac41904f54796e84d9aaa775a",
+    "ocr/field_audit/evidence.py": "714b5f7e389306c4dd930ab76893097a5ee0d867e0f6a9d970301142e99e399c",
+    "ocr/field_audit/experiment.py": "f5893c1eb728108ef89d647ce4255748311885d5d0eb416fdef0947f6976dbc2",
+    "ocr/field_audit/fit.py": "e208dd865afd8bba6e5e54ee2d5fd1fae8cc047cdf4943f8a5e7ed7771654e01",
+    "ocr/field_audit/image.py": "35bcebdb95e760e7426bf13f8447588de218dd38354da3507056f7c08eac8e5a",
+    "ocr/field_audit/intervene.py": "95936214e59ab77ba37ad5bb3bf6b2b2862ce7a4c8ce640cff6123567a6efba8",
+    "ocr/field_audit/ledger.py": "1a42df59a92a915f3f6ec741e80de3c5413a3988e5fd7577f80c080166d41394",
+    "ocr/field_audit/observe.py": "cbaed0ecf3a21058e30d5b80e9a2f611ced3326c6b153e18a87a55fbfc71a5c6",
+    "ocr/field_audit/provenance.py": "5a9ec86e8caa470e6e329f8bc8d4920e65a9062a9409c590cca48913188a6554",
+    "ocr/field_audit/quantize.py": "6beb2ebbf835d1d74e2e4ebb1140afeb31b2a5feeacf3f64688e475ba0efd49d",
+    "ocr/field_audit/review.py": "f6d943de01c94ba5d67a0f53200a1f4ec9c9977c2896f73280d2d5a26bc9d264",
+    "ocr/field_audit/risk.py": "aa8f4d07f0798ee0d6131ecce1e7bb31d26e9ae576c711ebf214e061b8138be7",
+    "ocr/field_audit/stroke.py": "fb1d46646df84d4461800761ef31a9373dfbafbbcde2c49040eb5044b3c878dc",
+    "ocr/field_audit/synth.py": "727d83282de492d07a9d20146acbc6b77c941189141ef30bb414f9d5695293c7",
+    "ocr/field_audit/train.py": "5542260c9cc0bc7e1c7017587d839b40cc5b66858e82adaf9fda2a6a3983ab21",
+    "ocr/field_audit/train_grid.py": "82c1b327df8dae66312a80435476d8d3ab47685cf38f0a784d978e0910ebc697",
+    "ocr/field_audit/train_stroke.py": "02e608d983840dd72261e5f2d6ab6bcc101fc4341f042a38c6c714cb8b1b5b2d",
+    "ocr/field_audit/verify.py": "eb2152bbd908b877be53c78dd7dda26abae63f1140fdda03a21b5b120cedecbd",
+    "ocr/field_audit/vision.py": "71f3d8d9da8a765ed9c42a62b475423c741fb550ef09f859b5a5a62a320d7f92",
+    "ocr/ocr_pipe.py": "71ea5451250e014255c44a56aea8c3258f6ab01500b4b9f0f7a56def9273043a",
+    "ocr/page_pool.py": "e682b27523dc09e2a07982f1e8fc6e61c1937e485de9fdfe51fa920a20cf4b2e",
+    "ocr/table_pipe.py": "1eb17468630d17c6f2e9431adf623555109792d8752e002b0359f3885824e3f8",
+    "rust/src/det.rs": "c223c6281c26c9a149974b23ee5a0b2cf92ef4d0a4b8c5da058d4b64d95af83a",
+    "rust/src/evidence.rs": "72fc75cb8f47928151778b4a0f594f75bb647efe8aa90055305c4f2fe0025c4a",
+    "rust/src/glyph_shapes.rs": "ffcc5c0fd00a24a65131eb76914800f1df4ed6d7cb82f24e738caaba8d66c61f",
+    "rust/src/glyph_verifier.rs": "2c855a6ec903da84c86d9cb9bbda55e1b7449819e1b9fe5a13d036c7a3312523",
+    "rust/src/imgproc.rs": "fcd64ae501fc4f6f0a03c85157edfd772cb3d36d2e79332be64bc6074aee9cfc",
+    "rust/src/main.rs": "d7dc9fdb34b9187b7bf80b8376507383332f697afedbdcc4a48d1078c39d92df",
+    "rust/src/npz.rs": "abf91113d033b4eae26aac7dd29db44cd38ea84a1ce157c9c81d590833bf2a38",
+    "rust/src/ort_api.rs": "9e97e0e7d5ff4c2da0fca5e7450a9c65140c43d29a689158d41f1bcd258269bc",
+    "rust/src/pipeline.rs": "899c139d29776eac4802183d6c06bde3eeaa5323a20271dcda04c00d8091673f",
+    "rust/src/profile.rs": "b0c86ecbf2c1fb887a316a13ccf79c64db4de191a0b111191aaffeedf15cbe28",
+    "rust/src/reader.rs": "e629267f0f992c686a942cd218edae9376c16cc03bca4be49d56a61c7a6f4d11",
+    "rust/src/recognition.rs": "bdc58b9bd688537d590a6aeda903e2d84702159152b802c387f466ce984b30e3",
+    "rust/src/seal.rs": "bd8f3f18b8483899888e8e1b5bd8490bb4c7742815945fdb69d62c13128ee0ad",
+    "rust/src/table.rs": "b5d3b3906b22d17c87283c2b0eba4fb54fd9299025840442cf2fea11bce29b1d"
+   },
+   "legacy": "39f82b683b0c8a4d459fc33f17053694543dd45c7dc1c254066ce3ea92230087"
+  }
+ },
+ "finished": {
+  "utc": "2026-12-19T06:48:58.088351+00:00",
+  "frozen": "2031735be250f00779cbc8432d99b5df0d360802bc84024c91c3c93fa847f2cd"
+ },
+ "runs": {
+  "novel-int8-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial_int8",
+    "split": "novel",
+    "pages": 68,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "994815490993decd1d17a5328fcd510d22910c70fa25d49957a4f03627734e64",
+    "truth": "cf348c2ca296a90a4d295e91bf664e65e9db6d3de104ccb19e27011fac4f8dc0",
+    "table": {
+     "tables": 68,
+     "pages_with_table": 68,
+     "csv_grid_diffs": 0,
+     "cells": 2719,
+     "cell_grid_diffs": 0,
+     "aligned": 2093,
+     "grid_text_exact": 1603,
+     "grid_vs_line_diff": 62
+    },
+    "total_wall_s": 36.64,
+    "total_cpu_s": 59.953,
+    "cpu_ms_page": 881.66,
+    "wall_ms_page": 538.83,
+    "pages_per_second": 1.8559,
+    "parent_peak_mib": 832.8,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 403.43,
+     "p95": 486.44
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 112.79,
+     "p95": 153.22
+    },
+    "page_stages_ms": {
+     "p50": 517.64,
+     "p95": 641.3
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 68,
+    "outside": 0,
+    "rows": 578,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 34,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.7604167,
+     0.8006897
+    ],
+    "accepted_accuracy": [
+     0.9550021,
+     0.9732468
+    ],
+    "proposed_minus_before": [
+     0.0449119,
+     0.0816609
+    ]
+   },
+   "all": {
+    "fields": 2890,
+    "accepted": 2259,
+    "accepted_correct": 2179,
+    "automatic_rate": 0.7816609,
+    "accepted_accuracy": 0.9645861,
+    "accepted_amount": 421,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 1,
+    "accepted_D_or_amount_ci95": [
+     7.81e-05,
+     0.0025033
+    ],
+    "accepted_accuracy_ci95": [
+     0.9561415,
+     0.9714533
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090421
+    ],
+    "regressed": 2,
+    "corrected": 183,
+    "regressed_accepted": 0,
+    "known": 2006,
+    "known_false_unknown": 1,
+    "unknown": 408,
+    "unknown_flagged": 204,
+    "unknown_held": 328,
+    "controls": 408,
+    "control_exact": 407,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 10,
+    "missed_reviewed": 10,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 332,
+     "確定": 2259,
+     "部分不明": 97,
+     "読取不能": 108,
+     "確認済み空欄": 61,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 2453,
+     "D": 19,
+     "I": 45,
+     "S": 449,
+     "silent_D": 1,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 10
+    }
+   },
+   "control_unknown": {
+    "fields": 408,
+    "accepted": 80,
+    "accepted_correct": 0,
+    "automatic_rate": 0.1960784,
+    "accepted_accuracy": 0.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 1,
+    "accepted_D_or_amount_ci95": [
+     0.00221,
+     0.0674627
+    ],
+    "accepted_accuracy_ci95": [
+     0.0,
+     0.0458181
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 204,
+    "unknown_held": 328,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 124,
+     "部分不明": 97,
+     "読取不能": 107,
+     "確定": 80
+    },
+    "proposed": {
+     "exact": 0,
+     "D": 7,
+     "I": 45,
+     "S": 409,
+     "silent_D": 1
+    }
+   },
+   "control_known": {
+    "fields": 408,
+    "accepted": 400,
+    "accepted_correct": 400,
+    "automatic_rate": 0.9803922,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0095123
+    ],
+    "accepted_accuracy_ci95": [
+     0.9904877,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 23,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 408,
+    "control_exact": 407,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 400,
+     "要確認": 8
+    },
+    "proposed": {
+     "exact": 407,
+     "D": 0,
+     "I": 0,
+     "S": 1,
+     "silent_D": 0
+    }
+   }
+  },
+  "novel-int8-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial_int8",
+    "split": "novel",
+    "pages": 68,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "994815490993decd1d17a5328fcd510d22910c70fa25d49957a4f03627734e64",
+    "truth": "cf348c2ca296a90a4d295e91bf664e65e9db6d3de104ccb19e27011fac4f8dc0",
+    "table": {
+     "tables": 68,
+     "pages_with_table": 68,
+     "csv_grid_diffs": 0,
+     "cells": 2716,
+     "cell_grid_diffs": 0,
+     "aligned": 2154,
+     "grid_text_exact": 1640,
+     "grid_vs_line_diff": 66
+    },
+    "total_wall_s": 51.978,
+    "total_cpu_s": 74.311,
+    "cpu_ms_page": 1092.81,
+    "wall_ms_page": 764.38,
+    "pages_per_second": 1.3083,
+    "parent_peak_mib": 310.0,
+    "child_peak_mib": 483.9,
+    "ocr_ms": {
+     "p50": 571.0,
+     "p95": 646.3
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 115.1,
+     "p95": 155.1
+    },
+    "page_stages_ms": {
+     "p50": 695.55,
+     "p95": 789.22
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 68,
+    "outside": 0,
+    "rows": 578,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 34,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.7590278,
+     0.8017545
+    ],
+    "accepted_accuracy": [
+     0.9545649,
+     0.9727607
+    ],
+    "proposed_minus_before": [
+     0.0441362,
+     0.0823959
+    ]
+   },
+   "all": {
+    "fields": 2890,
+    "accepted": 2259,
+    "accepted_correct": 2178,
+    "automatic_rate": 0.7816609,
+    "accepted_accuracy": 0.9641434,
+    "accepted_amount": 421,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 1,
+    "accepted_D_or_amount_ci95": [
+     7.81e-05,
+     0.0025033
+    ],
+    "accepted_accuracy_ci95": [
+     0.9556542,
+     0.9710567
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090421
+    ],
+    "regressed": 2,
+    "corrected": 182,
+    "regressed_accepted": 0,
+    "known": 2006,
+    "known_false_unknown": 1,
+    "unknown": 408,
+    "unknown_flagged": 204,
+    "unknown_held": 327,
+    "controls": 408,
+    "control_exact": 407,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 10,
+    "missed_reviewed": 10,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 332,
+     "確定": 2259,
+     "部分不明": 97,
+     "読取不能": 108,
+     "確認済み空欄": 61,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 2453,
+     "D": 20,
+     "I": 46,
+     "S": 448,
+     "silent_D": 1,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 10
+    }
+   },
+   "kind_id": {
+    "fields": 1156,
+    "accepted": 731,
+    "accepted_correct": 650,
+    "automatic_rate": 0.6323529,
+    "accepted_accuracy": 0.8891929,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 1,
+    "accepted_D_or_amount_ci95": [
+     0.0002415,
+     0.0077078
+    ],
+    "accepted_accuracy_ci95": [
+     0.8643722,
+     0.9099445
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 41,
+    "regressed_accepted": 0,
+    "known": 272,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 204,
+    "unknown_held": 327,
+    "controls": 408,
+    "control_exact": 407,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 153,
+     "確定": 731,
+     "部分不明": 97,
+     "読取不能": 107,
+     "確認済み空欄": 61,
+     "未検出": 7
+    },
+    "proposed": {
+     "exact": 741,
+     "D": 8,
+     "I": 46,
+     "S": 416,
+     "silent_D": 1
+    }
+   },
+   "control_unknown": {
+    "fields": 408,
+    "accepted": 81,
+    "accepted_correct": 0,
+    "automatic_rate": 0.1985294,
+    "accepted_accuracy": 0.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 1,
+    "accepted_D_or_amount_ci95": [
+     0.0021827,
+     0.0666688
+    ],
+    "accepted_accuracy_ci95": [
+     0.0,
+     0.0452781
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 204,
+    "unknown_held": 327,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 123,
+     "部分不明": 97,
+     "読取不能": 107,
+     "確定": 81
+    },
+    "proposed": {
+     "exact": 0,
+     "D": 7,
+     "I": 46,
+     "S": 409,
+     "silent_D": 1
+    }
+   },
+   "kind_account": {
+    "fields": 578,
+    "accepted": 543,
+    "accepted_correct": 543,
+    "automatic_rate": 0.9394464,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0070248
+    ],
+    "accepted_accuracy_ci95": [
+     0.9929752,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 46,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 3,
+    "missed_reviewed": 3,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 543,
+     "要確認": 24,
+     "未検出": 11
+    },
+    "proposed": {
+     "exact": 575,
+     "D": 5,
+     "I": 0,
+     "S": 6,
+     "silent_D": 0
+    }
+   },
+   "kind_date": {
+    "fields": 578,
+    "accepted": 564,
+    "accepted_correct": 564,
+    "automatic_rate": 0.9757785,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.006765
+    ],
+    "accepted_accuracy_ci95": [
+     0.993235,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 38,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 564,
+     "要確認": 13,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 574,
+     "D": 0,
+     "I": 0,
+     "S": 8,
+     "silent_D": 0
+    }
+   },
+   "kind_amount": {
+    "fields": 578,
+    "accepted": 421,
+    "accepted_correct": 421,
+    "automatic_rate": 0.7283737,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 421,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0090421
+    ],
+    "accepted_accuracy_ci95": [
+     0.9909579,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090421
+    ],
+    "regressed": 2,
+    "corrected": 57,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 7,
+    "missed_reviewed": 7,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 421,
+     "要確認": 142,
+     "未検出": 15
+    },
+    "proposed": {
+     "exact": 563,
+     "D": 7,
+     "I": 0,
+     "S": 18,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 10
+    }
+   },
+   "control_known": {
+    "fields": 408,
+    "accepted": 399,
+    "accepted_correct": 399,
+    "automatic_rate": 0.9779412,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0095359
+    ],
+    "accepted_accuracy_ci95": [
+     0.9904641,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 24,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 408,
+    "control_exact": 407,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 399,
+     "要確認": 9
+    },
+    "proposed": {
+     "exact": 407,
+     "D": 0,
+     "I": 0,
+     "S": 1,
+     "silent_D": 0
+    }
+   }
+  },
+  "novel-std-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial",
+    "split": "novel",
+    "pages": 68,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "994815490993decd1d17a5328fcd510d22910c70fa25d49957a4f03627734e64",
+    "truth": "cf348c2ca296a90a4d295e91bf664e65e9db6d3de104ccb19e27011fac4f8dc0",
+    "table": {
+     "tables": 68,
+     "pages_with_table": 68,
+     "csv_grid_diffs": 0,
+     "cells": 2719,
+     "cell_grid_diffs": 0,
+     "aligned": 2093,
+     "grid_text_exact": 1601,
+     "grid_vs_line_diff": 54
+    },
+    "total_wall_s": 38.143,
+    "total_cpu_s": 63.145,
+    "cpu_ms_page": 928.6,
+    "wall_ms_page": 560.92,
+    "pages_per_second": 1.7828,
+    "parent_peak_mib": 823.2,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 410.94,
+     "p95": 565.19
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 112.1,
+     "p95": 164.14
+    },
+    "page_stages_ms": {
+     "p50": 530.46,
+     "p95": 699.6
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 68,
+    "outside": 0,
+    "rows": 578,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 34,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.76,
+     0.8010564
+    ],
+    "accepted_accuracy": [
+     0.9567926,
+     0.9736851
+    ],
+    "proposed_minus_before": [
+     0.0477501,
+     0.0821315
+    ]
+   },
+   "all": {
+    "fields": 2890,
+    "accepted": 2259,
+    "accepted_correct": 2182,
+    "automatic_rate": 0.7816609,
+    "accepted_accuracy": 0.9659141,
+    "accepted_amount": 420,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0016976
+    ],
+    "accepted_accuracy_ci95": [
+     0.9576053,
+     0.972641
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090634
+    ],
+    "regressed": 2,
+    "corrected": 188,
+    "regressed_accepted": 0,
+    "known": 2006,
+    "known_false_unknown": 2,
+    "unknown": 408,
+    "unknown_flagged": 205,
+    "unknown_held": 331,
+    "controls": 408,
+    "control_exact": 408,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 10,
+    "missed_reviewed": 10,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 330,
+     "確定": 2259,
+     "部分不明": 121,
+     "読取不能": 86,
+     "確認済み空欄": 61,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 2455,
+     "D": 20,
+     "I": 46,
+     "S": 451,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 9
+    }
+   },
+   "control_unknown": {
+    "fields": 408,
+    "accepted": 77,
+    "accepted_correct": 0,
+    "automatic_rate": 0.1887255,
+    "accepted_accuracy": 0.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0475184
+    ],
+    "accepted_accuracy_ci95": [
+     0.0,
+     0.0475184
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 205,
+    "unknown_held": 331,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 126,
+     "部分不明": 120,
+     "読取不能": 85,
+     "確定": 77
+    },
+    "proposed": {
+     "exact": 0,
+     "D": 8,
+     "I": 46,
+     "S": 410,
+     "silent_D": 0
+    }
+   },
+   "control_known": {
+    "fields": 408,
+    "accepted": 400,
+    "accepted_correct": 400,
+    "automatic_rate": 0.9803922,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0095123
+    ],
+    "accepted_accuracy_ci95": [
+     0.9904877,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 25,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 408,
+    "control_exact": 408,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 400,
+     "要確認": 8
+    },
+    "proposed": {
+     "exact": 408,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0
+    }
+   }
+  },
+  "novel-std-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial",
+    "split": "novel",
+    "pages": 68,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "994815490993decd1d17a5328fcd510d22910c70fa25d49957a4f03627734e64",
+    "truth": "cf348c2ca296a90a4d295e91bf664e65e9db6d3de104ccb19e27011fac4f8dc0",
+    "table": {
+     "tables": 68,
+     "pages_with_table": 68,
+     "csv_grid_diffs": 0,
+     "cells": 2716,
+     "cell_grid_diffs": 0,
+     "aligned": 2154,
+     "grid_text_exact": 1640,
+     "grid_vs_line_diff": 58
+    },
+    "total_wall_s": 51.883,
+    "total_cpu_s": 76.368,
+    "cpu_ms_page": 1123.06,
+    "wall_ms_page": 762.98,
+    "pages_per_second": 1.3106,
+    "parent_peak_mib": 310.1,
+    "child_peak_mib": 468.6,
+    "ocr_ms": {
+     "p50": 571.5,
+     "p95": 674.65
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 110.44,
+     "p95": 141.02
+    },
+    "page_stages_ms": {
+     "p50": 681.62,
+     "p95": 784.96
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 68,
+    "outside": 0,
+    "rows": 578,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 34,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.7585351,
+     0.8017304
+    ],
+    "accepted_accuracy": [
+     0.9567325,
+     0.9736959
+    ],
+    "proposed_minus_before": [
+     0.0453917,
+     0.0816609
+    ]
+   },
+   "all": {
+    "fields": 2890,
+    "accepted": 2258,
+    "accepted_correct": 2181,
+    "automatic_rate": 0.7813149,
+    "accepted_accuracy": 0.965899,
+    "accepted_amount": 420,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0016984
+    ],
+    "accepted_accuracy_ci95": [
+     0.9575866,
+     0.9726289
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090634
+    ],
+    "regressed": 2,
+    "corrected": 183,
+    "regressed_accepted": 0,
+    "known": 2006,
+    "known_false_unknown": 2,
+    "unknown": 408,
+    "unknown_flagged": 205,
+    "unknown_held": 331,
+    "controls": 408,
+    "control_exact": 408,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 10,
+    "missed_reviewed": 10,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 331,
+     "確定": 2258,
+     "部分不明": 121,
+     "読取不能": 86,
+     "確認済み空欄": 61,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 2455,
+     "D": 20,
+     "I": 46,
+     "S": 451,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 9
+    }
+   },
+   "kind_id": {
+    "fields": 1156,
+    "accepted": 728,
+    "accepted_correct": 651,
+    "automatic_rate": 0.6297578,
+    "accepted_accuracy": 0.8942308,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.005249
+    ],
+    "accepted_accuracy_ci95": [
+     0.8697841,
+     0.9145388
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 45,
+    "regressed_accepted": 0,
+    "known": 272,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 205,
+    "unknown_held": 331,
+    "controls": 408,
+    "control_exact": 408,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 68,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 155,
+     "確定": 728,
+     "部分不明": 120,
+     "読取不能": 85,
+     "確認済み空欄": 61,
+     "未検出": 7
+    },
+    "proposed": {
+     "exact": 743,
+     "D": 9,
+     "I": 46,
+     "S": 415,
+     "silent_D": 0
+    }
+   },
+   "control_unknown": {
+    "fields": 408,
+    "accepted": 77,
+    "accepted_correct": 0,
+    "automatic_rate": 0.1887255,
+    "accepted_accuracy": 0.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0475184
+    ],
+    "accepted_accuracy_ci95": [
+     0.0,
+     0.0475184
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 408,
+    "unknown_flagged": 205,
+    "unknown_held": 331,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 126,
+     "部分不明": 120,
+     "読取不能": 85,
+     "確定": 77
+    },
+    "proposed": {
+     "exact": 0,
+     "D": 8,
+     "I": 46,
+     "S": 410,
+     "silent_D": 0
+    }
+   },
+   "kind_account": {
+    "fields": 578,
+    "accepted": 546,
+    "accepted_correct": 546,
+    "automatic_rate": 0.9446367,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0069865
+    ],
+    "accepted_accuracy_ci95": [
+     0.9930135,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 46,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 3,
+    "missed_reviewed": 3,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 546,
+     "要確認": 20,
+     "未検出": 11,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 574,
+     "D": 5,
+     "I": 0,
+     "S": 10,
+     "silent_D": 0
+    }
+   },
+   "kind_date": {
+    "fields": 578,
+    "accepted": 564,
+    "accepted_correct": 564,
+    "automatic_rate": 0.9757785,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.006765
+    ],
+    "accepted_accuracy_ci95": [
+     0.993235,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 36,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 564,
+     "要確認": 13,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 574,
+     "D": 0,
+     "I": 0,
+     "S": 8,
+     "silent_D": 0
+    }
+   },
+   "kind_amount": {
+    "fields": 578,
+    "accepted": 420,
+    "accepted_correct": 420,
+    "automatic_rate": 0.7266436,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 420,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0090634
+    ],
+    "accepted_accuracy_ci95": [
+     0.9909366,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0090634
+    ],
+    "regressed": 2,
+    "corrected": 56,
+    "regressed_accepted": 0,
+    "known": 578,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 7,
+    "missed_reviewed": 7,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 420,
+     "要確認": 143,
+     "未検出": 15
+    },
+    "proposed": {
+     "exact": 564,
+     "D": 6,
+     "I": 0,
+     "S": 18,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 578,
+     "amount_digits_wrong": 9
+    }
+   },
+   "control_known": {
+    "fields": 408,
+    "accepted": 398,
+    "accepted_correct": 398,
+    "automatic_rate": 0.9754902,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0095596
+    ],
+    "accepted_accuracy_ci95": [
+     0.9904404,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 26,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 408,
+    "control_exact": 408,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 398,
+     "要確認": 10
+    },
+    "proposed": {
+     "exact": 408,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0
+    }
+   }
+  },
+  "stress-int8-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial_int8",
+    "split": "stress",
+    "pages": 32,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "652060034da909f49a441f83a5f49eace2ee038558a7d9ed627d3c7db8c6f821",
+    "truth": "996c830c0d7a2363ff2a0f0972fd050a1f0a3e9ce7292b50c8f6961256a715c7",
+    "table": {
+     "tables": 32,
+     "pages_with_table": 32,
+     "csv_grid_diffs": 0,
+     "cells": 1022,
+     "cell_grid_diffs": 0,
+     "aligned": 846,
+     "grid_text_exact": 641,
+     "grid_vs_line_diff": 49
+    },
+    "total_wall_s": 16.874,
+    "total_cpu_s": 27.902,
+    "cpu_ms_page": 871.94,
+    "wall_ms_page": 527.3,
+    "pages_per_second": 1.8965,
+    "parent_peak_mib": 726.7,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 383.8,
+     "p95": 532.08
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 120.38,
+     "p95": 154.01
+    },
+    "page_stages_ms": {
+     "p50": 490.47,
+     "p95": 658.65
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 32,
+    "outside": 0,
+    "rows": 304,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 16,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.5950881,
+     0.6850977
+    ],
+    "accepted_accuracy": [
+     0.987849,
+     0.9987981
+    ],
+    "proposed_minus_before": [
+     0.109363,
+     0.1956574
+    ]
+   },
+   "all": {
+    "fields": 1280,
+    "accepted": 825,
+    "accepted_correct": 820,
+    "automatic_rate": 0.6445312,
+    "accepted_accuracy": 0.9939394,
+    "accepted_amount": 150,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0046347
+    ],
+    "accepted_accuracy_ci95": [
+     0.9858917,
+     0.9974086
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0249702
+    ],
+    "regressed": 7,
+    "corrected": 196,
+    "regressed_accepted": 1,
+    "known": 1088,
+    "known_false_unknown": 1,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 58,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 20,
+    "missed_reviewed": 20,
+    "blanks": 64,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 25,
+     "確定": 825,
+     "要確認": 339,
+     "読取不能": 34,
+     "確認済み空欄": 25,
+     "未検出": 32
+    },
+    "proposed": {
+     "exact": 1136,
+     "D": 32,
+     "I": 14,
+     "S": 173,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 28
+    }
+   },
+   "control_unknown": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "読取不能": 13,
+     "要確認": 4
+    },
+    "proposed": {
+     "exact": 10,
+     "D": 0,
+     "I": 4,
+     "S": 26,
+     "silent_D": 0
+    }
+   },
+   "control_known": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 3,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 28,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 31,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 28,
+     "D": 1,
+     "I": 0,
+     "S": 7,
+     "silent_D": 0
+    }
+   },
+   "control_repeat": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 7,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 30,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 32
+    },
+    "proposed": {
+     "exact": 30,
+     "D": 0,
+     "I": 0,
+     "S": 2,
+     "silent_D": 0
+    }
+   },
+   "control_required_blank": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 32,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 28,
+     "未検出": 4
+    },
+    "proposed": {
+     "exact": 32,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 0
+    }
+   },
+   "control_obscured": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 2,
+    "missed_reviewed": 2,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "読取不能": 21,
+     "部分不明": 9,
+     "未検出": 2
+    },
+    "proposed": {
+     "exact": 2,
+     "D": 4,
+     "I": 3,
+     "S": 31,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 8
+    }
+   }
+  },
+  "stress-int8-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial_int8",
+    "split": "stress",
+    "pages": 32,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "652060034da909f49a441f83a5f49eace2ee038558a7d9ed627d3c7db8c6f821",
+    "truth": "996c830c0d7a2363ff2a0f0972fd050a1f0a3e9ce7292b50c8f6961256a715c7",
+    "table": {
+     "tables": 32,
+     "pages_with_table": 32,
+     "csv_grid_diffs": 0,
+     "cells": 1056,
+     "cell_grid_diffs": 0,
+     "aligned": 887,
+     "grid_text_exact": 675,
+     "grid_vs_line_diff": 50
+    },
+    "total_wall_s": 23.155,
+    "total_cpu_s": 33.823,
+    "cpu_ms_page": 1056.97,
+    "wall_ms_page": 723.59,
+    "pages_per_second": 1.382,
+    "parent_peak_mib": 269.5,
+    "child_peak_mib": 530.2,
+    "ocr_ms": {
+     "p50": 542.0,
+     "p95": 771.1
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 125.95,
+     "p95": 162.45
+    },
+    "page_stages_ms": {
+     "p50": 663.52,
+     "p95": 919.58
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 32,
+    "outside": 0,
+    "rows": 304,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 16,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.5923852,
+     0.6832822
+    ],
+    "accepted_accuracy": [
+     0.9878194,
+     0.9987938
+    ],
+    "proposed_minus_before": [
+     0.1118012,
+     0.1964427
+    ]
+   },
+   "all": {
+    "fields": 1280,
+    "accepted": 822,
+    "accepted_correct": 817,
+    "automatic_rate": 0.6421875,
+    "accepted_accuracy": 0.9939173,
+    "accepted_amount": 150,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0046516
+    ],
+    "accepted_accuracy_ci95": [
+     0.9858405,
+     0.9973991
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0249702
+    ],
+    "regressed": 7,
+    "corrected": 199,
+    "regressed_accepted": 1,
+    "known": 1088,
+    "known_false_unknown": 1,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 58,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 20,
+    "missed_reviewed": 20,
+    "blanks": 64,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 25,
+     "確定": 822,
+     "要確認": 342,
+     "読取不能": 34,
+     "確認済み空欄": 25,
+     "未検出": 32
+    },
+    "proposed": {
+     "exact": 1136,
+     "D": 32,
+     "I": 14,
+     "S": 172,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 28
+    }
+   },
+   "kind_code": {
+    "fields": 96,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 10,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 58,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "要確認": 67,
+     "読取不能": 13,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 68,
+     "D": 1,
+     "I": 4,
+     "S": 34,
+     "silent_D": 0
+    }
+   },
+   "control_unknown": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "読取不能": 13,
+     "要確認": 4
+    },
+    "proposed": {
+     "exact": 10,
+     "D": 0,
+     "I": 4,
+     "S": 25,
+     "silent_D": 0
+    }
+   },
+   "kind_id": {
+    "fields": 280,
+    "accepted": 181,
+    "accepted_correct": 179,
+    "automatic_rate": 0.6464286,
+    "accepted_accuracy": 0.9889503,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0207825
+    ],
+    "accepted_accuracy_ci95": [
+     0.9606129,
+     0.9969645
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 3,
+    "corrected": 46,
+    "regressed_accepted": 1,
+    "known": 240,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 16,
+    "obscured_held": 16,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 24,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 181,
+     "要確認": 70,
+     "読取不能": 13,
+     "部分不明": 3,
+     "確認済み空欄": 8,
+     "未検出": 5
+    },
+    "proposed": {
+     "exact": 233,
+     "D": 11,
+     "I": 5,
+     "S": 60,
+     "silent_D": 0
+    }
+   },
+   "kind_date": {
+    "fields": 280,
+    "accepted": 224,
+    "accepted_correct": 222,
+    "automatic_rate": 0.8,
+    "accepted_accuracy": 0.9910714,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0168602
+    ],
+    "accepted_accuracy_ci95": [
+     0.9680357,
+     0.997548
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 2,
+    "corrected": 39,
+    "regressed_accepted": 0,
+    "known": 256,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 8,
+    "obscured_held": 8,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 16,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 224,
+     "要確認": 40,
+     "部分不明": 3,
+     "読取不能": 5,
+     "確認済み空欄": 8
+    },
+    "proposed": {
+     "exact": 259,
+     "D": 1,
+     "I": 3,
+     "S": 22,
+     "silent_D": 0
+    }
+   },
+   "kind_account": {
+    "fields": 304,
+    "accepted": 267,
+    "accepted_correct": 266,
+    "automatic_rate": 0.8782895,
+    "accepted_accuracy": 0.9962547,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0141834
+    ],
+    "accepted_accuracy_ci95": [
+     0.9790936,
+     0.9993386
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 64,
+    "regressed_accepted": 0,
+    "known": 304,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 267,
+     "要確認": 34,
+     "未検出": 2,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 299,
+     "D": 0,
+     "I": 0,
+     "S": 5,
+     "silent_D": 0
+    }
+   },
+   "kind_amount": {
+    "fields": 320,
+    "accepted": 150,
+    "accepted_correct": 150,
+    "automatic_rate": 0.46875,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 150,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0249702
+    ],
+    "accepted_accuracy_ci95": [
+     0.9750298,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0249702
+    ],
+    "regressed": 2,
+    "corrected": 40,
+    "regressed_accepted": 0,
+    "known": 288,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 8,
+    "obscured_held": 8,
+    "missing_before": 18,
+    "missed_reviewed": 18,
+    "blanks": 24,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 150,
+     "確認済み空欄": 9,
+     "要確認": 131,
+     "部分不明": 3,
+     "読取不能": 3,
+     "未検出": 24
+    },
+    "proposed": {
+     "exact": 277,
+     "D": 19,
+     "I": 2,
+     "S": 51,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 28
+    }
+   },
+   "control_known": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 3,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 28,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 31,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 28,
+     "D": 1,
+     "I": 0,
+     "S": 7,
+     "silent_D": 0
+    }
+   },
+   "control_repeat": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 7,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 30,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 32
+    },
+    "proposed": {
+     "exact": 30,
+     "D": 0,
+     "I": 0,
+     "S": 2,
+     "silent_D": 0
+    }
+   },
+   "control_required_blank": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 32,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 28,
+     "未検出": 4
+    },
+    "proposed": {
+     "exact": 32,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 0
+    }
+   },
+   "control_obscured": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 2,
+    "missed_reviewed": 2,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "読取不能": 21,
+     "部分不明": 9,
+     "未検出": 2
+    },
+    "proposed": {
+     "exact": 2,
+     "D": 4,
+     "I": 3,
+     "S": 31,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 8
+    }
+   }
+  },
+  "stress-std-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial",
+    "split": "stress",
+    "pages": 32,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "652060034da909f49a441f83a5f49eace2ee038558a7d9ed627d3c7db8c6f821",
+    "truth": "996c830c0d7a2363ff2a0f0972fd050a1f0a3e9ce7292b50c8f6961256a715c7",
+    "table": {
+     "tables": 32,
+     "pages_with_table": 32,
+     "csv_grid_diffs": 0,
+     "cells": 1022,
+     "cell_grid_diffs": 0,
+     "aligned": 846,
+     "grid_text_exact": 642,
+     "grid_vs_line_diff": 45
+    },
+    "total_wall_s": 17.176,
+    "total_cpu_s": 28.97,
+    "cpu_ms_page": 905.32,
+    "wall_ms_page": 536.77,
+    "pages_per_second": 1.863,
+    "parent_peak_mib": 747.7,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 396.04,
+     "p95": 554.23
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 124.77,
+     "p95": 156.42
+    },
+    "page_stages_ms": {
+     "p50": 519.0,
+     "p95": 664.68
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 32,
+    "outside": 0,
+    "rows": 304,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 16,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.5888339,
+     0.680303
+    ],
+    "accepted_accuracy": [
+     0.9893108,
+     1.0
+    ],
+    "proposed_minus_before": [
+     0.1071401,
+     0.1963141
+    ]
+   },
+   "all": {
+    "fields": 1280,
+    "accepted": 818,
+    "accepted_correct": 814,
+    "automatic_rate": 0.6390625,
+    "accepted_accuracy": 0.99511,
+    "accepted_amount": 149,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0046742
+    ],
+    "accepted_accuracy_ci95": [
+     0.9874948,
+     0.9980968
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0251336
+    ],
+    "regressed": 7,
+    "corrected": 196,
+    "regressed_accepted": 0,
+    "known": 1088,
+    "known_false_unknown": 2,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 57,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 20,
+    "missed_reviewed": 20,
+    "blanks": 64,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 25,
+     "確定": 818,
+     "要確認": 345,
+     "読取不能": 35,
+     "確認済み空欄": 25,
+     "未検出": 32
+    },
+    "proposed": {
+     "exact": 1134,
+     "D": 36,
+     "I": 15,
+     "S": 180,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 27
+    }
+   },
+   "control_unknown": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "読取不能": 13,
+     "要確認": 4
+    },
+    "proposed": {
+     "exact": 9,
+     "D": 0,
+     "I": 4,
+     "S": 27,
+     "silent_D": 0
+    }
+   },
+   "control_known": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 28,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 31,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 28,
+     "D": 1,
+     "I": 0,
+     "S": 6,
+     "silent_D": 0
+    }
+   },
+   "control_repeat": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 7,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 29,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 32
+    },
+    "proposed": {
+     "exact": 29,
+     "D": 0,
+     "I": 0,
+     "S": 3,
+     "silent_D": 0
+    }
+   },
+   "control_required_blank": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 32,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 28,
+     "未検出": 4
+    },
+    "proposed": {
+     "exact": 32,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 0
+    }
+   },
+   "control_obscured": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 2,
+    "missed_reviewed": 2,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "読取不能": 22,
+     "部分不明": 8,
+     "未検出": 2
+    },
+    "proposed": {
+     "exact": 2,
+     "D": 3,
+     "I": 4,
+     "S": 32,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 8
+    }
+   }
+  },
+  "stress-std-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial",
+    "split": "stress",
+    "pages": 32,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "652060034da909f49a441f83a5f49eace2ee038558a7d9ed627d3c7db8c6f821",
+    "truth": "996c830c0d7a2363ff2a0f0972fd050a1f0a3e9ce7292b50c8f6961256a715c7",
+    "table": {
+     "tables": 32,
+     "pages_with_table": 32,
+     "csv_grid_diffs": 0,
+     "cells": 1056,
+     "cell_grid_diffs": 0,
+     "aligned": 887,
+     "grid_text_exact": 679,
+     "grid_vs_line_diff": 45
+    },
+    "total_wall_s": 23.4,
+    "total_cpu_s": 35.138,
+    "cpu_ms_page": 1098.07,
+    "wall_ms_page": 731.26,
+    "pages_per_second": 1.3675,
+    "parent_peak_mib": 269.2,
+    "child_peak_mib": 472.1,
+    "ocr_ms": {
+     "p50": 557.5,
+     "p95": 790.95
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 123.35,
+     "p95": 161.22
+    },
+    "page_stages_ms": {
+     "p50": 675.11,
+     "p95": 903.9
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 32,
+    "outside": 0,
+    "rows": 304,
+    "missed_rows": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 16,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.5873379,
+     0.6803052
+    ],
+    "accepted_accuracy": [
+     0.9892857,
+     1.0
+    ],
+    "proposed_minus_before": [
+     0.1059422,
+     0.1941036
+    ]
+   },
+   "all": {
+    "fields": 1280,
+    "accepted": 817,
+    "accepted_correct": 813,
+    "automatic_rate": 0.6382813,
+    "accepted_accuracy": 0.995104,
+    "accepted_amount": 149,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0046799
+    ],
+    "accepted_accuracy_ci95": [
+     0.9874795,
+     0.9980945
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0251336
+    ],
+    "regressed": 7,
+    "corrected": 194,
+    "regressed_accepted": 0,
+    "known": 1088,
+    "known_false_unknown": 2,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 57,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 20,
+    "missed_reviewed": 20,
+    "blanks": 64,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 26,
+     "確定": 817,
+     "要確認": 346,
+     "読取不能": 34,
+     "確認済み空欄": 25,
+     "未検出": 32
+    },
+    "proposed": {
+     "exact": 1134,
+     "D": 36,
+     "I": 15,
+     "S": 180,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 27
+    }
+   },
+   "kind_code": {
+    "fields": 96,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 9,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 64,
+    "control_exact": 57,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "要確認": 67,
+     "読取不能": 13,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 66,
+     "D": 1,
+     "I": 4,
+     "S": 36,
+     "silent_D": 0
+    }
+   },
+   "control_unknown": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 32,
+    "unknown_flagged": 28,
+    "unknown_held": 32,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "部分不明": 15,
+     "読取不能": 13,
+     "要確認": 4
+    },
+    "proposed": {
+     "exact": 9,
+     "D": 0,
+     "I": 4,
+     "S": 27,
+     "silent_D": 0
+    }
+   },
+   "kind_id": {
+    "fields": 280,
+    "accepted": 181,
+    "accepted_correct": 180,
+    "automatic_rate": 0.6464286,
+    "accepted_accuracy": 0.9944751,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0207825
+    ],
+    "accepted_accuracy_ci95": [
+     0.9693734,
+     0.9990241
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 3,
+    "corrected": 43,
+    "regressed_accepted": 0,
+    "known": 240,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 16,
+    "obscured_held": 16,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 24,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 181,
+     "要確認": 69,
+     "読取不能": 12,
+     "部分不明": 5,
+     "確認済み空欄": 8,
+     "未検出": 5
+    },
+    "proposed": {
+     "exact": 233,
+     "D": 15,
+     "I": 5,
+     "S": 65,
+     "silent_D": 0
+    }
+   },
+   "kind_date": {
+    "fields": 280,
+    "accepted": 220,
+    "accepted_correct": 218,
+    "automatic_rate": 0.7857143,
+    "accepted_accuracy": 0.9909091,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0171615
+    ],
+    "accepted_accuracy_ci95": [
+     0.9674653,
+     0.9975034
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 2,
+    "corrected": 41,
+    "regressed_accepted": 0,
+    "known": 256,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 8,
+    "obscured_held": 8,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 16,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 220,
+     "要確認": 44,
+     "部分不明": 3,
+     "読取不能": 5,
+     "確認済み空欄": 8
+    },
+    "proposed": {
+     "exact": 259,
+     "D": 1,
+     "I": 5,
+     "S": 22,
+     "silent_D": 0
+    }
+   },
+   "kind_account": {
+    "fields": 304,
+    "accepted": 267,
+    "accepted_correct": 266,
+    "automatic_rate": 0.8782895,
+    "accepted_accuracy": 0.9962547,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0141834
+    ],
+    "accepted_accuracy_ci95": [
+     0.9790936,
+     0.9993386
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 1,
+    "corrected": 63,
+    "regressed_accepted": 0,
+    "known": 304,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 267,
+     "要確認": 34,
+     "未検出": 2,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 298,
+     "D": 0,
+     "I": 0,
+     "S": 7,
+     "silent_D": 0
+    }
+   },
+   "kind_amount": {
+    "fields": 320,
+    "accepted": 149,
+    "accepted_correct": 149,
+    "automatic_rate": 0.465625,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 149,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0251336
+    ],
+    "accepted_accuracy_ci95": [
+     0.9748664,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0251336
+    ],
+    "regressed": 1,
+    "corrected": 38,
+    "regressed_accepted": 0,
+    "known": 288,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 8,
+    "obscured_held": 8,
+    "missing_before": 18,
+    "missed_reviewed": 18,
+    "blanks": 24,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 149,
+     "確認済み空欄": 9,
+     "要確認": 132,
+     "部分不明": 2,
+     "読取不能": 4,
+     "未検出": 24
+    },
+    "proposed": {
+     "exact": 278,
+     "D": 19,
+     "I": 1,
+     "S": 50,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 320,
+     "amount_digits_wrong": 27
+    }
+   },
+   "control_known": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 28,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 31,
+     "未検出": 1
+    },
+    "proposed": {
+     "exact": 28,
+     "D": 1,
+     "I": 0,
+     "S": 6,
+     "silent_D": 0
+    }
+   },
+   "control_repeat": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 7,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 32,
+    "control_exact": 29,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 32
+    },
+    "proposed": {
+     "exact": 29,
+     "D": 0,
+     "I": 0,
+     "S": 3,
+     "silent_D": 0
+    }
+   },
+   "control_required_blank": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 0,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 0,
+    "missed_reviewed": 0,
+    "blanks": 32,
+    "blank_false_accepted": 0,
+    "status": {
+     "要確認": 28,
+     "未検出": 4
+    },
+    "proposed": {
+     "exact": 32,
+     "D": 0,
+     "I": 0,
+     "S": 0,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 0
+    }
+   },
+   "control_obscured": {
+    "fields": 32,
+    "accepted": 0,
+    "accepted_correct": 0,
+    "automatic_rate": 0.0,
+    "accepted_accuracy": null,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": null,
+    "accepted_accuracy_ci95": null,
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 0,
+    "corrected": 2,
+    "regressed_accepted": 0,
+    "known": 0,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 32,
+    "obscured_held": 32,
+    "missing_before": 2,
+    "missed_reviewed": 2,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "読取不能": 21,
+     "部分不明": 9,
+     "未検出": 2
+    },
+    "proposed": {
+     "exact": 2,
+     "D": 3,
+     "I": 4,
+     "S": 32,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 8,
+     "amount_digits_wrong": 8
+    }
+   }
+  },
+  "test-int8-old1": {
+   "timing": {
+    "engine": "legacy_rust",
+    "profile": "commercial_int8",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": null,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "outside": 29,
+     "tables": 284,
+     "pages_with_table": 278,
+     "csv_grid_diffs": 0,
+     "cells": 8436,
+     "cell_grid_diffs": 0,
+     "aligned": 5427,
+     "grid_text_exact": 5096,
+     "grid_vs_line_diff": 106
+    },
+    "total_wall_s": 151.748,
+    "total_cpu_s": 216.74,
+    "cpu_ms_page": 677.31,
+    "wall_ms_page": 474.21,
+    "pages_per_second": 2.1088,
+    "parent_peak_mib": 130.1,
+    "child_peak_mib": 693.8,
+    "ocr_ms": {
+     "p50": 439.5,
+     "p95": 662.5
+    },
+    "seal": false
+   },
+   "before": {
+    "fields": 12160,
+    "nonempty": 11840,
+    "exact": 10705,
+    "raw_exact": 10701,
+    "length_exact": 11258,
+    "same_length_wrong": 553,
+    "graphemes_ref": 117658,
+    "graphemes_pred": 119970,
+    "n_ref": 117658,
+    "n_pred": 120040,
+    "D": 1744,
+    "I": 4145,
+    "S": 1586,
+    "D_fields": 606,
+    "silent_D": 290,
+    "missed_nonempty": 80,
+    "blank_output": 3,
+    "nonempty_unflagged": 10946,
+    "nonempty_unflagged_wrong": 690,
+    "nonempty_silent_D": 210,
+    "wrong_accepted": 770,
+    "reviewed": 817,
+    "amounts": 3040,
+    "amount_digits_wrong": 323,
+    "silent_amount": 148,
+    "nonempty_silent_amount": 102,
+    "exact_rate": 0.8803454,
+    "length_rate": 0.9258224,
+    "edit_rates": {
+     "D": 0.0148226,
+     "I": 0.0352292,
+     "S": 0.0134797
+    },
+    "D_field_rate": 0.0498355,
+    "silent_D_rate": 0.0238487
+   }
+  },
+  "test-int8-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial_int8",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11338,
+     "cell_grid_diffs": 0,
+     "aligned": 8834,
+     "grid_text_exact": 7948,
+     "grid_vs_line_diff": 231
+    },
+    "total_wall_s": 148.508,
+    "total_cpu_s": 244.246,
+    "cpu_ms_page": 763.27,
+    "wall_ms_page": 464.09,
+    "pages_per_second": 2.1548,
+    "parent_peak_mib": 1176.1,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 329.75,
+     "p95": 505.92
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 93.89,
+     "p95": 153.02
+    },
+    "page_stages_ms": {
+     "p50": 424.76,
+     "p95": 643.13
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 26,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 124,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8296407,
+     0.8592217
+    ],
+    "accepted_accuracy": [
+     0.9983487,
+     0.9996118
+    ],
+    "proposed_minus_before": [
+     0.0755688,
+     0.0985505
+    ]
+   },
+   "all": {
+    "glyphs": 117658,
+    "glyph_centers_uncovered": 809,
+    "fields": 12160,
+    "corrected": 1076,
+    "regressed": 25,
+    "regressed_accepted": 1,
+    "duplicates_fixed": 3,
+    "merged_regressions": 38,
+    "accepted": 10279,
+    "accepted_correct": 10269,
+    "accepted_amount": 2035,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "missed_reviewed": 44,
+    "rereads": 2975,
+    "overlap_fields": 59,
+    "count_predicted": 11840,
+    "count_exact": 11670,
+    "count_contains": 11719,
+    "missing_before": 44,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "known_false_unknown": 20,
+    "known": 11840,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "status": {
+     "確定": 10279,
+     "確認済み空欄": 295,
+     "要確認": 1463,
+     "未検出": 103,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "reasons": {
+     "fragile_amount_sign": 585,
+     "scan_phase_risk": 683,
+     "prediction_risk": 748,
+     "grid_disagreement": 188,
+     "uncertain_amount_mark": 546,
+     "blank_unverified": 19,
+     "unstable_read": 251,
+     "conflicting_amount": 166,
+     "unconfirmed_alternative": 132,
+     "count_uncertain": 143,
+     "unexplained_ink": 97,
+     "count_mismatch": 41,
+     "ink_without_detection": 84,
+     "overlapping_sources": 59,
+     "unknown_symbol": 1,
+     "cross_field": 196,
+     "insufficient_contrast": 3,
+     "no_visual_verification": 3,
+     "original_unknown": 18,
+     "boundary_ink": 19,
+     "specified_length_mismatch": 3,
+     "output_on_blank": 1,
+     "visual_rejection": 1
+    },
+    "automatic_rate": 0.8453125,
+    "accepted_accuracy": 0.9990271,
+    "accepted_accuracy_ci95": [
+     0.99821,
+     0.9994715
+    ],
+    "silent_D_ci95": [
+     0.0,
+     0.0003158
+    ],
+    "silent_amount_ci95": [
+     0.0,
+     0.001262
+    ],
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003736
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018841
+    ],
+    "known_false_unknown_rate": 0.0016892,
+    "count_exact_rate": 0.9856419,
+    "reread_rate": 0.2446546,
+    "stages": {
+     "before": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10764,
+      "raw_exact": 10760,
+      "length_exact": 11318,
+      "same_length_wrong": 554,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 120133,
+      "n_ref": 117658,
+      "n_pred": 120204,
+      "D": 1486,
+      "I": 4051,
+      "S": 1510,
+      "D_fields": 569,
+      "silent_D": 252,
+      "missed_nonempty": 44,
+      "blank_output": 4,
+      "nonempty_unflagged": 10982,
+      "nonempty_unflagged_wrong": 668,
+      "nonempty_silent_D": 208,
+      "wrong_accepted": 712,
+      "reviewed": 818,
+      "amounts": 3040,
+      "amount_digits_wrong": 282,
+      "silent_amount": 106,
+      "nonempty_silent_amount": 89,
+      "exact_rate": 0.8851974,
+      "length_rate": 0.9307566,
+      "edit_rates": {
+       "D": 0.0126298,
+       "I": 0.0344303,
+       "S": 0.0128338
+      },
+      "D_field_rate": 0.0467928,
+      "silent_D_rate": 0.0207237
+     },
+     "merged": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10729,
+      "raw_exact": 10725,
+      "length_exact": 11281,
+      "same_length_wrong": 552,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 119369,
+      "n_ref": 117658,
+      "n_pred": 119440,
+      "D": 1783,
+      "I": 3584,
+      "S": 1529,
+      "D_fields": 610,
+      "silent_D": 292,
+      "missed_nonempty": 84,
+      "blank_output": 4,
+      "nonempty_unflagged": 10900,
+      "nonempty_unflagged_wrong": 624,
+      "nonempty_silent_D": 208,
+      "wrong_accepted": 708,
+      "reviewed": 860,
+      "amounts": 3040,
+      "amount_digits_wrong": 313,
+      "silent_amount": 130,
+      "nonempty_silent_amount": 82,
+      "exact_rate": 0.8823191,
+      "length_rate": 0.9277138,
+      "edit_rates": {
+       "D": 0.0151541,
+       "I": 0.0304612,
+       "S": 0.0129953
+      },
+      "D_field_rate": 0.0501645,
+      "silent_D_rate": 0.0240132
+     },
+     "first_view": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11729,
+      "raw_exact": 11729,
+      "length_exact": 11986,
+      "same_length_wrong": 257,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117540,
+      "n_ref": 117658,
+      "n_pred": 117540,
+      "D": 254,
+      "I": 159,
+      "S": 544,
+      "D_fields": 156,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 0,
+      "nonempty_unflagged_wrong": 0,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 0,
+      "reviewed": 12160,
+      "amounts": 3040,
+      "amount_digits_wrong": 100,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9645559,
+      "length_rate": 0.9856908,
+      "edit_rates": {
+       "D": 0.0021588,
+       "I": 0.0013514,
+       "S": 0.0046236
+      },
+      "D_field_rate": 0.0128289,
+      "silent_D_rate": 0.0
+     },
+     "proposed": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11815,
+      "raw_exact": 11813,
+      "length_exact": 12017,
+      "same_length_wrong": 202,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 118022,
+      "n_ref": 117658,
+      "n_pred": 118023,
+      "D": 183,
+      "I": 568,
+      "S": 435,
+      "D_fields": 118,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 10279,
+      "nonempty_unflagged_wrong": 10,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 10,
+      "reviewed": 1881,
+      "amounts": 3040,
+      "amount_digits_wrong": 96,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9716283,
+      "length_rate": 0.9882401,
+      "edit_rates": {
+       "D": 0.0015554,
+       "I": 0.0048276,
+       "S": 0.0036972
+      },
+      "D_field_rate": 0.0097039,
+      "silent_D_rate": 0.0
+     }
+    }
+   },
+   "clean": {
+    "fields": 6080,
+    "accepted": 5814,
+    "accepted_correct": 5814,
+    "automatic_rate": 0.95625,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 1445,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0006603
+    ],
+    "accepted_accuracy_ci95": [
+     0.9993397,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0026514
+    ],
+    "regressed": 0,
+    "corrected": 114,
+    "regressed_accepted": 0,
+    "known": 5920,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 14,
+    "missed_reviewed": 14,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 5814,
+     "確認済み空欄": 160,
+     "要確認": 73,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 6078,
+     "D": 0,
+     "I": 0,
+     "S": 2,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 0
+    }
+   },
+   "required": {
+    "fields": 11840,
+    "accepted": 10279,
+    "accepted_correct": 10269,
+    "automatic_rate": 0.8681588,
+    "accepted_accuracy": 0.9990271,
+    "accepted_amount": 2035,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003736
+    ],
+    "accepted_accuracy_ci95": [
+     0.99821,
+     0.9994715
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018841
+    ],
+    "regressed": 25,
+    "corrected": 1076,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 44,
+    "missed_reviewed": 44,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10279,
+     "要確認": 1457,
+     "未検出": 84,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 11499,
+     "D": 183,
+     "I": 425,
+     "S": 435,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 2960,
+     "amount_digits_wrong": 96
+    }
+   },
+   "fax": {
+    "fields": 6080,
+    "accepted": 4465,
+    "accepted_correct": 4455,
+    "automatic_rate": 0.734375,
+    "accepted_accuracy": 0.9977604,
+    "accepted_amount": 590,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0008596
+    ],
+    "accepted_accuracy_ci95": [
+     0.995882,
+     0.998783
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0064688
+    ],
+    "regressed": 25,
+    "corrected": 962,
+    "regressed_accepted": 1,
+    "known": 5920,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 30,
+    "missed_reviewed": 30,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 4465,
+     "要確認": 1390,
+     "未検出": 70,
+     "確認済み空欄": 135,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 5737,
+     "D": 183,
+     "I": 568,
+     "S": 433,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 96
+    }
+   },
+   "rotated": {
+    "fields": 984,
+    "accepted": 744,
+    "accepted_correct": 741,
+    "automatic_rate": 0.7560976,
+    "accepted_accuracy": 0.9959677,
+    "accepted_amount": 127,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0051367
+    ],
+    "accepted_accuracy_ci95": [
+     0.9882124,
+     0.9986277
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0293596
+    ],
+    "regressed": 1,
+    "corrected": 145,
+    "regressed_accepted": 0,
+    "known": 958,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 31,
+    "missed_reviewed": 31,
+    "blanks": 26,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 744,
+     "確認済み空欄": 25,
+     "要確認": 148,
+     "未検出": 66,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 955,
+     "D": 10,
+     "I": 5,
+     "S": 39,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 246,
+     "amount_digits_wrong": 4
+    }
+   }
+  },
+  "test-int8-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial_int8",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11844,
+     "cell_grid_diffs": 0,
+     "aligned": 9595,
+     "grid_text_exact": 8644,
+     "grid_vs_line_diff": 263
+    },
+    "total_wall_s": 202.886,
+    "total_cpu_s": 290.987,
+    "cpu_ms_page": 909.34,
+    "wall_ms_page": 634.02,
+    "pages_per_second": 1.5772,
+    "parent_peak_mib": 518.6,
+    "child_peak_mib": 559.7,
+    "ocr_ms": {
+     "p50": 447.0,
+     "p95": 670.15
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 94.02,
+     "p95": 146.78
+    },
+    "page_stages_ms": {
+     "p50": 537.67,
+     "p95": 803.09
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 29,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 122,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8290632,
+     0.8585642
+    ],
+    "accepted_accuracy": [
+     0.9983473,
+     0.9996114
+    ],
+    "proposed_minus_before": [
+     0.0757219,
+     0.0986021
+    ]
+   },
+   "all": {
+    "glyphs": 117658,
+    "glyph_centers_uncovered": 882,
+    "fields": 12160,
+    "corrected": 1077,
+    "regressed": 24,
+    "regressed_accepted": 1,
+    "duplicates_fixed": 3,
+    "merged_regressions": 44,
+    "accepted": 10271,
+    "accepted_correct": 10261,
+    "accepted_amount": 2034,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "missed_reviewed": 36,
+    "rereads": 2973,
+    "overlap_fields": 67,
+    "count_predicted": 11840,
+    "count_exact": 11670,
+    "count_contains": 11719,
+    "missing_before": 36,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "known_false_unknown": 20,
+    "known": 11840,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "status": {
+     "確定": 10271,
+     "確認済み空欄": 296,
+     "要確認": 1469,
+     "未検出": 104,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "reasons": {
+     "fragile_amount_sign": 585,
+     "scan_phase_risk": 682,
+     "prediction_risk": 750,
+     "grid_disagreement": 210,
+     "uncertain_amount_mark": 545,
+     "blank_unverified": 19,
+     "unstable_read": 254,
+     "conflicting_amount": 168,
+     "unconfirmed_alternative": 133,
+     "count_uncertain": 142,
+     "unexplained_ink": 108,
+     "count_mismatch": 41,
+     "ink_without_detection": 85,
+     "original_unknown": 18,
+     "overlapping_sources": 67,
+     "unknown_symbol": 1,
+     "cross_field": 189,
+     "insufficient_contrast": 3,
+     "no_visual_verification": 3,
+     "boundary_ink": 19,
+     "specified_length_mismatch": 3,
+     "output_on_blank": 1,
+     "visual_rejection": 1
+    },
+    "automatic_rate": 0.8446546,
+    "accepted_accuracy": 0.9990264,
+    "accepted_accuracy_ci95": [
+     0.9982086,
+     0.9994711
+    ],
+    "silent_D_ci95": [
+     0.0,
+     0.0003158
+    ],
+    "silent_amount_ci95": [
+     0.0,
+     0.001262
+    ],
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003739
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018851
+    ],
+    "known_false_unknown_rate": 0.0016892,
+    "count_exact_rate": 0.9856419,
+    "reread_rate": 0.2444901,
+    "stages": {
+     "before": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10762,
+      "raw_exact": 10758,
+      "length_exact": 11321,
+      "same_length_wrong": 559,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 120576,
+      "n_ref": 117658,
+      "n_pred": 120646,
+      "D": 1413,
+      "I": 4420,
+      "S": 1519,
+      "D_fields": 563,
+      "silent_D": 248,
+      "missed_nonempty": 36,
+      "blank_output": 4,
+      "nonempty_unflagged": 10991,
+      "nonempty_unflagged_wrong": 677,
+      "nonempty_silent_D": 212,
+      "wrong_accepted": 713,
+      "reviewed": 817,
+      "amounts": 3040,
+      "amount_digits_wrong": 282,
+      "silent_amount": 107,
+      "nonempty_silent_amount": 91,
+      "exact_rate": 0.8850329,
+      "length_rate": 0.9310033,
+      "edit_rates": {
+       "D": 0.0120094,
+       "I": 0.0375665,
+       "S": 0.0129103
+      },
+      "D_field_rate": 0.0462993,
+      "silent_D_rate": 0.0203947
+     },
+     "merged": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10721,
+      "raw_exact": 10717,
+      "length_exact": 11278,
+      "same_length_wrong": 557,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 119491,
+      "n_ref": 117658,
+      "n_pred": 119561,
+      "D": 1792,
+      "I": 3714,
+      "S": 1586,
+      "D_fields": 610,
+      "silent_D": 294,
+      "missed_nonempty": 85,
+      "blank_output": 4,
+      "nonempty_unflagged": 10897,
+      "nonempty_unflagged_wrong": 627,
+      "nonempty_silent_D": 209,
+      "wrong_accepted": 712,
+      "reviewed": 862,
+      "amounts": 3040,
+      "amount_digits_wrong": 314,
+      "silent_amount": 129,
+      "nonempty_silent_amount": 81,
+      "exact_rate": 0.8816612,
+      "length_rate": 0.9274671,
+      "edit_rates": {
+       "D": 0.0152306,
+       "I": 0.0315661,
+       "S": 0.0134797
+      },
+      "D_field_rate": 0.0501645,
+      "silent_D_rate": 0.0241776
+     },
+     "first_view": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11729,
+      "raw_exact": 11729,
+      "length_exact": 11986,
+      "same_length_wrong": 257,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117535,
+      "n_ref": 117658,
+      "n_pred": 117535,
+      "D": 254,
+      "I": 154,
+      "S": 544,
+      "D_fields": 156,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 0,
+      "nonempty_unflagged_wrong": 0,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 0,
+      "reviewed": 12160,
+      "amounts": 3040,
+      "amount_digits_wrong": 100,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9645559,
+      "length_rate": 0.9856908,
+      "edit_rates": {
+       "D": 0.0021588,
+       "I": 0.0013089,
+       "S": 0.0046236
+      },
+      "D_field_rate": 0.0128289,
+      "silent_D_rate": 0.0
+     },
+     "proposed": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11815,
+      "raw_exact": 11813,
+      "length_exact": 12019,
+      "same_length_wrong": 204,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117945,
+      "n_ref": 117658,
+      "n_pred": 117946,
+      "D": 179,
+      "I": 487,
+      "S": 436,
+      "D_fields": 117,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 10271,
+      "nonempty_unflagged_wrong": 10,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 10,
+      "reviewed": 1889,
+      "amounts": 3040,
+      "amount_digits_wrong": 95,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9716283,
+      "length_rate": 0.9884046,
+      "edit_rates": {
+       "D": 0.0015214,
+       "I": 0.0041391,
+       "S": 0.0037057
+      },
+      "D_field_rate": 0.0096217,
+      "silent_D_rate": 0.0
+     }
+    }
+   },
+   "clean": {
+    "fields": 6080,
+    "accepted": 5813,
+    "accepted_correct": 5813,
+    "automatic_rate": 0.9560855,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 1445,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0006604
+    ],
+    "accepted_accuracy_ci95": [
+     0.9993396,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0026514
+    ],
+    "regressed": 0,
+    "corrected": 111,
+    "regressed_accepted": 0,
+    "known": 5920,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 11,
+    "missed_reviewed": 11,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 5813,
+     "確認済み空欄": 160,
+     "部分不明": 1,
+     "要確認": 73,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 6076,
+     "D": 0,
+     "I": 1,
+     "S": 3,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 0
+    }
+   },
+   "kind_id": {
+    "fields": 3040,
+    "accepted": 2675,
+    "accepted_correct": 2672,
+    "automatic_rate": 0.8799342,
+    "accepted_accuracy": 0.9988785,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.001434
+    ],
+    "accepted_accuracy_ci95": [
+     0.9967077,
+     0.9996185
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 1,
+    "corrected": 279,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 7,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2675,
+     "確認済み空欄": 65,
+     "未検出": 13,
+     "要確認": 280,
+     "部分不明": 7
+    },
+    "proposed": {
+     "exact": 2962,
+     "D": 38,
+     "I": 282,
+     "S": 113,
+     "silent_D": 0
+    }
+   },
+   "required": {
+    "fields": 11840,
+    "accepted": 10271,
+    "accepted_correct": 10261,
+    "automatic_rate": 0.8674831,
+    "accepted_accuracy": 0.9990264,
+    "accepted_amount": 2034,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003739
+    ],
+    "accepted_accuracy_ci95": [
+     0.9982086,
+     0.9994711
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018851
+    ],
+    "regressed": 24,
+    "corrected": 1077,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 36,
+    "missed_reviewed": 36,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10271,
+     "要確認": 1464,
+     "未検出": 85,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 11499,
+     "D": 179,
+     "I": 349,
+     "S": 436,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 2960,
+     "amount_digits_wrong": 95
+    }
+   },
+   "kind_amount": {
+    "fields": 3040,
+    "accepted": 2034,
+    "accepted_correct": 2034,
+    "automatic_rate": 0.6690789,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 2034,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0018851
+    ],
+    "accepted_accuracy_ci95": [
+     0.9981149,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018851
+    ],
+    "regressed": 18,
+    "corrected": 271,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 7,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 16,
+    "missed_reviewed": 16,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2034,
+     "要確認": 871,
+     "確認済み空欄": 80,
+     "未検出": 48,
+     "部分不明": 7
+    },
+    "proposed": {
+     "exact": 2865,
+     "D": 90,
+     "I": 93,
+     "S": 178,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 3040,
+     "amount_digits_wrong": 95
+    }
+   },
+   "kind_date": {
+    "fields": 3040,
+    "accepted": 2701,
+    "accepted_correct": 2697,
+    "automatic_rate": 0.8884868,
+    "accepted_accuracy": 0.9985191,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0014202
+    ],
+    "accepted_accuracy_ci95": [
+     0.9961982,
+     0.9994239
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 3,
+    "corrected": 290,
+    "regressed_accepted": 1,
+    "known": 2960,
+    "known_false_unknown": 5,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 16,
+    "missed_reviewed": 16,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2701,
+     "確認済み空欄": 79,
+     "要確認": 226,
+     "未検出": 29,
+     "部分不明": 4,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 2975,
+     "D": 42,
+     "I": 100,
+     "S": 108,
+     "silent_D": 0
+    }
+   },
+   "kind_account": {
+    "fields": 3040,
+    "accepted": 2861,
+    "accepted_correct": 2858,
+    "automatic_rate": 0.9411184,
+    "accepted_accuracy": 0.9989514,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0013409
+    ],
+    "accepted_accuracy_ci95": [
+     0.9969214,
+     0.9996433
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 2,
+    "corrected": 237,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 3,
+    "missed_reviewed": 3,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2861,
+     "確認済み空欄": 72,
+     "要確認": 92,
+     "未検出": 14,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 3013,
+     "D": 9,
+     "I": 12,
+     "S": 37,
+     "silent_D": 0
+    }
+   },
+   "fax": {
+    "fields": 6080,
+    "accepted": 4458,
+    "accepted_correct": 4448,
+    "automatic_rate": 0.7332237,
+    "accepted_accuracy": 0.9977568,
+    "accepted_amount": 589,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.000861
+    ],
+    "accepted_accuracy_ci95": [
+     0.9958755,
+     0.9987811
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0064797
+    ],
+    "regressed": 24,
+    "corrected": 966,
+    "regressed_accepted": 1,
+    "known": 5920,
+    "known_false_unknown": 19,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 25,
+    "missed_reviewed": 25,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 4458,
+     "要確認": 1396,
+     "未検出": 71,
+     "確認済み空欄": 136,
+     "部分不明": 18,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 5739,
+     "D": 179,
+     "I": 486,
+     "S": 433,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 95
+    }
+   },
+   "rotated": {
+    "fields": 984,
+    "accepted": 745,
+    "accepted_correct": 742,
+    "automatic_rate": 0.7571138,
+    "accepted_accuracy": 0.9959732,
+    "accepted_amount": 127,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0051299
+    ],
+    "accepted_accuracy_ci95": [
+     0.9882282,
+     0.9986296
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0293596
+    ],
+    "regressed": 1,
+    "corrected": 142,
+    "regressed_accepted": 0,
+    "known": 958,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 23,
+    "missed_reviewed": 23,
+    "blanks": 26,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 745,
+     "確認済み空欄": 26,
+     "要確認": 146,
+     "未検出": 66,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 955,
+     "D": 9,
+     "I": 3,
+     "S": 41,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 246,
+     "amount_digits_wrong": 4
+    }
+   }
+  },
+  "test-int8-rust4": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial_int8",
+    "split": "test",
+    "pages": 320,
+    "workers": 4,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11844,
+     "cell_grid_diffs": 0,
+     "aligned": 9595,
+     "grid_text_exact": 8644,
+     "grid_vs_line_diff": 263
+    },
+    "total_wall_s": 111.71,
+    "total_cpu_s": 314.715,
+    "cpu_ms_page": 983.49,
+    "wall_ms_page": 349.09,
+    "pages_per_second": 2.8646,
+    "parent_peak_mib": 537.7,
+    "child_peak_mib": 1032.5,
+    "ocr_ms": {
+     "p50": 719.0,
+     "p95": 1186.35
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 92.77,
+     "p95": 142.79
+    },
+    "page_stages_ms": {
+     "p50": 813.21,
+     "p95": 1265.51
+    },
+    "policy": "ed66bab61c2b89960b58c6f4ed749bf6cb01d3fafc071d31e59628ce4a3cc53a",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 29,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 122,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8290632,
+     0.8585642
+    ],
+    "accepted_accuracy": [
+     0.9983473,
+     0.9996114
+    ],
+    "proposed_minus_before": [
+     0.0757219,
+     0.0986021
+    ]
+   },
+   "all": {
+    "fields": 12160,
+    "accepted": 10271,
+    "accepted_correct": 10261,
+    "automatic_rate": 0.8446546,
+    "accepted_accuracy": 0.9990264,
+    "accepted_amount": 2034,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003739
+    ],
+    "accepted_accuracy_ci95": [
+     0.9982086,
+     0.9994711
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018851
+    ],
+    "regressed": 24,
+    "corrected": 1077,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 36,
+    "missed_reviewed": 36,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10271,
+     "確認済み空欄": 296,
+     "要確認": 1469,
+     "未検出": 104,
+     "部分不明": 19,
+     "読取不能": 1
+    },
+    "proposed": {
+     "exact": 11815,
+     "D": 179,
+     "I": 487,
+     "S": 436,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 3040,
+     "amount_digits_wrong": 95
+    }
+   }
+  },
+  "test-std-old1": {
+   "timing": {
+    "engine": "legacy_rust",
+    "profile": "commercial",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": null,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "outside": 29,
+     "tables": 284,
+     "pages_with_table": 278,
+     "csv_grid_diffs": 0,
+     "cells": 8436,
+     "cell_grid_diffs": 0,
+     "aligned": 5427,
+     "grid_text_exact": 5105,
+     "grid_vs_line_diff": 95
+    },
+    "total_wall_s": 159.3,
+    "total_cpu_s": 235.948,
+    "cpu_ms_page": 737.34,
+    "wall_ms_page": 497.81,
+    "pages_per_second": 2.0088,
+    "parent_peak_mib": 130.2,
+    "child_peak_mib": 648.4,
+    "ocr_ms": {
+     "p50": 459.5,
+     "p95": 658.4
+    },
+    "seal": false
+   },
+   "before": {
+    "fields": 12160,
+    "nonempty": 11840,
+    "exact": 10721,
+    "raw_exact": 10717,
+    "length_exact": 11281,
+    "same_length_wrong": 560,
+    "graphemes_ref": 117658,
+    "graphemes_pred": 120075,
+    "n_ref": 117658,
+    "n_pred": 120144,
+    "D": 1687,
+    "I": 4192,
+    "S": 1585,
+    "D_fields": 580,
+    "silent_D": 270,
+    "missed_nonempty": 80,
+    "blank_output": 3,
+    "nonempty_unflagged": 10954,
+    "nonempty_unflagged_wrong": 677,
+    "nonempty_silent_D": 190,
+    "wrong_accepted": 757,
+    "reviewed": 809,
+    "amounts": 3040,
+    "amount_digits_wrong": 319,
+    "silent_amount": 141,
+    "nonempty_silent_amount": 95,
+    "exact_rate": 0.8816612,
+    "length_rate": 0.9277138,
+    "edit_rates": {
+     "D": 0.0143382,
+     "I": 0.0356287,
+     "S": 0.0134712
+    },
+    "D_field_rate": 0.0476974,
+    "silent_D_rate": 0.0222039
+   }
+  },
+  "test-std-python1": {
+   "timing": {
+    "engine": "python",
+    "profile": "commercial",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": 4,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11338,
+     "cell_grid_diffs": 0,
+     "aligned": 8834,
+     "grid_text_exact": 7962,
+     "grid_vs_line_diff": 224
+    },
+    "total_wall_s": 149.407,
+    "total_cpu_s": 253.426,
+    "cpu_ms_page": 791.96,
+    "wall_ms_page": 466.9,
+    "pages_per_second": 2.1418,
+    "parent_peak_mib": 1211.8,
+    "child_peak_mib": 0.0,
+    "ocr_ms": {
+     "p50": 339.43,
+     "p95": 495.56
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 93.88,
+     "p95": 147.3
+    },
+    "page_stages_ms": {
+     "p50": 431.77,
+     "p95": 614.07
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 27,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 124,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8306876,
+     0.860043
+    ],
+    "accepted_accuracy": [
+     0.9984683,
+     0.9997037
+    ],
+    "proposed_minus_before": [
+     0.0748329,
+     0.097391
+    ]
+   },
+   "all": {
+    "glyphs": 117658,
+    "glyph_centers_uncovered": 809,
+    "fields": 12160,
+    "corrected": 1069,
+    "regressed": 29,
+    "regressed_accepted": 1,
+    "duplicates_fixed": 3,
+    "merged_regressions": 39,
+    "accepted": 10290,
+    "accepted_correct": 10281,
+    "accepted_amount": 2039,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "missed_reviewed": 44,
+    "rereads": 2953,
+    "overlap_fields": 59,
+    "count_predicted": 11840,
+    "count_exact": 11670,
+    "count_contains": 11719,
+    "missing_before": 44,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "known_false_unknown": 21,
+    "known": 11840,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "status": {
+     "確定": 10290,
+     "確認済み空欄": 295,
+     "要確認": 1451,
+     "未検出": 103,
+     "部分不明": 21
+    },
+    "reasons": {
+     "fragile_amount_sign": 586,
+     "scan_phase_risk": 684,
+     "prediction_risk": 762,
+     "grid_disagreement": 181,
+     "uncertain_amount_mark": 542,
+     "blank_unverified": 19,
+     "unstable_read": 242,
+     "conflicting_amount": 165,
+     "count_uncertain": 143,
+     "unexplained_ink": 102,
+     "count_mismatch": 40,
+     "unconfirmed_alternative": 127,
+     "ink_without_detection": 84,
+     "overlapping_sources": 59,
+     "unknown_symbol": 2,
+     "cross_field": 196,
+     "insufficient_contrast": 3,
+     "no_visual_verification": 3,
+     "original_unknown": 19,
+     "boundary_ink": 19,
+     "specified_length_mismatch": 3,
+     "output_on_blank": 1
+    },
+    "automatic_rate": 0.8462171,
+    "accepted_accuracy": 0.9991254,
+    "accepted_accuracy_ci95": [
+     0.9983384,
+     0.9995398
+    ],
+    "silent_D_ci95": [
+     0.0,
+     0.0003158
+    ],
+    "silent_amount_ci95": [
+     0.0,
+     0.001262
+    ],
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003732
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018804
+    ],
+    "known_false_unknown_rate": 0.0017736,
+    "count_exact_rate": 0.9856419,
+    "reread_rate": 0.2428454,
+    "stages": {
+     "before": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10777,
+      "raw_exact": 10773,
+      "length_exact": 11343,
+      "same_length_wrong": 566,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 120248,
+      "n_ref": 117658,
+      "n_pred": 120315,
+      "D": 1431,
+      "I": 4108,
+      "S": 1522,
+      "D_fields": 544,
+      "silent_D": 234,
+      "missed_nonempty": 44,
+      "blank_output": 4,
+      "nonempty_unflagged": 10991,
+      "nonempty_unflagged_wrong": 659,
+      "nonempty_silent_D": 190,
+      "wrong_accepted": 703,
+      "reviewed": 809,
+      "amounts": 3040,
+      "amount_digits_wrong": 282,
+      "silent_amount": 104,
+      "nonempty_silent_amount": 87,
+      "exact_rate": 0.8862664,
+      "length_rate": 0.9328125,
+      "edit_rates": {
+       "D": 0.0121624,
+       "I": 0.0349148,
+       "S": 0.0129358
+      },
+      "D_field_rate": 0.0447368,
+      "silent_D_rate": 0.0192434
+     },
+     "merged": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10741,
+      "raw_exact": 10737,
+      "length_exact": 11306,
+      "same_length_wrong": 565,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 119485,
+      "n_ref": 117658,
+      "n_pred": 119552,
+      "D": 1728,
+      "I": 3642,
+      "S": 1540,
+      "D_fields": 585,
+      "silent_D": 273,
+      "missed_nonempty": 84,
+      "blank_output": 4,
+      "nonempty_unflagged": 10910,
+      "nonempty_unflagged_wrong": 617,
+      "nonempty_silent_D": 189,
+      "wrong_accepted": 701,
+      "reviewed": 850,
+      "amounts": 3040,
+      "amount_digits_wrong": 313,
+      "silent_amount": 129,
+      "nonempty_silent_amount": 81,
+      "exact_rate": 0.8833059,
+      "length_rate": 0.9297697,
+      "edit_rates": {
+       "D": 0.0146866,
+       "I": 0.0309541,
+       "S": 0.0130888
+      },
+      "D_field_rate": 0.0481086,
+      "silent_D_rate": 0.0224507
+     },
+     "first_view": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11729,
+      "raw_exact": 11729,
+      "length_exact": 11986,
+      "same_length_wrong": 257,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117540,
+      "n_ref": 117658,
+      "n_pred": 117540,
+      "D": 254,
+      "I": 159,
+      "S": 544,
+      "D_fields": 156,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 0,
+      "nonempty_unflagged_wrong": 0,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 0,
+      "reviewed": 12160,
+      "amounts": 3040,
+      "amount_digits_wrong": 100,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9645559,
+      "length_rate": 0.9856908,
+      "edit_rates": {
+       "D": 0.0021588,
+       "I": 0.0013514,
+       "S": 0.0046236
+      },
+      "D_field_rate": 0.0128289,
+      "silent_D_rate": 0.0
+     },
+     "proposed": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11817,
+      "raw_exact": 11815,
+      "length_exact": 12012,
+      "same_length_wrong": 195,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 118079,
+      "n_ref": 117658,
+      "n_pred": 118080,
+      "D": 183,
+      "I": 627,
+      "S": 431,
+      "D_fields": 116,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 10290,
+      "nonempty_unflagged_wrong": 9,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 9,
+      "reviewed": 1870,
+      "amounts": 3040,
+      "amount_digits_wrong": 99,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9717928,
+      "length_rate": 0.9878289,
+      "edit_rates": {
+       "D": 0.0015554,
+       "I": 0.005329,
+       "S": 0.0036632
+      },
+      "D_field_rate": 0.0095395,
+      "silent_D_rate": 0.0
+     }
+    }
+   },
+   "clean": {
+    "fields": 6080,
+    "accepted": 5816,
+    "accepted_correct": 5816,
+    "automatic_rate": 0.9565789,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 1446,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0006601
+    ],
+    "accepted_accuracy_ci95": [
+     0.9993399,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0026496
+    ],
+    "regressed": 0,
+    "corrected": 107,
+    "regressed_accepted": 0,
+    "known": 5920,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 14,
+    "missed_reviewed": 14,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 5816,
+     "確認済み空欄": 160,
+     "要確認": 71,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 6078,
+     "D": 0,
+     "I": 0,
+     "S": 2,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 0
+    }
+   },
+   "required": {
+    "fields": 11840,
+    "accepted": 10290,
+    "accepted_correct": 10281,
+    "automatic_rate": 0.8690878,
+    "accepted_accuracy": 0.9991254,
+    "accepted_amount": 2039,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003732
+    ],
+    "accepted_accuracy_ci95": [
+     0.9983384,
+     0.9995398
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018804
+    ],
+    "regressed": 29,
+    "corrected": 1069,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 21,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 44,
+    "missed_reviewed": 44,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10290,
+     "要確認": 1445,
+     "未検出": 84,
+     "部分不明": 21
+    },
+    "proposed": {
+     "exact": 11501,
+     "D": 183,
+     "I": 484,
+     "S": 431,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 2960,
+     "amount_digits_wrong": 99
+    }
+   },
+   "fax": {
+    "fields": 6080,
+    "accepted": 4474,
+    "accepted_correct": 4465,
+    "automatic_rate": 0.7358553,
+    "accepted_accuracy": 0.9979884,
+    "accepted_amount": 593,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0008579
+    ],
+    "accepted_accuracy_ci95": [
+     0.996181,
+     0.9989413
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0064363
+    ],
+    "regressed": 29,
+    "corrected": 962,
+    "regressed_accepted": 1,
+    "known": 5920,
+    "known_false_unknown": 21,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 30,
+    "missed_reviewed": 30,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 4474,
+     "要確認": 1380,
+     "未検出": 70,
+     "確認済み空欄": 135,
+     "部分不明": 21
+    },
+    "proposed": {
+     "exact": 5739,
+     "D": 183,
+     "I": 627,
+     "S": 429,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 99
+    }
+   },
+   "rotated": {
+    "fields": 984,
+    "accepted": 745,
+    "accepted_correct": 742,
+    "automatic_rate": 0.7571138,
+    "accepted_accuracy": 0.9959732,
+    "accepted_amount": 129,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0051299
+    ],
+    "accepted_accuracy_ci95": [
+     0.9882282,
+     0.9986296
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0289176
+    ],
+    "regressed": 1,
+    "corrected": 146,
+    "regressed_accepted": 0,
+    "known": 958,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 31,
+    "missed_reviewed": 31,
+    "blanks": 26,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 745,
+     "確認済み空欄": 25,
+     "要確認": 147,
+     "未検出": 66,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 957,
+     "D": 9,
+     "I": 5,
+     "S": 39,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 246,
+     "amount_digits_wrong": 4
+    }
+   }
+  },
+  "test-std-rust1": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial",
+    "split": "test",
+    "pages": 320,
+    "workers": 1,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11844,
+     "cell_grid_diffs": 0,
+     "aligned": 9595,
+     "grid_text_exact": 8657,
+     "grid_vs_line_diff": 256
+    },
+    "total_wall_s": 211.283,
+    "total_cpu_s": 313.103,
+    "cpu_ms_page": 978.45,
+    "wall_ms_page": 660.26,
+    "pages_per_second": 1.5146,
+    "parent_peak_mib": 518.8,
+    "child_peak_mib": 563.9,
+    "ocr_ms": {
+     "p50": 472.5,
+     "p95": 708.2
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 93.41,
+     "p95": 146.82
+    },
+    "page_stages_ms": {
+     "p50": 560.5,
+     "p95": 824.75
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 29,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 124,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8302261,
+     0.8595305
+    ],
+    "accepted_accuracy": [
+     0.9983451,
+     0.9996123
+    ],
+    "proposed_minus_before": [
+     0.0746243,
+     0.0972506
+    ]
+   },
+   "all": {
+    "glyphs": 117658,
+    "glyph_centers_uncovered": 882,
+    "fields": 12160,
+    "corrected": 1069,
+    "regressed": 30,
+    "regressed_accepted": 1,
+    "duplicates_fixed": 3,
+    "merged_regressions": 45,
+    "accepted": 10283,
+    "accepted_correct": 10273,
+    "accepted_amount": 2038,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "missed_reviewed": 36,
+    "rereads": 2953,
+    "overlap_fields": 67,
+    "count_predicted": 11840,
+    "count_exact": 11670,
+    "count_contains": 11719,
+    "missing_before": 36,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "known_false_unknown": 20,
+    "known": 11840,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "status": {
+     "確定": 10283,
+     "確認済み空欄": 296,
+     "要確認": 1457,
+     "未検出": 104,
+     "部分不明": 20
+    },
+    "reasons": {
+     "fragile_amount_sign": 586,
+     "scan_phase_risk": 683,
+     "prediction_risk": 760,
+     "grid_disagreement": 203,
+     "uncertain_amount_mark": 543,
+     "blank_unverified": 19,
+     "unstable_read": 241,
+     "conflicting_amount": 165,
+     "count_uncertain": 142,
+     "unexplained_ink": 110,
+     "count_mismatch": 40,
+     "unconfirmed_alternative": 128,
+     "ink_without_detection": 85,
+     "overlapping_sources": 67,
+     "unknown_symbol": 2,
+     "cross_field": 191,
+     "insufficient_contrast": 3,
+     "no_visual_verification": 3,
+     "original_unknown": 18,
+     "boundary_ink": 19,
+     "specified_length_mismatch": 3,
+     "output_on_blank": 1
+    },
+    "automatic_rate": 0.8456414,
+    "accepted_accuracy": 0.9990275,
+    "accepted_accuracy_ci95": [
+     0.9982107,
+     0.9994717
+    ],
+    "silent_D_ci95": [
+     0.0,
+     0.0003158
+    ],
+    "silent_amount_ci95": [
+     0.0,
+     0.001262
+    ],
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003734
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018814
+    ],
+    "known_false_unknown_rate": 0.0016892,
+    "count_exact_rate": 0.9856419,
+    "reread_rate": 0.2428454,
+    "stages": {
+     "before": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10778,
+      "raw_exact": 10774,
+      "length_exact": 11345,
+      "same_length_wrong": 567,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 120700,
+      "n_ref": 117658,
+      "n_pred": 120769,
+      "D": 1351,
+      "I": 4481,
+      "S": 1518,
+      "D_fields": 536,
+      "silent_D": 227,
+      "missed_nonempty": 36,
+      "blank_output": 4,
+      "nonempty_unflagged": 10999,
+      "nonempty_unflagged_wrong": 665,
+      "nonempty_silent_D": 191,
+      "wrong_accepted": 701,
+      "reviewed": 809,
+      "amounts": 3040,
+      "amount_digits_wrong": 278,
+      "silent_amount": 101,
+      "nonempty_silent_amount": 85,
+      "exact_rate": 0.8863487,
+      "length_rate": 0.932977,
+      "edit_rates": {
+       "D": 0.0114824,
+       "I": 0.038085,
+       "S": 0.0129018
+      },
+      "D_field_rate": 0.0440789,
+      "silent_D_rate": 0.0186678
+     },
+     "merged": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 10736,
+      "raw_exact": 10732,
+      "length_exact": 11301,
+      "same_length_wrong": 565,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 119615,
+      "n_ref": 117658,
+      "n_pred": 119684,
+      "D": 1730,
+      "I": 3775,
+      "S": 1588,
+      "D_fields": 583,
+      "silent_D": 272,
+      "missed_nonempty": 85,
+      "blank_output": 4,
+      "nonempty_unflagged": 10907,
+      "nonempty_unflagged_wrong": 618,
+      "nonempty_silent_D": 187,
+      "wrong_accepted": 703,
+      "reviewed": 852,
+      "amounts": 3040,
+      "amount_digits_wrong": 310,
+      "silent_amount": 125,
+      "nonempty_silent_amount": 77,
+      "exact_rate": 0.8828947,
+      "length_rate": 0.9293586,
+      "edit_rates": {
+       "D": 0.0147036,
+       "I": 0.0320845,
+       "S": 0.0134967
+      },
+      "D_field_rate": 0.0479441,
+      "silent_D_rate": 0.0223684
+     },
+     "first_view": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11729,
+      "raw_exact": 11729,
+      "length_exact": 11986,
+      "same_length_wrong": 257,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117540,
+      "n_ref": 117658,
+      "n_pred": 117540,
+      "D": 254,
+      "I": 159,
+      "S": 544,
+      "D_fields": 156,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 0,
+      "nonempty_unflagged_wrong": 0,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 0,
+      "reviewed": 12160,
+      "amounts": 3040,
+      "amount_digits_wrong": 100,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9645559,
+      "length_rate": 0.9856908,
+      "edit_rates": {
+       "D": 0.0021588,
+       "I": 0.0013514,
+       "S": 0.0046236
+      },
+      "D_field_rate": 0.0128289,
+      "silent_D_rate": 0.0
+     },
+     "proposed": {
+      "fields": 12160,
+      "nonempty": 11840,
+      "exact": 11817,
+      "raw_exact": 11815,
+      "length_exact": 12014,
+      "same_length_wrong": 197,
+      "graphemes_ref": 117658,
+      "graphemes_pred": 117954,
+      "n_ref": 117658,
+      "n_pred": 117955,
+      "D": 184,
+      "I": 502,
+      "S": 433,
+      "D_fields": 117,
+      "silent_D": 0,
+      "missed_nonempty": 0,
+      "blank_output": 4,
+      "nonempty_unflagged": 10283,
+      "nonempty_unflagged_wrong": 10,
+      "nonempty_silent_D": 0,
+      "wrong_accepted": 10,
+      "reviewed": 1877,
+      "amounts": 3040,
+      "amount_digits_wrong": 97,
+      "silent_amount": 0,
+      "nonempty_silent_amount": 0,
+      "exact_rate": 0.9717928,
+      "length_rate": 0.9879934,
+      "edit_rates": {
+       "D": 0.0015639,
+       "I": 0.0042666,
+       "S": 0.0036802
+      },
+      "D_field_rate": 0.0096217,
+      "silent_D_rate": 0.0
+     }
+    }
+   },
+   "clean": {
+    "fields": 6080,
+    "accepted": 5816,
+    "accepted_correct": 5816,
+    "automatic_rate": 0.9565789,
+    "accepted_accuracy": 1.0,
+    "accepted_amount": 1446,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0006601
+    ],
+    "accepted_accuracy_ci95": [
+     0.9993399,
+     1.0
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0026496
+    ],
+    "regressed": 0,
+    "corrected": 106,
+    "regressed_accepted": 0,
+    "known": 5920,
+    "known_false_unknown": 0,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 11,
+    "missed_reviewed": 11,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 5816,
+     "確認済み空欄": 160,
+     "要確認": 71,
+     "未検出": 33
+    },
+    "proposed": {
+     "exact": 6078,
+     "D": 0,
+     "I": 0,
+     "S": 2,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 0
+    }
+   },
+   "kind_id": {
+    "fields": 3040,
+    "accepted": 2684,
+    "accepted_correct": 2680,
+    "automatic_rate": 0.8828947,
+    "accepted_accuracy": 0.9985097,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0014292
+    ],
+    "accepted_accuracy_ci95": [
+     0.9961741,
+     0.9994203
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 2,
+    "corrected": 274,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 8,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 1,
+    "missed_reviewed": 1,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2684,
+     "確認済み空欄": 65,
+     "未検出": 13,
+     "要確認": 270,
+     "部分不明": 8
+    },
+    "proposed": {
+     "exact": 2963,
+     "D": 38,
+     "I": 323,
+     "S": 111,
+     "silent_D": 0
+    }
+   },
+   "required": {
+    "fields": 11840,
+    "accepted": 10283,
+    "accepted_correct": 10273,
+    "automatic_rate": 0.8684966,
+    "accepted_accuracy": 0.9990275,
+    "accepted_amount": 2038,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003734
+    ],
+    "accepted_accuracy_ci95": [
+     0.9982107,
+     0.9994717
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018814
+    ],
+    "regressed": 30,
+    "corrected": 1069,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 36,
+    "missed_reviewed": 36,
+    "blanks": 0,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10283,
+     "要確認": 1452,
+     "未検出": 85,
+     "部分不明": 20
+    },
+    "proposed": {
+     "exact": 11501,
+     "D": 184,
+     "I": 359,
+     "S": 433,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 2960,
+     "amount_digits_wrong": 97
+    }
+   },
+   "kind_amount": {
+    "fields": 3040,
+    "accepted": 2038,
+    "accepted_correct": 2037,
+    "automatic_rate": 0.6703947,
+    "accepted_accuracy": 0.9995093,
+    "accepted_amount": 2038,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0018814
+    ],
+    "accepted_accuracy_ci95": [
+     0.9972257,
+     0.9999134
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018814
+    ],
+    "regressed": 20,
+    "corrected": 270,
+    "regressed_accepted": 1,
+    "known": 2960,
+    "known_false_unknown": 6,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 16,
+    "missed_reviewed": 16,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2038,
+     "要確認": 868,
+     "確認済み空欄": 80,
+     "未検出": 48,
+     "部分不明": 6
+    },
+    "proposed": {
+     "exact": 2868,
+     "D": 96,
+     "I": 64,
+     "S": 181,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 3040,
+     "amount_digits_wrong": 97
+    }
+   },
+   "kind_date": {
+    "fields": 3040,
+    "accepted": 2703,
+    "accepted_correct": 2701,
+    "automatic_rate": 0.8891447,
+    "accepted_accuracy": 0.9992601,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0014192
+    ],
+    "accepted_accuracy_ci95": [
+     0.997306,
+     0.9997971
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 6,
+    "corrected": 293,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 5,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 16,
+    "missed_reviewed": 16,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2703,
+     "確認済み空欄": 79,
+     "要確認": 224,
+     "未検出": 29,
+     "部分不明": 5
+    },
+    "proposed": {
+     "exact": 2973,
+     "D": 41,
+     "I": 102,
+     "S": 103,
+     "silent_D": 0
+    }
+   },
+   "kind_account": {
+    "fields": 3040,
+    "accepted": 2858,
+    "accepted_correct": 2855,
+    "automatic_rate": 0.9401316,
+    "accepted_accuracy": 0.9989503,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0013423
+    ],
+    "accepted_accuracy_ci95": [
+     0.9969182,
+     0.9996429
+    ],
+    "accepted_amount_digit_error_ci95": null,
+    "regressed": 2,
+    "corrected": 232,
+    "regressed_accepted": 0,
+    "known": 2960,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 3,
+    "missed_reviewed": 3,
+    "blanks": 80,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 2858,
+     "要確認": 95,
+     "確認済み空欄": 72,
+     "未検出": 14,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 3013,
+     "D": 9,
+     "I": 13,
+     "S": 38,
+     "silent_D": 0
+    }
+   },
+   "fax": {
+    "fields": 6080,
+    "accepted": 4467,
+    "accepted_correct": 4457,
+    "automatic_rate": 0.7347039,
+    "accepted_accuracy": 0.9977614,
+    "accepted_amount": 592,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0008592
+    ],
+    "accepted_accuracy_ci95": [
+     0.9958838,
+     0.9987835
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0064471
+    ],
+    "regressed": 30,
+    "corrected": 963,
+    "regressed_accepted": 1,
+    "known": 5920,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 25,
+    "missed_reviewed": 25,
+    "blanks": 160,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 4467,
+     "要確認": 1386,
+     "未検出": 71,
+     "確認済み空欄": 136,
+     "部分不明": 20
+    },
+    "proposed": {
+     "exact": 5739,
+     "D": 184,
+     "I": 502,
+     "S": 431,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 1520,
+     "amount_digits_wrong": 97
+    }
+   },
+   "rotated": {
+    "fields": 984,
+    "accepted": 745,
+    "accepted_correct": 742,
+    "automatic_rate": 0.7571138,
+    "accepted_accuracy": 0.9959732,
+    "accepted_amount": 129,
+    "accepted_amount_wrong": 0,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0051299
+    ],
+    "accepted_accuracy_ci95": [
+     0.9882282,
+     0.9986296
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0289176
+    ],
+    "regressed": 1,
+    "corrected": 141,
+    "regressed_accepted": 0,
+    "known": 958,
+    "known_false_unknown": 1,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 23,
+    "missed_reviewed": 23,
+    "blanks": 26,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 745,
+     "確認済み空欄": 26,
+     "要確認": 146,
+     "未検出": 66,
+     "部分不明": 1
+    },
+    "proposed": {
+     "exact": 957,
+     "D": 10,
+     "I": 4,
+     "S": 38,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 246,
+     "amount_digits_wrong": 4
+    }
+   }
+  },
+  "test-std-rust4": {
+   "timing": {
+    "engine": "rust",
+    "profile": "commercial",
+    "split": "test",
+    "pages": 320,
+    "workers": 4,
+    "python_ort_threads": null,
+    "field_threads": 4,
+    "affinity": [
+     0,
+     2,
+     4,
+     6
+    ],
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "ort": "1.23.2",
+    "manifest": "6a76638afa6243f5375780eba14392b36662623d483061b3de2eb9c6243ed325",
+    "truth": "9cdf173b01046571428fb24b701c44b1a1300918efc9c8878bfcd0ef90f3b200",
+    "table": {
+     "tables": 320,
+     "pages_with_table": 320,
+     "csv_grid_diffs": 0,
+     "cells": 11844,
+     "cell_grid_diffs": 0,
+     "aligned": 9595,
+     "grid_text_exact": 8657,
+     "grid_vs_line_diff": 256
+    },
+    "total_wall_s": 119.334,
+    "total_cpu_s": 330.0,
+    "cpu_ms_page": 1031.25,
+    "wall_ms_page": 372.92,
+    "pages_per_second": 2.6816,
+    "parent_peak_mib": 537.7,
+    "child_peak_mib": 1108.1,
+    "ocr_ms": {
+     "p50": 751.0,
+     "p95": 1145.45
+    },
+    "seal": false,
+    "field_ms": {
+     "p50": 101.06,
+     "p95": 172.58
+    },
+    "page_stages_ms": {
+     "p50": 853.05,
+     "p95": 1256.15
+    },
+    "policy": "f225d530ab46eecaf837b78429dc47ac2499c9019af477b6923ffae836ea3c01",
+    "model": "d40564149dab6b780ccc7d77e6fe83f0e52a4d1f9f1399390b8ec66a5876ec69",
+    "stroke": "69a294fa0d54497ea77ff83518cff27434dd477a94f7c2b366cbc045e852af23",
+    "phase": "0a09cb34bf0c9125cf1872f569d6ca22265eab7cb77fed065b1baa7704a87d59"
+   },
+   "pages": {
+    "pages": 320,
+    "outside": 29,
+    "rows": 3040,
+    "missed_rows": 0,
+    "complete": 124,
+    "complete_wrong": 0,
+    "missed_pages": 0
+   },
+   "paired_ci95": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8302261,
+     0.8595305
+    ],
+    "accepted_accuracy": [
+     0.9983451,
+     0.9996123
+    ],
+    "proposed_minus_before": [
+     0.0746243,
+     0.0972506
+    ]
+   },
+   "all": {
+    "fields": 12160,
+    "accepted": 10283,
+    "accepted_correct": 10273,
+    "automatic_rate": 0.8456414,
+    "accepted_accuracy": 0.9990275,
+    "accepted_amount": 2038,
+    "accepted_amount_wrong": 1,
+    "accepted_amount_signed_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "accepted_D_or_amount_ci95": [
+     0.0,
+     0.0003734
+    ],
+    "accepted_accuracy_ci95": [
+     0.9982107,
+     0.9994717
+    ],
+    "accepted_amount_digit_error_ci95": [
+     0.0,
+     0.0018814
+    ],
+    "regressed": 30,
+    "corrected": 1069,
+    "regressed_accepted": 1,
+    "known": 11840,
+    "known_false_unknown": 20,
+    "unknown": 0,
+    "unknown_flagged": 0,
+    "unknown_held": 0,
+    "controls": 0,
+    "control_exact": 0,
+    "control_false_unknown": 0,
+    "obscured": 0,
+    "obscured_held": 0,
+    "missing_before": 36,
+    "missed_reviewed": 36,
+    "blanks": 320,
+    "blank_false_accepted": 0,
+    "status": {
+     "確定": 10283,
+     "確認済み空欄": 296,
+     "要確認": 1457,
+     "未検出": 104,
+     "部分不明": 20
+    },
+    "proposed": {
+     "exact": 11817,
+     "D": 184,
+     "I": 502,
+     "S": 433,
+     "silent_D": 0,
+     "silent_amount": 0,
+     "amounts": 3040,
+     "amount_digits_wrong": 97
+    }
+   }
+  }
+ },
+ "comparisons": {
+  "test-int8-parity": {
+   "fields": 12160,
+   "source": 180,
+   "candidate": 32,
+   "deletion": 3,
+   "status": 36,
+   "missing": 3,
+   "unknown": 14,
+   "interval": 1,
+   "adopted": 20,
+   "values": 20,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 9,
+   "candidate_regressed": 9,
+   "box_over_one_pixel": 84,
+   "line_count": 63,
+   "pages": 320,
+   "comparable_boxes": 11698,
+   "max_corner_delta_p95": 0.0
+  },
+  "stress-int8-parity": {
+   "fields": 1280,
+   "source": 31,
+   "candidate": 1,
+   "deletion": 0,
+   "status": 3,
+   "missing": 0,
+   "unknown": 0,
+   "interval": 0,
+   "adopted": 3,
+   "values": 3,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 3,
+   "line_count": 1,
+   "pages": 32,
+   "comparable_boxes": 1194,
+   "max_corner_delta_p95": 0.0
+  },
+  "novel-int8-parity": {
+   "fields": 2890,
+   "source": 18,
+   "candidate": 9,
+   "deletion": 1,
+   "status": 10,
+   "missing": 0,
+   "unknown": 2,
+   "interval": 0,
+   "adopted": 6,
+   "values": 6,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 9,
+   "line_count": 4,
+   "pages": 68,
+   "comparable_boxes": 2792,
+   "max_corner_delta_p95": 0.0
+  },
+  "test-int8-workers": {
+   "fields": 12160,
+   "source": 0,
+   "candidate": 0,
+   "deletion": 0,
+   "status": 0,
+   "missing": 0,
+   "unknown": 0,
+   "interval": 0,
+   "adopted": 0,
+   "values": 0,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 0,
+   "pages": 320,
+   "comparable_boxes": 11759,
+   "max_corner_delta_p95": 0.0
+  },
+  "test-int8-history": {
+   "intervals": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8290632,
+     0.8585642
+    ],
+    "accepted_accuracy": [
+     0.9983473,
+     0.9996114
+    ],
+    "proposed_minus_before": [
+     0.0787466,
+     0.1054592
+    ]
+   },
+   "all": {
+    "fields": 12160,
+    "exact": 11815,
+    "old_exact": 10705,
+    "corrected": 1135,
+    "regressed": 25,
+    "corrected_accepted": 531,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 324
+   },
+   "clean": {
+    "fields": 6080,
+    "exact": 6076,
+    "old_exact": 5940,
+    "corrected": 136,
+    "regressed": 0,
+    "corrected_accepted": 73,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 35
+   },
+   "kind_id": {
+    "fields": 3040,
+    "exact": 2962,
+    "old_exact": 2683,
+    "corrected": 280,
+    "regressed": 1,
+    "corrected_accepted": 148,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 70
+   },
+   "kind_amount": {
+    "fields": 3040,
+    "exact": 2865,
+    "old_exact": 2573,
+    "corrected": 310,
+    "regressed": 18,
+    "corrected_accepted": 64,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 168
+   },
+   "kind_date": {
+    "fields": 3040,
+    "exact": 2975,
+    "old_exact": 2678,
+    "corrected": 300,
+    "regressed": 3,
+    "corrected_accepted": 143,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 80
+   },
+   "kind_account": {
+    "fields": 3040,
+    "exact": 3013,
+    "old_exact": 2771,
+    "corrected": 245,
+    "regressed": 3,
+    "corrected_accepted": 176,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 6
+   },
+   "fax": {
+    "fields": 6080,
+    "exact": 5739,
+    "old_exact": 4765,
+    "corrected": 999,
+    "regressed": 25,
+    "corrected_accepted": 458,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 289
+   }
+  },
+  "test-std-parity": {
+   "fields": 12160,
+   "source": 173,
+   "candidate": 26,
+   "deletion": 1,
+   "status": 35,
+   "missing": 3,
+   "unknown": 11,
+   "interval": 1,
+   "adopted": 21,
+   "values": 21,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 6,
+   "candidate_regressed": 6,
+   "box_over_one_pixel": 85,
+   "line_count": 63,
+   "pages": 320,
+   "comparable_boxes": 11698,
+   "max_corner_delta_p95": 0.0
+  },
+  "stress-std-parity": {
+   "fields": 1280,
+   "source": 18,
+   "candidate": 1,
+   "deletion": 0,
+   "status": 4,
+   "missing": 0,
+   "unknown": 0,
+   "interval": 0,
+   "adopted": 3,
+   "values": 3,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 3,
+   "line_count": 1,
+   "pages": 32,
+   "comparable_boxes": 1194,
+   "max_corner_delta_p95": 0.0
+  },
+  "novel-std-parity": {
+   "fields": 2890,
+   "source": 19,
+   "candidate": 4,
+   "deletion": 0,
+   "status": 7,
+   "missing": 0,
+   "unknown": 0,
+   "interval": 0,
+   "adopted": 5,
+   "values": 5,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 9,
+   "line_count": 4,
+   "pages": 68,
+   "comparable_boxes": 2792,
+   "max_corner_delta_p95": 0.0
+  },
+  "test-std-workers": {
+   "fields": 12160,
+   "source": 0,
+   "candidate": 0,
+   "deletion": 0,
+   "status": 0,
+   "missing": 0,
+   "unknown": 0,
+   "interval": 0,
+   "adopted": 0,
+   "values": 0,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 0,
+   "candidate_regressed": 0,
+   "box_over_one_pixel": 0,
+   "pages": 320,
+   "comparable_boxes": 11759,
+   "max_corner_delta_p95": 0.0
+  },
+  "test-std-history": {
+   "intervals": {
+    "n_pairs": 160,
+    "trials": 4000,
+    "seed": 639877,
+    "automatic_rate": [
+     0.8302261,
+     0.8595305
+    ],
+    "accepted_accuracy": [
+     0.9983451,
+     0.9996123
+    ],
+    "proposed_minus_before": [
+     0.0774554,
+     0.1041528
+    ]
+   },
+   "all": {
+    "fields": 12160,
+    "exact": 11817,
+    "old_exact": 10721,
+    "corrected": 1127,
+    "regressed": 31,
+    "corrected_accepted": 534,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 306
+   },
+   "clean": {
+    "fields": 6080,
+    "exact": 6078,
+    "old_exact": 5947,
+    "corrected": 131,
+    "regressed": 0,
+    "corrected_accepted": 68,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 33
+   },
+   "kind_id": {
+    "fields": 3040,
+    "exact": 2963,
+    "old_exact": 2690,
+    "corrected": 275,
+    "regressed": 2,
+    "corrected_accepted": 156,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 57
+   },
+   "kind_amount": {
+    "fields": 3040,
+    "exact": 2868,
+    "old_exact": 2579,
+    "corrected": 309,
+    "regressed": 20,
+    "corrected_accepted": 61,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 160
+   },
+   "kind_date": {
+    "fields": 3040,
+    "exact": 2973,
+    "old_exact": 2675,
+    "corrected": 304,
+    "regressed": 6,
+    "corrected_accepted": 149,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 83
+   },
+   "kind_account": {
+    "fields": 3040,
+    "exact": 3013,
+    "old_exact": 2777,
+    "corrected": 239,
+    "regressed": 3,
+    "corrected_accepted": 168,
+    "regressed_accepted": 0,
+    "previously_unflagged_wrong_held": 6
+   },
+   "fax": {
+    "fields": 6080,
+    "exact": 5739,
+    "old_exact": 4774,
+    "corrected": 996,
+    "regressed": 31,
+    "corrected_accepted": 466,
+    "regressed_accepted": 1,
+    "previously_unflagged_wrong_held": 273
+   }
+  },
+  "test-profiles": {
+   "fields": 12160,
+   "source": 447,
+   "candidate": 90,
+   "deletion": 14,
+   "status": 92,
+   "missing": 0,
+   "unknown": 4,
+   "interval": 0,
+   "adopted": 88,
+   "values": 88,
+   "both_adopted_disagree": 0,
+   "candidate_improved": 18,
+   "candidate_regressed": 16,
+   "box_over_one_pixel": 1,
+   "line_count": 6,
+   "pages": 320,
+   "comparable_boxes": 11753,
+   "max_corner_delta_p95": 0.0
+  }
+ },
+ "dropped_outputs": {
+  "python": {
+   "documents": 16,
+   "initially_complete": 7,
+   "field_held": 16,
+   "field_missing_fields": 16,
+   "field_with_recovery_hint": 16,
+   "row_held": 16,
+   "row_missing_fields": 64,
+   "row_with_recovery_hint": 64,
+   "all_lines_held": 16,
+   "all_lines_missing_fields": 591,
+   "all_lines_with_recovery_hint": 591,
+   "missing_page_held": 16,
+   "duplicate_page_held": 16,
+   "missing_document_held": 16,
+   "duplicate_document_held": 16
+  },
+  "rust": {
+   "documents": 16,
+   "initially_complete": 5,
+   "field_held": 16,
+   "field_missing_fields": 16,
+   "field_with_recovery_hint": 16,
+   "row_held": 16,
+   "row_missing_fields": 64,
+   "row_with_recovery_hint": 64,
+   "all_lines_held": 16,
+   "all_lines_missing_fields": 591,
+   "all_lines_with_recovery_hint": 591,
+   "missing_page_held": 16,
+   "duplicate_page_held": 16,
+   "missing_document_held": 16,
+   "duplicate_document_held": 16
+  }
+ }
+}

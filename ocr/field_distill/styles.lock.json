@@ -1,0 +1,70 @@
+{
+  "repository": "google/fonts",
+  "ref": "ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9",
+  "faces": {
+    "kaiseiopti": {
+      "font": "KaiseiOpti-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "6c5445d4febbf6d84025b874a85c51e7e4bfa7495279eccdb4c317a6de857b46",
+      "sha256": "990cfb1fb00f311c8975c2c5f4778b2fe5462fd5eabf0884828a323dad3f18c0",
+      "characters": 3349,
+      "usage": "train"
+    },
+    "zenantique": {
+      "font": "ZenAntique-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "c76594cc8f4af2ea35d1e05278b1911b22cc6227bc3b0ad404f68be03fe3f107",
+      "sha256": "8c5cf7a136837ee705d06bbc133ea18ac06b7dd284f38aace91f5de36725c315",
+      "characters": 3352,
+      "usage": "train"
+    },
+    "murecho": {
+      "font": "Murecho[wght].ttf",
+      "license": "OFL-1.1",
+      "ofl": "7d9f69e9be971aaa0caf64555545b3d34d23204d53ee88085790866ee21c75f9",
+      "sha256": "3a273c2f11e0164f829bc15c0689e587fe34d1493ff167d5afff8fe71a29e667",
+      "characters": 2501,
+      "usage": "train"
+    },
+    "kleeone": {
+      "font": "KleeOne-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "e376b0df8e8a2345a9533db6f0a5333a1107975569ad9d1973a7ee557161ca38",
+      "sha256": "bf4063f030cc2ae6adf0a11424a1888e5c0eb4438f1f6d02f52294af868e9b3a",
+      "characters": 3352,
+      "usage": "train"
+    },
+    "zenkurenaido": {
+      "font": "ZenKurenaido-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "fdfcb596ac910b447e482f42d4d1e5df3cfcb71c681a9f10e7f2d0126b274111",
+      "sha256": "58b8d930d9fc10c8a5810c085bae378dacb98d0779073ee6d53d919f19ee6a4f",
+      "characters": 3352,
+      "usage": "train"
+    },
+    "dotgothic16": {
+      "font": "DotGothic16-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "b6630c61ea078cacd7fabe37d14ffe557a0b45b06683374a9aa9e24262993e33",
+      "sha256": "3ad9af88726d42b40f7f365f0dcac785af73cf20ea6f1d5b44e57cc21150b8f1",
+      "characters": 3352,
+      "usage": "train"
+    },
+    "yujisyuku": {
+      "font": "YujiSyuku-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "ef7c85c72ae94381c8bc4832ae4e6fbabdeafa2bb8a31313cd75dce95a690256",
+      "sha256": "82728ebafc8c97391e2dab633414a806f344b8e4e2227d307179f07b548fca61",
+      "characters": 3347,
+      "usage": "train"
+    },
+    "yomogi": {
+      "font": "Yomogi-Regular.ttf",
+      "license": "OFL-1.1",
+      "ofl": "bc0330d5973ab1f200553f51b4cb4ef11b81187fdcd0249f7f83992726c02a48",
+      "sha256": "ec280f473a03187292905618f24fdb08a6dcbf8620b52637e3b589fe745259b9",
+      "characters": 3352,
+      "usage": "diagnostic"
+    }
+  }
+}

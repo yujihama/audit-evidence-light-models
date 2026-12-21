@@ -1,0 +1,688 @@
+{
+  "documents": [
+    {
+      "id": "print",
+      "file": "print.png",
+      "sha256": "c9336d3acf347799b17d0430088a138e6b3f2e76a70777b2eb16aeb006455996",
+      "pages": [
+        {
+          "number": 1,
+          "width": 985,
+          "height": 662,
+          "fields": [
+            {
+              "id": "r0-jp_line",
+              "row": 0,
+              "kind": "jp_line",
+              "box": [
+                46,
+                36,
+                470,
+                82
+              ]
+            },
+            {
+              "id": "r0-date",
+              "row": 0,
+              "kind": "date",
+              "box": [
+                729,
+                43,
+                885,
+                81
+              ]
+            },
+            {
+              "id": "rheader0-jp_line",
+              "row": "header0",
+              "kind": "jp_line",
+              "box": [
+                46,
+                117,
+                110,
+                152
+              ]
+            },
+            {
+              "id": "rheader1-jp_line",
+              "row": "header1",
+              "kind": "jp_line",
+              "box": [
+                482,
+                117,
+                594,
+                152
+              ]
+            },
+            {
+              "id": "rheader2-jp_line",
+              "row": "header2",
+              "kind": "jp_line",
+              "box": [
+                774,
+                117,
+                838,
+                153
+              ]
+            },
+            {
+              "id": "r1-jp_line",
+              "row": 1,
+              "kind": "jp_line",
+              "box": [
+                46,
+                181,
+                314,
+                220
+              ]
+            },
+            {
+              "id": "r1-id",
+              "row": 1,
+              "kind": "id",
+              "box": [
+                482,
+                181,
+                626,
+                221
+              ]
+            },
+            {
+              "id": "r1-amount",
+              "row": 1,
+              "kind": "amount",
+              "box": [
+                811,
+                181,
+                923,
+                223
+              ]
+            },
+            {
+              "id": "r2-jp_line",
+              "row": 2,
+              "kind": "jp_line",
+              "box": [
+                46,
+                256,
+                286,
+                295
+              ]
+            },
+            {
+              "id": "r2-id",
+              "row": 2,
+              "kind": "id",
+              "box": [
+                482,
+                256,
+                626,
+                296
+              ]
+            },
+            {
+              "id": "r2-amount",
+              "row": 2,
+              "kind": "amount",
+              "box": [
+                827,
+                256,
+                923,
+                298
+              ]
+            },
+            {
+              "id": "r3-jp_line",
+              "row": 3,
+              "kind": "jp_line",
+              "box": [
+                46,
+                331,
+                314,
+                370
+              ]
+            },
+            {
+              "id": "r3-id",
+              "row": 3,
+              "kind": "id",
+              "box": [
+                482,
+                331,
+                626,
+                371
+              ]
+            },
+            {
+              "id": "r3-amount",
+              "row": 3,
+              "kind": "amount",
+              "box": [
+                811,
+                331,
+                923,
+                373
+              ]
+            },
+            {
+              "id": "r4-jp_line",
+              "row": 4,
+              "kind": "jp_line",
+              "box": [
+                46,
+                406,
+                314,
+                445
+              ]
+            },
+            {
+              "id": "r4-id",
+              "row": 4,
+              "kind": "id",
+              "box": [
+                482,
+                406,
+                626,
+                446
+              ]
+            },
+            {
+              "id": "r4-amount",
+              "row": 4,
+              "kind": "amount",
+              "box": [
+                811,
+                406,
+                923,
+                448
+              ]
+            },
+            {
+              "id": "r5-jp_line",
+              "row": 5,
+              "kind": "jp_line",
+              "box": [
+                46,
+                481,
+                258,
+                520
+              ]
+            },
+            {
+              "id": "r5-id",
+              "row": 5,
+              "kind": "id",
+              "box": [
+                482,
+                481,
+                626,
+                521
+              ]
+            },
+            {
+              "id": "r5-amount",
+              "row": 5,
+              "kind": "amount",
+              "box": [
+                795,
+                481,
+                923,
+                523
+              ]
+            },
+            {
+              "id": "r6-jp_line",
+              "row": 6,
+              "kind": "jp_line",
+              "box": [
+                46,
+                556,
+                258,
+                595
+              ]
+            },
+            {
+              "id": "r6-id",
+              "row": 6,
+              "kind": "id",
+              "box": [
+                482,
+                556,
+                626,
+                596
+              ]
+            },
+            {
+              "id": "r6-amount",
+              "row": 6,
+              "kind": "amount",
+              "box": [
+                859,
+                556,
+                923,
+                596
+              ]
+            }
+          ],
+          "expected_rows": [
+            {
+              "id": 0,
+              "fields": [
+                "r0-jp_line",
+                "r0-date"
+              ]
+            },
+            {
+              "id": "header0",
+              "fields": [
+                "rheader0-jp_line"
+              ]
+            },
+            {
+              "id": "header1",
+              "fields": [
+                "rheader1-jp_line"
+              ]
+            },
+            {
+              "id": "header2",
+              "fields": [
+                "rheader2-jp_line"
+              ]
+            },
+            {
+              "id": 1,
+              "fields": [
+                "r1-jp_line",
+                "r1-id",
+                "r1-amount"
+              ]
+            },
+            {
+              "id": 2,
+              "fields": [
+                "r2-jp_line",
+                "r2-id",
+                "r2-amount"
+              ]
+            },
+            {
+              "id": 3,
+              "fields": [
+                "r3-jp_line",
+                "r3-id",
+                "r3-amount"
+              ]
+            },
+            {
+              "id": 4,
+              "fields": [
+                "r4-jp_line",
+                "r4-id",
+                "r4-amount"
+              ]
+            },
+            {
+              "id": 5,
+              "fields": [
+                "r5-jp_line",
+                "r5-id",
+                "r5-amount"
+              ]
+            },
+            {
+              "id": 6,
+              "fields": [
+                "r6-jp_line",
+                "r6-id",
+                "r6-amount"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "photo",
+      "file": "photo.png",
+      "sha256": "d5786c9b708993eb2b302998e28a5dc361e062a3660dc7d88da6fea89e592b0c",
+      "pages": [
+        {
+          "number": 1,
+          "width": 985,
+          "height": 662,
+          "fields": [
+            {
+              "id": "r0-jp_line",
+              "row": 0,
+              "kind": "jp_line",
+              "box": [
+                46,
+                36,
+                470,
+                82
+              ]
+            },
+            {
+              "id": "r0-date",
+              "row": 0,
+              "kind": "date",
+              "box": [
+                729,
+                43,
+                885,
+                81
+              ]
+            },
+            {
+              "id": "rheader0-jp_line",
+              "row": "header0",
+              "kind": "jp_line",
+              "box": [
+                46,
+                117,
+                110,
+                152
+              ]
+            },
+            {
+              "id": "rheader1-jp_line",
+              "row": "header1",
+              "kind": "jp_line",
+              "box": [
+                482,
+                117,
+                594,
+                152
+              ]
+            },
+            {
+              "id": "rheader2-jp_line",
+              "row": "header2",
+              "kind": "jp_line",
+              "box": [
+                774,
+                117,
+                838,
+                153
+              ]
+            },
+            {
+              "id": "r1-jp_line",
+              "row": 1,
+              "kind": "jp_line",
+              "box": [
+                46,
+                181,
+                314,
+                220
+              ]
+            },
+            {
+              "id": "r1-id",
+              "row": 1,
+              "kind": "id",
+              "box": [
+                482,
+                181,
+                626,
+                221
+              ]
+            },
+            {
+              "id": "r1-amount",
+              "row": 1,
+              "kind": "amount",
+              "box": [
+                811,
+                181,
+                923,
+                223
+              ]
+            },
+            {
+              "id": "r2-jp_line",
+              "row": 2,
+              "kind": "jp_line",
+              "box": [
+                46,
+                256,
+                286,
+                295
+              ]
+            },
+            {
+              "id": "r2-id",
+              "row": 2,
+              "kind": "id",
+              "box": [
+                482,
+                256,
+                626,
+                296
+              ]
+            },
+            {
+              "id": "r2-amount",
+              "row": 2,
+              "kind": "amount",
+              "box": [
+                827,
+                256,
+                923,
+                298
+              ]
+            },
+            {
+              "id": "r3-jp_line",
+              "row": 3,
+              "kind": "jp_line",
+              "box": [
+                46,
+                331,
+                314,
+                370
+              ]
+            },
+            {
+              "id": "r3-id",
+              "row": 3,
+              "kind": "id",
+              "box": [
+                482,
+                331,
+                626,
+                371
+              ]
+            },
+            {
+              "id": "r3-amount",
+              "row": 3,
+              "kind": "amount",
+              "box": [
+                811,
+                331,
+                923,
+                373
+              ]
+            },
+            {
+              "id": "r4-jp_line",
+              "row": 4,
+              "kind": "jp_line",
+              "box": [
+                46,
+                406,
+                314,
+                445
+              ]
+            },
+            {
+              "id": "r4-id",
+              "row": 4,
+              "kind": "id",
+              "box": [
+                482,
+                406,
+                626,
+                446
+              ]
+            },
+            {
+              "id": "r4-amount",
+              "row": 4,
+              "kind": "amount",
+              "box": [
+                811,
+                406,
+                923,
+                448
+              ]
+            },
+            {
+              "id": "r5-jp_line",
+              "row": 5,
+              "kind": "jp_line",
+              "box": [
+                46,
+                481,
+                258,
+                520
+              ]
+            },
+            {
+              "id": "r5-id",
+              "row": 5,
+              "kind": "id",
+              "box": [
+                482,
+                481,
+                626,
+                521
+              ]
+            },
+            {
+              "id": "r5-amount",
+              "row": 5,
+              "kind": "amount",
+              "box": [
+                795,
+                481,
+                923,
+                523
+              ]
+            },
+            {
+              "id": "r6-jp_line",
+              "row": 6,
+              "kind": "jp_line",
+              "box": [
+                46,
+                556,
+                258,
+                595
+              ]
+            },
+            {
+              "id": "r6-id",
+              "row": 6,
+              "kind": "id",
+              "box": [
+                482,
+                556,
+                626,
+                596
+              ]
+            },
+            {
+              "id": "r6-amount",
+              "row": 6,
+              "kind": "amount",
+              "box": [
+                859,
+                556,
+                923,
+                596
+              ]
+            }
+          ],
+          "expected_rows": [
+            {
+              "id": 0,
+              "fields": [
+                "r0-jp_line",
+                "r0-date"
+              ]
+            },
+            {
+              "id": "header0",
+              "fields": [
+                "rheader0-jp_line"
+              ]
+            },
+            {
+              "id": "header1",
+              "fields": [
+                "rheader1-jp_line"
+              ]
+            },
+            {
+              "id": "header2",
+              "fields": [
+                "rheader2-jp_line"
+              ]
+            },
+            {
+              "id": 1,
+              "fields": [
+                "r1-jp_line",
+                "r1-id",
+                "r1-amount"
+              ]
+            },
+            {
+              "id": 2,
+              "fields": [
+                "r2-jp_line",
+                "r2-id",
+                "r2-amount"
+              ]
+            },
+            {
+              "id": 3,
+              "fields": [
+                "r3-jp_line",
+                "r3-id",
+                "r3-amount"
+              ]
+            },
+            {
+              "id": 4,
+              "fields": [
+                "r4-jp_line",
+                "r4-id",
+                "r4-amount"
+              ]
+            },
+            {
+              "id": 5,
+              "fields": [
+                "r5-jp_line",
+                "r5-id",
+                "r5-amount"
+              ]
+            },
+            {
+              "id": 6,
+              "fields": [
+                "r6-jp_line",
+                "r6-id",
+                "r6-amount"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

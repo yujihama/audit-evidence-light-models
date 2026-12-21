@@ -12,3 +12,20 @@ rapidfuzz
 # 文字入りの PDF で採点する場合だけ(ocr/eval_pdf.py。rapidocr は PP-OCRv5 mobile と比べるときだけ)
 # pymupdf
 # rapidocr
+
+# デモアプリまたは期待欄の照合で PDF を読む場合のみ
+# pypdfium2
+
+# field_audit の合成データ生成・再学習・評価用 (通常の画像推論では不要)
+# pillow
+# fonttools
+# regex
+# torch
+# onnx
+
+# 紙面の統計を画像生成から作り直す場合のみ (固定版は docs/ocr_field_distill.md)
+# diffusers
+# transformers
+# accelerate
+# huggingface_hub
+# safetensors

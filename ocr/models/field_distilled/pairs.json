@@ -1,0 +1,731 @@
+{
+  "sha256": "9c88172e2527cb37fdf6d6e894dad34d2faff5afe770be63ebd2bfeb30e77aec",
+  "fonts_sha256": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+  "alphabet": "0O1I,.23456789ABCDEFGHJKLMNPQRSTUVWXYZ-+/:",
+  "shape": [
+    32,
+    52
+  ],
+  "inputs": {
+    "seed": 41214739,
+    "train": 524288,
+    "validation": 16384,
+    "alphabet": "0O1I,.23456789ABCDEFGHJKLMNPQRSTUVWXYZ-+/:",
+    "counts": [
+      52806,
+      44054,
+      29211,
+      29033,
+      47913,
+      46230,
+      6667,
+      6697,
+      6749,
+      6830,
+      10758,
+      6787,
+      10580,
+      10792,
+      6681,
+      6667,
+      2633,
+      6899,
+      6549,
+      6472,
+      6703,
+      2707,
+      2721,
+      2679,
+      2718,
+      2811,
+      2677,
+      2681,
+      2706,
+      2720,
+      6851,
+      2838,
+      2746,
+      2586,
+      2793,
+      11432,
+      11510,
+      6644,
+      14402,
+      6668,
+      11492,
+      7248,
+      54947
+    ],
+    "fonts_sha256": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+    "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+    "sha256": "f874dd06c45e853909ae8ff0aaa89d8f234a103e41b2ad1624f4ed387d37ec9d"
+  },
+  "seed": 6823370,
+  "epochs": 10,
+  "batch": 256,
+  "checkpoint_sha256": "77a1239f4d2aceff566abd5de232553ec07744feefe7b6d8dd7e3c820f9ff60e",
+  "parameters": 160315,
+  "log": [
+    {
+      "epoch": 1,
+      "loss": 0.7264219522476196,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 7912
+          },
+          {
+            "n": 8192,
+            "correct": 6976
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1470
+          },
+          {
+            "n": 1624,
+            "correct": 1339
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 853
+          },
+          {
+            "n": 850,
+            "correct": 757
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1511
+          },
+          {
+            "n": 1437,
+            "correct": 1258
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3404
+          },
+          {
+            "n": 3323,
+            "correct": 2897
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 674
+          },
+          {
+            "n": 958,
+            "correct": 725
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 2,
+      "loss": 0.2630690336227417,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8016
+          },
+          {
+            "n": 8192,
+            "correct": 7208
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1517
+          },
+          {
+            "n": 1624,
+            "correct": 1365
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 860
+          },
+          {
+            "n": 850,
+            "correct": 775
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1516
+          },
+          {
+            "n": 1437,
+            "correct": 1281
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3419
+          },
+          {
+            "n": 3323,
+            "correct": 3013
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 704
+          },
+          {
+            "n": 958,
+            "correct": 774
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 3,
+      "loss": 0.21426253020763397,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8050
+          },
+          {
+            "n": 8192,
+            "correct": 7243
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1540
+          },
+          {
+            "n": 1624,
+            "correct": 1387
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 861
+          },
+          {
+            "n": 850,
+            "correct": 777
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1518
+          },
+          {
+            "n": 1437,
+            "correct": 1280
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3419
+          },
+          {
+            "n": 3323,
+            "correct": 3011
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 712
+          },
+          {
+            "n": 958,
+            "correct": 788
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 4,
+      "loss": 0.1843833178281784,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8074
+          },
+          {
+            "n": 8192,
+            "correct": 7314
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1561
+          },
+          {
+            "n": 1624,
+            "correct": 1421
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 860
+          },
+          {
+            "n": 850,
+            "correct": 780
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1518
+          },
+          {
+            "n": 1437,
+            "correct": 1276
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3419
+          },
+          {
+            "n": 3323,
+            "correct": 3039
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 716
+          },
+          {
+            "n": 958,
+            "correct": 798
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 5,
+      "loss": 0.16003477573394775,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8085
+          },
+          {
+            "n": 8192,
+            "correct": 7329
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1568
+          },
+          {
+            "n": 1624,
+            "correct": 1421
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 859
+          },
+          {
+            "n": 850,
+            "correct": 778
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1517
+          },
+          {
+            "n": 1437,
+            "correct": 1280
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3417
+          },
+          {
+            "n": 3323,
+            "correct": 3053
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 724
+          },
+          {
+            "n": 958,
+            "correct": 797
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 6,
+      "loss": 0.1361776888370514,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8095
+          },
+          {
+            "n": 8192,
+            "correct": 7352
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1577
+          },
+          {
+            "n": 1624,
+            "correct": 1415
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 860
+          },
+          {
+            "n": 850,
+            "correct": 780
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1518
+          },
+          {
+            "n": 1437,
+            "correct": 1287
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3417
+          },
+          {
+            "n": 3323,
+            "correct": 3069
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 723
+          },
+          {
+            "n": 958,
+            "correct": 801
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 7,
+      "loss": 0.11213088780641556,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8099
+          },
+          {
+            "n": 8192,
+            "correct": 7338
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1582
+          },
+          {
+            "n": 1624,
+            "correct": 1422
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 859
+          },
+          {
+            "n": 850,
+            "correct": 778
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1517
+          },
+          {
+            "n": 1437,
+            "correct": 1286
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3419
+          },
+          {
+            "n": 3323,
+            "correct": 3045
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 722
+          },
+          {
+            "n": 958,
+            "correct": 807
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 8,
+      "loss": 0.08945872634649277,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8115
+          },
+          {
+            "n": 8192,
+            "correct": 7337
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1591
+          },
+          {
+            "n": 1624,
+            "correct": 1416
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 859
+          },
+          {
+            "n": 850,
+            "correct": 777
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1517
+          },
+          {
+            "n": 1437,
+            "correct": 1292
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3417
+          },
+          {
+            "n": 3323,
+            "correct": 3042
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 731
+          },
+          {
+            "n": 958,
+            "correct": 810
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 9,
+      "loss": 0.07213439047336578,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8113
+          },
+          {
+            "n": 8192,
+            "correct": 7325
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1593
+          },
+          {
+            "n": 1624,
+            "correct": 1420
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 859
+          },
+          {
+            "n": 850,
+            "correct": 776
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1520
+          },
+          {
+            "n": 1437,
+            "correct": 1283
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3414
+          },
+          {
+            "n": 3323,
+            "correct": 3038
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 727
+          },
+          {
+            "n": 958,
+            "correct": 808
+          }
+        ]
+      }
+    },
+    {
+      "epoch": 10,
+      "loss": 0.06261636316776276,
+      "validation": {
+        "all": [
+          {
+            "n": 8192,
+            "correct": 8116
+          },
+          {
+            "n": 8192,
+            "correct": 7330
+          }
+        ],
+        "0O": [
+          {
+            "n": 1640,
+            "correct": 1593
+          },
+          {
+            "n": 1624,
+            "correct": 1418
+          }
+        ],
+        "1I": [
+          {
+            "n": 861,
+            "correct": 859
+          },
+          {
+            "n": 850,
+            "correct": 776
+          }
+        ],
+        "comma_period": [
+          {
+            "n": 1523,
+            "correct": 1519
+          },
+          {
+            "n": 1437,
+            "correct": 1285
+          }
+        ],
+        "other_known": [
+          {
+            "n": 3422,
+            "correct": 3415
+          },
+          {
+            "n": 3323,
+            "correct": 3042
+          }
+        ],
+        "other": [
+          {
+            "n": 746,
+            "correct": 730
+          },
+          {
+            "n": 958,
+            "correct": 809
+          }
+        ]
+      }
+    }
+  ],
+  "torch": "2.13.0+cu130"
+}

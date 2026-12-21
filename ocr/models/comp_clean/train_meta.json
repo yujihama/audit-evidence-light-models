@@ -1,0 +1,11 @@
+{
+  "out_dir": "/tmp/comp_clean_v2",
+  "vocab_size": 3497,
+  "body_mb": 4.081,
+  "head_mb": 2.576,
+  "tau": -10.91744,
+  "sparse_head_frac": 0.261,
+  "step0_comp_char": 0.8823,
+  "final_comp_char": 0.9283,
+  "lineage": "100% commercial-clean (SIL OFL-1.1 / Apache-2.0 FONT_DIR + permissive prep_clean.pkl + rule-free)"
+}

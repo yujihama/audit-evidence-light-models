@@ -1,7 +1,7 @@
 {
   "name": "commercial",
   "base": "audit",
-  "説明": "100% commercial-clean v3 model profile (SIL OFL-1.1 / Apache-2.0 fonts via free_fonts.py, permissive real pools excluding u_ir/u_rvl/u_jdoc, zero wordfreq, zero post-processing rules). Uses det=d4_clean (two_scale=stuck), main=g4_clean_qat_int8 (3.31 MB QDQ INT8 from LineNetCleanV2 + clean_v3 (3,459 chars)), code=code_clean, rescore=rescore_clean (INT8 Char Transformer, alpha=0.10), second=g1_clean, hard=h1_clean, check=c2_clean, ver=v4_clean, seal=[s3_clean, s3_clean_s1], polarity=color, vertical=restack, table.enabled=false (opt-in).",
+  "説明": "Commercial v3, open fonts and clean data pools. The effective rescore_alpha and ctc_temp for rescore_clean v2 are defined in read.models and logged at startup. Table extraction is opt-in.",
   "detect": {
     "two_scale": "stuck",
     "model": "models/d4_clean/det.onnx"
@@ -15,8 +15,10 @@
       "code": "models/code_clean/line_body.onnx",
       "rescore": "models/rescore_clean/rescore.onnx",
       "rescore_alpha": 0.1,
+      "ctc_temp": 1.0,
       "hard": "models/h1_clean/line_body.onnx",
-      "second": "models/g1_clean/line_body.onnx",
+      "second": "models/comp_clean/line_body.onnx",
+      "second_int8": "models/comp_clean_int8/line_body.onnx",
       "ver": "models/v4_clean/ver.onnx",
       "glyph": "models/glyph_verifier.onnx"
     }

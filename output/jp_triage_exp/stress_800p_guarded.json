@@ -1,0 +1,254 @@
+{
+  "seed": 9720501,
+  "docs": 400,
+  "pages": 800,
+  "field_counts": {
+    "master": 9516,
+    "oov": 2025,
+    "typo": 1259,
+    "typo_with_clean_peer": 722
+  },
+  "total_fields": 12800,
+  "actionable_errors": 3716,
+  "guard_params": {
+    "min_eff_rows": 12,
+    "min_char_width": 13.5,
+    "min_aspect": 0.78,
+    "wide_char_width": 16.0
+  },
+  "calibration_seeds": [
+    9600101,
+    9600202,
+    9600303,
+    9600404
+  ],
+  "consensus_fast": {
+    "ok": 480,
+    "bad": 0,
+    "total": 480,
+    "regressed": 0,
+    "far": 0.0,
+    "ci95": [
+      0.0,
+      0.00766
+    ],
+    "bad_typo": 0,
+    "bad_oov": 0,
+    "bad_master": 0
+  },
+  "ctc_forced_without_guard": {
+    "ok": 310,
+    "bad": 1,
+    "total": 311,
+    "regressed": 0,
+    "far": 0.00322,
+    "ci95": [
+      8e-05,
+      0.01778
+    ],
+    "bad_typo": 0,
+    "bad_oov": 0,
+    "bad_master": 1
+  },
+  "ctc_forced_with_guard": {
+    "ok": 244,
+    "bad": 0,
+    "total": 244,
+    "regressed": 0,
+    "far": 0.0,
+    "ci95": [
+      0.0,
+      0.015
+    ],
+    "bad_typo": 0,
+    "bad_oov": 0,
+    "bad_master": 0
+  },
+  "total_without_guard": {
+    "ok": 790,
+    "bad": 1,
+    "total": 791,
+    "regressed": 0,
+    "far": 0.00126,
+    "ci95": [
+      3e-05,
+      0.00702
+    ],
+    "bad_typo": 0,
+    "bad_oov": 0,
+    "bad_master": 0
+  },
+  "total_with_guard": {
+    "ok": 724,
+    "bad": 0,
+    "total": 724,
+    "regressed": 0,
+    "far": 0.0,
+    "ci95": [
+      0.0,
+      0.00508
+    ],
+    "bad_typo": 0,
+    "bad_oov": 0,
+    "bad_master": 0
+  },
+  "lost_correct_ctc_forced": 66,
+  "lost_correct_by_mode": {
+    "squash_h": 28,
+    "squash_extreme_jpeg": 23,
+    "small": 4,
+    "print": 5,
+    "copy": 3,
+    "shadow": 3
+  },
+  "ctc_by_mode": {
+    "copy": {
+      "without_guard_ok": 51,
+      "without_guard_bad": 0,
+      "with_guard_ok": 48,
+      "with_guard_bad": 0,
+      "lost_ok": 3
+    },
+    "crumple_bleed": {
+      "without_guard_ok": 29,
+      "without_guard_bad": 0,
+      "with_guard_ok": 29,
+      "with_guard_bad": 0,
+      "lost_ok": 0
+    },
+    "print": {
+      "without_guard_ok": 76,
+      "without_guard_bad": 0,
+      "with_guard_ok": 71,
+      "with_guard_bad": 0,
+      "lost_ok": 5
+    },
+    "shadow": {
+      "without_guard_ok": 13,
+      "without_guard_bad": 0,
+      "with_guard_ok": 10,
+      "with_guard_bad": 0,
+      "lost_ok": 3
+    },
+    "skew_motion_rescan": {
+      "without_guard_ok": 8,
+      "without_guard_bad": 0,
+      "with_guard_ok": 8,
+      "with_guard_bad": 0,
+      "lost_ok": 0
+    },
+    "small": {
+      "without_guard_ok": 64,
+      "without_guard_bad": 0,
+      "with_guard_ok": 60,
+      "with_guard_bad": 0,
+      "lost_ok": 4
+    },
+    "squash_extreme_jpeg": {
+      "without_guard_ok": 36,
+      "without_guard_bad": 1,
+      "with_guard_ok": 13,
+      "with_guard_bad": 0,
+      "lost_ok": 23
+    },
+    "squash_h": {
+      "without_guard_ok": 33,
+      "without_guard_bad": 0,
+      "with_guard_ok": 5,
+      "with_guard_bad": 0,
+      "lost_ok": 28
+    }
+  },
+  "stopped_bad_cases": [
+    {
+      "file": "eval-doc126_p1.png",
+      "font": "ZenKakuGothicNew-Regular.ttf",
+      "mode": "squash_extreme_jpeg",
+      "category": "master",
+      "src": "千業金庫",
+      "val": "千業倉庫",
+      "truth": "千葉倉庫",
+      "ctc_min_margin": 2.1408,
+      "ctc_max_nll": 0.1422,
+      "char_width": 11.5,
+      "char_aspect": 0.767,
+      "effective_rows": 15
+    }
+  ],
+  "bad_cases_without_guard": [
+    {
+      "file": "eval-doc126_p1.png",
+      "font": "ZenKakuGothicNew-Regular.ttf",
+      "unseen_font": false,
+      "mode": "squash_extreme_jpeg",
+      "unseen_mode": true,
+      "category": "master",
+      "src": "千業金庫",
+      "val": "千業倉庫",
+      "truth": "千葉倉庫",
+      "regressed": false,
+      "jp_method": "ctc_forced",
+      "rule": "verified_jp",
+      "ctc_min_margin": 2.1408,
+      "ctc_max_nll": 0.1422,
+      "min_peak": 0.829854,
+      "char_width": 11.5,
+      "char_aspect": 0.767,
+      "effective_rows": 15
+    }
+  ],
+  "bad_cases_with_guard": [],
+  "latency_200p": {
+    "pages": 200,
+    "wall_mean_ms": {
+      "fast_only": 271.26,
+      "no_guard": 367.47,
+      "with_guard": 367.69
+    },
+    "cpu_mean_ms": {
+      "fast_only": 575.31,
+      "no_guard": 682.66,
+      "with_guard": 676.33
+    },
+    "guard_vs_no_guard_wall": {
+      "mean_ms": 0.22,
+      "median_ms": 0.85,
+      "p95_ms": 26.67
+    },
+    "guard_vs_no_guard_cpu": {
+      "mean_ms": -6.33,
+      "median_ms": 0.0,
+      "p95_ms": 156.25
+    },
+    "guard_vs_fast_only_wall": {
+      "mean_ms": 96.43,
+      "median_ms": 72.41,
+      "p95_ms": 244.68
+    },
+    "guard_vs_fast_only_cpu": {
+      "mean_ms": 101.02,
+      "median_ms": 78.12,
+      "p95_ms": 313.28
+    }
+  },
+  "posthoc_eval_doc138_p1": [
+    {
+      "source": "監視遷用費",
+      "candidate": "監視遵用費",
+      "auto_value": null,
+      "triage": "rejected",
+      "triage_label": "自動不採用（初回読み維持）",
+      "triage_reason": "横潰れ・文字幅不足(1文字幅11.2px・縦横比0.80・実効高14px)のため強制CTC採用の対象外",
+      "jp_method": "ctc_forced",
+      "ctc_min_margin": 3.0092,
+      "ctc_max_nll": 0.0545,
+      "char_width": 11.2,
+      "char_aspect": 0.8,
+      "effective_rows": 14,
+      "squashed": true,
+      "blocked_by_squash": true,
+      "visual_lattice": "監視遵用費",
+      "master_reference": null
+    }
+  ]
+}

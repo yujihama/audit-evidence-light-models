@@ -3,7 +3,6 @@
 usage: python train_table.py OUT_DIR [STEPS=12000] [BATCH=8]"""
 import os, sys, time
 import numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F
-import tablesynth as TS
 
 
 def ds(i, o, s=1): return nn.Sequential(nn.Conv2d(i, i, 3, s, 1, groups=i, bias=False), nn.BatchNorm2d(i), nn.ReLU(inplace=True), nn.Conv2d(i, o, 1, bias=False), nn.BatchNorm2d(o), nn.ReLU(inplace=True))
@@ -50,6 +49,7 @@ def pad(g, lab):
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, seed): self.seed = seed
     def __iter__(self):
+        import tablesynth as TS
         wi = torch.utils.data.get_worker_info(); rng = np.random.default_rng(self.seed * 1000 + (wi.id if wi else 0))
         while True:
             try: g, lab, _ = TS.page_sample(rng, int(rng.choice([896, 960, 1024])))
@@ -65,6 +65,7 @@ def loss_fn(lg, t):
 
 
 if __name__ == "__main__":
+    import tablesynth as TS
     out = sys.argv[1]; steps = int(sys.argv[2]) if len(sys.argv) > 2 else 12000; bs = int(sys.argv[3]) if len(sys.argv) > 3 else 8; os.makedirs(out, exist_ok=True); dev = "cuda"
     net = TableNet().to(dev); net.load_state_dict(torch.load(os.environ["INIT"], map_location=dev)) if os.environ.get("INIT") else None; LR = float(os.environ.get("LR", 3e-3)); print("params", sum(p.numel() for p in net.parameters()), flush=True); rng = np.random.default_rng(99); val = [pad(*TS.page_sample(rng)[:2]) for _ in range(48)]
     vx = torch.stack([torch.from_numpy(g)[None].float() / 255.0 for g, _ in val]); vt = torch.stack([torch.from_numpy(l) for _, l in val])
