@@ -513,6 +513,7 @@ test("verified_jp with ctc_forced enforces delta>=2.0, nll<=1.0, 3 models and al
       eff_kind: "jp_line",
       models_agreed: 3,
       views: 2,
+      ctc_views_agreed: 6,
       char_count: 5,
       min_peak: 0.58,
       ctc_min_margin: 2.35,
@@ -545,6 +546,7 @@ test("verified_jp with ctc_forced enforces delta>=2.0, nll<=1.0, 3 models and al
   const fv = fast.assist.items[5].verification;
   fv.jp_method = "consensus_fast";
   fv.min_peak = 0.97;
+  delete fv.ctc_views_agreed;
   delete fv.ctc_min_margin;
   delete fv.ctc_max_nll;
   delete fv.char_width;
@@ -556,6 +558,9 @@ test("verified_jp with ctc_forced enforces delta>=2.0, nll<=1.0, 3 models and al
     (v) => (v.ctc_min_margin = 1.99),
     (v) => (v.ctc_max_nll = 1.01),
     (v) => (v.models_agreed = 2),
+    (v) => (v.ctc_views_agreed = 5),
+    (v) => delete v.ctc_views_agreed,
+    (v) => (v.views = 1),
     (v) => delete v.ctc_min_margin,
     (v) => (v.char_width = 13.49),
     (v) => {
@@ -563,7 +568,10 @@ test("verified_jp with ctc_forced enforces delta>=2.0, nll<=1.0, 3 models and al
       v.char_aspect = 0.77;
     },
     (v) => (v.effective_rows = 11),
+    (v) => (v.char_width = null),
     (v) => delete v.char_width,
+    (v) => delete v.char_aspect,
+    (v) => delete v.effective_rows,
     (v) => delete v.jp_method, // fast-path still requires min_peak >= 0.7
   ]) {
     const bad = baseR();

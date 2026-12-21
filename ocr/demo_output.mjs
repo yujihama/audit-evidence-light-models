@@ -57,6 +57,8 @@ function validScores(v, item) {
   if (isJpCtc) {
     if (
       v.models_agreed !== 3 ||
+      v.views !== 2 ||
+      v.ctc_views_agreed !== 6 ||
       !Number.isFinite(v.ctc_min_margin) ||
       v.ctc_min_margin < 2.0 ||
       !Number.isFinite(v.ctc_max_nll) ||

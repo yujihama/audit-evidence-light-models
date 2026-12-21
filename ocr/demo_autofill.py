@@ -78,7 +78,7 @@ LABELS = {
     "missing_character": "番号の抜けを印字と照合",
     "verified_value": "複数モデル・字形検証が一致",
     "verified_jp": "和文3モデルが両余白で一致",
-    "verified_jp_ctc": "和文3モデルの強制CTC採点で一致",
+    "verified_jp_ctc": "和文3モデルが両余白の強制CTC採点で一致",
     "spanning_split": "結合行の各欄を複数モデルで照合",
 }
 
@@ -217,20 +217,12 @@ def _jp_em_len(text):
 
 def _jp_text_geometry(ink0, mask0, cand):
     """Measure rule-stripped core text width/height, per-em char width, aspect ratio, and effective rows."""
-    empty = dict(
-        text_w=0,
-        text_h=0,
-        eff_rows=0,
-        char_width=0.0,
-        char_aspect=0.0,
-        squashed=True,
-    )
     if ink0 is None or mask0 is None or mask0.size == 0:
-        return empty
+        return None
     h, w = mask0.shape
     m = (mask0 > 0).copy()
     if not m.any():
-        return empty
+        return None
     cfrac = m.mean(axis=0)
     rfrac = m.mean(axis=1)
     ex = max(1, int(round(0.12 * w)))
@@ -249,7 +241,7 @@ def _jp_text_geometry(ink0, mask0, cand):
         m = mask0 > 0
     xs_all = np.flatnonzero(m.any(axis=0))
     if not xs_all.size:
-        return empty
+        return None
     span_w = int(xs_all[-1] - xs_all[0] + 1)
     rcnt = m.sum(axis=1)
     r_thr = max(2, int(round(0.03 * span_w))) if h >= 24 else 1
@@ -257,7 +249,7 @@ def _jp_text_geometry(ink0, mask0, cand):
     if ys.size < 4:
         ys = np.flatnonzero(rcnt >= 1)
     if not ys.size:
-        return empty
+        return None
     bands = []
     y0 = yp = int(ys[0])
     for yy in ys[1:]:
@@ -279,7 +271,7 @@ def _jp_text_geometry(ink0, mask0, cand):
     text_h = max(1, by1 - by0)
     xs = np.flatnonzero(m[by0:by1, :].any(axis=0))
     if not xs.size:
-        return empty
+        return None
     bx0, bx1 = int(xs[0]), int(xs[-1]) + 1
     text_w = max(1, bx1 - bx0)
     char_w = text_w / _jp_em_len(cand)
@@ -1053,33 +1045,38 @@ def _verify_jp_batch(entries, reviewer_line_reader):
                 if len(pool) >= 10:
                     break
 
-            ctc_scores = {}
+            view_scores = {}
             for nm, rdr in jp_models:
                 o_t = fwd[nm][2 * si]
                 o_w = fwd[nm][2 * si + 1]
-                st = _ctc_score_pool(o_t["emb"], o_t["lse"], rdr, cmaps[nm], pool)
-                sw = _ctc_score_pool(o_w["emb"], o_w["lse"], rdr, cmaps[nm], pool)
-                ctc_scores[nm] = {c: 0.5 * (st[c] + sw[c]) for c in pool}
+                view_scores[(nm, 0)] = _ctc_score_pool(o_t["emb"], o_t["lse"], rdr, cmaps[nm], pool)
+                view_scores[(nm, 1)] = _ctc_score_pool(o_w["emb"], o_w["lse"], rdr, cmaps[nm], pool)
+            # Keep 6-view mean strictly for candidate ranking & visual_candidates p_vis display
             mean_ctc = {
-                c: (ctc_scores["print"][c] + ctc_scores["paper"][c] + ctc_scores["hard"][c]) / 3.0
+                c: sum(view_scores[(nm, vi)][c] for nm, _ in jp_models for vi in (0, 1)) / 6.0
                 for c in pool
             }
             ranked = sorted(pool, key=lambda c: -mean_ctc[c])
             top = ranked[0]
-            per_model_top = {
-                nm: max(pool, key=lambda c: ctc_scores[nm][c]) for nm, _ in jp_models
-            }
-            models_top_agree = sum(1 for nm, _ in jp_models if per_model_top[nm] == top)
-            per_model_margin = {}
-            per_model_nll = {}
-            for nm, _ in jp_models:
-                s_top = ctc_scores[nm][top]
-                others = [ctc_scores[nm][c] for c in pool if c != top]
-                s_2nd = max(others) if others else -50.0
-                per_model_margin[nm] = float(s_top - s_2nd)
-                per_model_nll[nm] = float(-s_top / max(1, len(top)))
-            min_margin = min(per_model_margin.values())
-            max_nll = max(per_model_nll.values())
+
+            view_keys = [(nm, vi) for nm, _ in jp_models for vi in (0, 1)]
+            per_view_cand_top = {}
+            per_view_margin = {}
+            per_view_nll = {}
+            for vk in view_keys:
+                sc = view_scores[vk]
+                s_cand = sc[cand]
+                others = [sc[c] for c in pool if c != cand]
+                s_other = max(others) if others else -50.0
+                per_view_cand_top[vk] = bool(s_cand > s_other)
+                per_view_margin[vk] = float(s_cand - s_other)
+                per_view_nll[vk] = float(-s_cand / max(1, len(cand)))
+            ctc_views_agreed = sum(1 for vk in view_keys if per_view_cand_top[vk])
+            models_both_agree = sum(
+                1 for nm, _ in jp_models if per_view_cand_top[(nm, 0)] and per_view_cand_top[(nm, 1)]
+            )
+            min_margin = min(per_view_margin.values())
+            max_nll = max(per_view_nll.values())
             all_view_min = min(
                 min(results[nm][1][2 * i : 2 * i + 2]) for nm, _ in jp_models
             )
@@ -1087,19 +1084,17 @@ def _verify_jp_batch(entries, reviewer_line_reader):
             print_p2 = results["print"][1][2 * i : 2 * i + 2]
 
             geom = e.get("geom")
-            if geom is None:
-                geom = dict(
-                    text_w=90,
-                    text_h=18,
-                    eff_rows=18,
-                    char_width=18.0,
-                    char_aspect=1.0,
-                    squashed=False,
-                )
-            squash_blocked = bool(geom["squashed"])
+            geom_missing = (
+                not isinstance(geom, dict)
+                or geom.get("char_width") is None
+                or geom.get("char_aspect") is None
+                or geom.get("eff_rows") is None
+                or geom.get("squashed") is None
+            )
+            squash_blocked = True if geom_missing else bool(geom["squashed"])
             ctc_ok = (
-                top == cand
-                and models_top_agree == 3
+                ctc_views_agreed == 6
+                and models_both_agree == 3
                 and min_margin >= JP_CTC_DELTA
                 and max_nll <= JP_CTC_NLL
             )
@@ -1114,6 +1109,7 @@ def _verify_jp_batch(entries, reviewer_line_reader):
                         eff_kind="jp_line",
                         models_agreed=3,
                         views=2,
+                        ctc_views_agreed=6,
                         char_count=len(cand),
                         min_peak=round(all_view_min, 6),
                         ctc_min_margin=round(min_margin, 4),
@@ -1158,29 +1154,37 @@ def _verify_jp_batch(entries, reviewer_line_reader):
                 )
                 fail_meta = dict(
                     jp_method="ctc_forced",
-                    models_agreed=models_top_agree,
+                    models_agreed=models_both_agree,
+                    ctc_views_agreed=ctc_views_agreed,
                     min_peak=round(all_view_min, 6),
                     ctc_min_margin=round(min_margin, 4),
                     ctc_max_nll=round(max_nll, 4),
                     ctc_top=top,
-                    char_width=geom["char_width"],
-                    char_aspect=geom["char_aspect"],
-                    effective_rows=geom["eff_rows"],
-                    squashed=squash_blocked,
                     blocked_by_squash=bool(ctc_ok and squash_blocked),
                 )
-                if squash_blocked:
+                if geom_missing:
+                    fail_meta["geom_missing"] = True
+                else:
+                    fail_meta.update(
+                        char_width=geom["char_width"],
+                        char_aspect=geom["char_aspect"],
+                        effective_rows=geom["eff_rows"],
+                        squashed=squash_blocked,
+                    )
+                if geom_missing:
+                    reason = "和文の文字幅・横潰れ計測値がないため強制CTC採用の対象外"
+                elif squash_blocked:
                     reason = (
                         f"横潰れ・文字幅不足(1文字幅{geom['char_width']:.1f}px・"
                         f"縦横比{geom['char_aspect']:.2f}・実効高{geom['eff_rows']}px)"
                         "のため強制CTC採用の対象外"
                     )
-                elif models_top_agree < 3 or top != cand:
-                    reason = "和文3モデルのCTC第1候補が一致しないため自動不採用"
+                elif ctc_views_agreed < 6:
+                    reason = f"和文3モデル×2余白の全6ビューでCTC第1候補が一致しない({ctc_views_agreed}/6)ため自動不採用"
                 elif min_margin < JP_CTC_DELTA:
-                    reason = f"和文CTC候補スコア差が基準未満({min_margin:.2f} < {JP_CTC_DELTA:.1f})のため自動不採用"
+                    reason = f"和文6ビューCTC最小スコア差が基準未満({min_margin:.2f} < {JP_CTC_DELTA:.1f})のため自動不採用"
                 else:
-                    reason = f"和文CTC負対数尤度が基準超({max_nll:.2f} > {JP_CTC_NLL:.1f})のため自動不採用"
+                    reason = f"和文6ビューCTC最大負対数尤度が基準超({max_nll:.2f} > {JP_CTC_NLL:.1f})のため自動不採用"
                 verdicts[i] = (
                     False,
                     reason,

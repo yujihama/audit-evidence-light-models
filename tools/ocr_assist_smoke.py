@@ -351,7 +351,13 @@ def exercise_review_pdf(port, engine="python", extra=False):
         / "output/pdf"
         / ("ocr-autofill-samples.pdf" if extra else "ocr-review-samples.pdf")
     )
-    doc = request(port, "/doc/open?name=" + path.name, path.read_bytes())
+    if path.exists():
+        pdf_bytes = path.read_bytes()
+    else:
+        from ocr_assist_pdf import make_pdf
+
+        pdf_bytes = make_pdf(extra)
+    doc = request(port, "/doc/open?name=" + path.name, pdf_bytes)
     assert doc["pages"] == 3 + int(extra)
     cases = [
         ("demo_samples/申請書・誤読.png", 0, "2021-06-24", "replace"),

@@ -693,7 +693,9 @@ function selectedDetails(item, triage) {
       v.shape_score != null ||
       v.max_count_error != null ||
       v.ctc_min_margin != null ||
-      v.char_width != null)
+      v.ctc_views_agreed != null ||
+      v.char_width != null ||
+      v.geom_missing)
   ) {
     const metrics = el("div", "metricGrid");
     const addMetric = (k, val) => {
@@ -703,10 +705,12 @@ function selectedDetails(item, triage) {
     };
     if (v.models_agreed != null) addMetric("一致モデル数", `${v.models_agreed} モデル`);
     if (v.jp_method)
-      addMetric("和文判定方式", v.jp_method === "ctc_forced" ? "強制CTC採点" : "6/6両余白一致");
+      addMetric("和文判定方式", v.jp_method === "ctc_forced" ? "強制CTC採点（6ビュー）" : "6/6両余白一致");
+    if (v.ctc_views_agreed != null)
+      addMetric("CTC 1位一致ビュー", `${v.ctc_views_agreed} / 6 ビュー`);
     if (v.ctc_min_margin != null)
-      addMetric("CTC最小スコア差", (v.ctc_min_margin >= 0 ? "+" : "") + v.ctc_min_margin.toFixed(2));
-    if (v.ctc_max_nll != null) addMetric("CTC最大NLL", v.ctc_max_nll.toFixed(3));
+      addMetric("CTC最小スコア差（6ビュー）", (v.ctc_min_margin >= 0 ? "+" : "") + v.ctc_min_margin.toFixed(2));
+    if (v.ctc_max_nll != null) addMetric("CTC最大NLL（6ビュー）", v.ctc_max_nll.toFixed(3));
     if (v.char_width != null) addMetric("1文字幅", `${v.char_width.toFixed(1)} px`);
     if (v.char_aspect != null) addMetric("文字縦横比", v.char_aspect.toFixed(2));
     if (v.effective_rows != null) addMetric("実効文字高", `${v.effective_rows} px`);

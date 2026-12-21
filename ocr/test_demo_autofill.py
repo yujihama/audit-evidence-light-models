@@ -366,7 +366,13 @@ class EvidenceTests(unittest.TestCase):
             chars=fake_chars,
         )
         views = (np.full((32, 80), 255, dtype=np.uint8), np.full((32, 96), 255, dtype=np.uint8))
-        entry = dict(src="新■図書費", cand="新聞図書費", views=views, is_piece=False)
+        entry = dict(
+            src="新■図書費",
+            cand="新聞図書費",
+            views=views,
+            is_piece=False,
+            geom=dict(text_w=85, text_h=18, eff_rows=17, char_width=17.0, char_aspect=0.944, squashed=False),
+        )
 
         # 1) Fast-path 6/6 >= 0.96 adopts without calling _forward_jp_views
         with (
@@ -381,7 +387,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(meta["jp_method"], "consensus_fast")
         self.assertIsNone(extra)
 
-        # 2) Disagreed greedy triggers forced CTC; delta >= 2.0 & nll <= 1.0 adopts
+        # 2) Disagreed greedy triggers forced CTC; all 6 views agree with delta >= 2.0 & nll <= 1.0
         fake_fwd = [
             dict(emb=np.zeros((4, 1), dtype=np.float32), lse=np.zeros(4), greedy="新聞図書費", peaks=[]),
             dict(emb=np.zeros((4, 1), dtype=np.float32), lse=np.zeros(4), greedy="新聞図書費", peaks=[]),
@@ -400,6 +406,7 @@ class EvidenceTests(unittest.TestCase):
             ok, reason, meta, extra = policy._verify_jp_batch([entry], fake_rdr)[0]
         self.assertTrue(ok, reason)
         self.assertEqual(meta["jp_method"], "ctc_forced")
+        self.assertEqual(meta["ctc_views_agreed"], 6)
         self.assertAlmostEqual(meta["ctc_min_margin"], 2.6, places=3)
         self.assertAlmostEqual(meta["ctc_max_nll"], 0.1, places=3)
         self.assertIsNone(extra)
@@ -440,6 +447,117 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(item["auto_value"])
         self.assertEqual(review["advisory_master_count"], 1)
         self.assertEqual(item["master_reference"]["term"], "新聞図書費")
+
+        # 5) 6-view non-averaging checks (average would pass, single view fails)
+        def run_6views(score_seq):
+            reads = [
+                (["新聞図書費", "新聞図書費"], [0.75, 0.80]),
+                (["新閲図書費", "新聞図書費"], [0.60, 0.72]),
+                (["新聞図書費", "新聞図書費"], [0.81, 0.82]),
+            ]
+            with (
+                patch.object(policy, "_jp_verifiers", return_value=(fake_rdr, fake_rdr)),
+                patch.object(policy, "checked_read", side_effect=reads),
+                patch.object(policy, "_forward_jp_views", return_value=fake_fwd),
+                patch.object(policy, "_ctc_score_pool", side_effect=score_seq),
+            ):
+                return policy._verify_jp_batch([entry], fake_rdr)[0]
+
+        # Case A: 1 of 6 views ranks wrong candidate #1, though 2-view avg margin is +2.60 >= 2.0
+        ok_a, reason_a, meta_a, _ = run_6views([
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -1.2, "新閲図書費": -0.9},  # view fails #1
+            {"新聞図書費": -0.3, "新閲図書費": -5.8},  # avg = (-0.75 vs -3.35) => +2.60
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+        ])
+        self.assertFalse(ok_a)
+        self.assertEqual(meta_a["ctc_views_agreed"], 5)
+        self.assertEqual(meta_a["models_agreed"], 2)
+        self.assertLess(meta_a["ctc_min_margin"], 0.0)
+        self.assertIn("全6ビュー", reason_a)
+
+        # Case B: all 6 rank #1, 1 view margin = +1.85 < 2.0, though 2-view avg margin is +2.525
+        ok_b, reason_b, meta_b, _ = run_6views([
+            {"新聞図書費": -0.5, "新閲図書費": -3.7},
+            {"新聞図書費": -0.5, "新閲図書費": -3.7},
+            {"新聞図書費": -0.5, "新閲図書費": -2.35},  # margin = +1.85
+            {"新聞図書費": -0.5, "新閲図書費": -3.7},   # avg margin = +2.525
+            {"新聞図書費": -0.5, "新閲図書費": -3.7},
+            {"新聞図書費": -0.5, "新閲図書費": -3.7},
+        ])
+        self.assertFalse(ok_b)
+        self.assertEqual(meta_b["ctc_views_agreed"], 6)
+        self.assertAlmostEqual(meta_b["ctc_min_margin"], 1.85, places=3)
+        self.assertIn("最小スコア差", reason_b)
+
+        # Case C: all 6 rank #1 with margin >= 2.5, 1 view NLL = 1.10 > 1.0, though 2-view avg NLL is 0.60
+        ok_c, reason_c, meta_c, _ = run_6views([
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -5.5, "新閲図書費": -8.2},  # NLL = 5.5/5 = 1.10
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},  # avg NLL = 0.60
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+            {"新聞図書費": -0.5, "新閲図書費": -3.1},
+        ])
+        self.assertFalse(ok_c)
+        self.assertAlmostEqual(meta_c["ctc_max_nll"], 1.1, places=3)
+        self.assertIn("最大負対数尤度", reason_c)
+
+    def test_jp_ctc_missing_geom_rejects_without_fake_metrics(self):
+        self.assertIsNone(
+            policy._jp_text_geometry(
+                np.full((20, 60), 255, dtype=np.uint8),
+                np.zeros((20, 60), dtype=np.uint8),
+                "新聞図書費",
+            )
+        )
+        fake_chars = "新聞図書費閲関"
+        fake_rdr = SimpleNamespace(
+            head=(np.zeros((1, 1), dtype=np.float32), np.zeros(1, dtype=np.float32), 0.0),
+            head_sess=object(),
+            sess=object(),
+            chars=fake_chars,
+        )
+        views = (np.full((32, 80), 255, dtype=np.uint8), np.full((32, 96), 255, dtype=np.uint8))
+        fake_fwd = [
+            dict(emb=np.zeros((4, 1), dtype=np.float32), lse=np.zeros(4), greedy="新聞図書費", peaks=[]),
+            dict(emb=np.zeros((4, 1), dtype=np.float32), lse=np.zeros(4), greedy="新聞図書費", peaks=[]),
+        ]
+        for entry in (
+            dict(src="新■図書費", cand="新聞図書費", views=views, is_piece=False, geom=None),
+            dict(src="新■図書費", cand="新聞図書費", views=views, is_piece=False),
+        ):
+            # consensus_fast still adopts when geom is absent
+            with (
+                patch.object(policy, "_jp_verifiers", return_value=(fake_rdr, fake_rdr)),
+                patch.object(policy, "checked_read", return_value=(["新聞図書費", "新聞図書費"], [0.97, 0.98])),
+                patch.object(policy, "_forward_jp_views", side_effect=AssertionError("fast-path must skip CTC")),
+            ):
+                ok_f, _rf, meta_f, _xf = policy._verify_jp_batch([entry], fake_rdr)[0]
+            self.assertTrue(ok_f)
+            self.assertEqual(meta_f["jp_method"], "consensus_fast")
+
+            # ctc_forced must reject with no fabricated geometry values
+            reads = [
+                (["新聞図書費", "新聞図書費"], [0.75, 0.80]),
+                (["新閲図書費", "新聞図書費"], [0.60, 0.72]),
+                (["新聞図書費", "新聞図書費"], [0.81, 0.82]),
+            ]
+            with (
+                patch.object(policy, "_jp_verifiers", return_value=(fake_rdr, fake_rdr)),
+                patch.object(policy, "checked_read", side_effect=reads),
+                patch.object(policy, "_forward_jp_views", return_value=fake_fwd),
+                patch.object(policy, "_ctc_score_pool", return_value={"新聞図書費": -0.5, "新閲図書費": -3.1}),
+            ):
+                ok_c, reason_c, meta_c, _xc = policy._verify_jp_batch([entry], fake_rdr)[0]
+            self.assertFalse(ok_c)
+            self.assertIn("計測値がない", reason_c)
+            self.assertTrue(meta_c["geom_missing"])
+            self.assertTrue(meta_c["blocked_by_squash"])
+            for k in ("char_width", "char_aspect", "effective_rows", "squashed"):
+                self.assertNotIn(k, meta_c)
 
     def test_jp_ctc_forced_squash_guard_leaves_fast_path_intact(self):
         fake_chars = "新聞図書費閲関"

@@ -28,11 +28,11 @@ python ocr/demo_app.py --port 8765 --profile commercial_int8 --enable-table
 | [申請書・誤読.png](../ocr/demo_samples/申請書・誤読.png) | 登録枠なし。項目名の右で分割された日付を再読し、元の複数の行を1つの読みで置き換える例。 |
 | [申請書・見落とし.png](../ocr/demo_samples/申請書・見落とし.png) | 登録枠なし。全体OCRから抜けた淡い日付の印字を探し、「確認して末尾に追記」を試す例。 |
 
-[確認用の3ページPDF](../output/pdf/ocr-review-samples.pdf)を「画像・PDFを選択」で開くと、申請書2枚、時計回りに90度回した台帳の順で処理される。PDFは単独の画像と異なる原本のため、3ページとも登録枠なしで自動抽出する。画像を可逆で埋め込んでおり、テキスト層や正解ファイルは付けていない。モデルや実行環境によって候補と件数は変わり得る。
+確認用の3ページPDF（リポジトリ非同梱。下のコマンドで `output/pdf/ocr-review-samples.pdf` に生成）を「画像・PDFを選択」で開くと、申請書2枚、時計回りに90度回した台帳の順で処理される。PDFは単独の画像と異なる原本のため、3ページとも登録枠なしで自動抽出する。画像を可逆で埋め込んでおり、テキスト層や正解ファイルは付けていない。モデルや実行環境によって候補と件数は変わり得る。
 
 2枚の申請書は開発用から選んだ合成の例。`tools/ocr_assist_cases.py` に `--split voucher --seed 710083402 --count 25` を指定した `voucher-0001.png` と `voucher-0016.png`。学習・評価には追加しない。PDFの生成には Pillow、ReportLab、pypdf を使い、リポジトリ直下で `python tools/ocr_assist_pdf.py 出力先.pdf` と実行する。
 
-[自動反映を試す4ページPDF](../output/pdf/ocr-autofill-samples.pdf)では正立の台帳を先頭に加えている。生成時は上と同じコマンドに `--auto` を追加する。
+自動反映を試す4ページPDF（リポジトリ非同梱）では正立の台帳を先頭に加えている。生成時は上と同じコマンドに `--auto` を追加する（例: `python tools/ocr_assist_pdf.py output/pdf/ocr-autofill-samples.pdf --auto`）。
 
 | 表示の例 | 確認すること |
 |---|---|
