@@ -1,0 +1,47 @@
+{
+ "note": "Post-hoc replay of diagnostic set. See independent scan_series results.",
+ "plan": {
+  "seed": 926015,
+  "originals": 32,
+  "views": [
+   "original",
+   "bilevel",
+   "jpeg"
+  ],
+  "policies": [
+   "model",
+   "binary",
+   "all"
+  ],
+  "manifest": "888047ef99a039964761869d6c42ce3729841d7bfd2c516945a08f5b30bb4a9b",
+  "truth": "457511c4d48ec10c7b61a725abb5b7dd9d4da87a64a685a0fc68dbcaa42552f6",
+  "fonts": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678"
+ },
+ "scan": "8689e5b7a7deca854d2f8fb151946b373b3d9b611cbf1d64713b3e54dd75e618",
+ "groups": {
+  "original": {
+   "amounts": 512,
+   "model_accepted": 508,
+   "model_wrong": 0,
+   "accepted": 508,
+   "wrong": 0,
+   "held": 0
+  },
+  "bilevel": {
+   "amounts": 512,
+   "model_accepted": 216,
+   "model_wrong": 0,
+   "accepted": 0,
+   "wrong": 0,
+   "held": 216
+  },
+  "jpeg": {
+   "amounts": 512,
+   "model_accepted": 242,
+   "model_wrong": 12,
+   "accepted": 0,
+   "wrong": 0,
+   "held": 242
+  }
+ }
+}

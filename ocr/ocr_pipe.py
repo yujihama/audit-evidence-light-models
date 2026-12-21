@@ -1591,8 +1591,9 @@ def ocr_to_gray(bgr, pol="median"):
             cv2.bitwise_or(satp, dcm, dst=satp)
             cv2.bitwise_and(satp, t1, dst=satp)
             pts = cv2.findNonZero(satp)
-            if pts is not None:
-                xs = pts[:, 0, 0]; ys = pts[:, 0, 1]
+            if pts is not None and pts.size > 0:
+                pts2 = pts.reshape(-1, 2)
+                xs = pts2[:, 0]; ys = pts2[:, 1]
                 bgy_p = bgy_st[ys, xs]
                 red_i = (bgy_p >= 195) & ((Rc[ys, xs].astype(np.int16) - Gc[ys, xs]) >= 18)
                 hl_loc.append((ys + s0, xs, y_st[ys, xs], bgy_p, dc[ys, xs], red_i))
@@ -2219,15 +2220,20 @@ class LineReader:
         self._bworkers = max(1, int(threads or 1))
         self._bpool = _get_bucket_pool() if self._bworkers >= 2 else None
         intra_th = 1 if (self._bworkers >= 2 or pool is not None) else self._bworkers
-        so = ort_opts(intra_th, arena=True); self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"]); self.chars = open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8").read().rstrip("\n"); self.fix = fix
+        so = ort_opts(intra_th, arena=True)
+        self.sess = ort.InferenceSession(onnx, so, providers=["CPUExecutionProvider"])
+        with open(os.path.join(os.path.dirname(os.path.abspath(onnx)), "chars.txt"), encoding="utf-8") as vocab:
+            self.chars = vocab.read().rstrip("\n")
+        self.fix = fix
         tb = word_table(words); self.fixes = [(lambda s_, f=FIXES[k]: f(s_, tb)) if k == "words" else FIXES[k] for k in (("kana", "o0") if fix is True else (fix or ()))]
         self.head = None; self.head_sess = None; self._head_k = 9; self.nc = [0, 0]
         if [o.name for o in self.sess.get_outputs()] == ["emb", "zb"]:
             md = self.sess.get_modelmeta().custom_metadata_map
             mdir = os.path.dirname(os.path.abspath(onnx))
-            h = np.load(os.path.join(mdir, md.get("head", "line_head.npz")))
-            W_h = h["W"].astype(np.float32, copy=True)
-            b_h = h["b"].astype(np.float32, copy=True)
+            with np.load(os.path.join(mdir, md.get("head", "line_head.npz"))) as h:
+                W_h = h["W"].astype(np.float32, copy=True)
+                b_h = h["b"].astype(np.float32, copy=True)
+                tau = float(md.get("tau", h["tau"]))
             dp = os.path.join(mdir, "line_head_delta.json")
             if not os.path.isfile(dp) and os.path.basename(mdir) == "g4_clean":
                 dp = os.path.join(os.path.dirname(mdir), "g4_clean_qat_int8", "line_head_delta.json")
@@ -2243,7 +2249,7 @@ class LineReader:
                     b_h[rows_d] += np.asarray(d_obj["db"], dtype=np.float32)
             W_t = np.ascontiguousarray(W_h.T, dtype=np.float32)
             b_v = np.ascontiguousarray(b_h, dtype=np.float32)
-            self.head = (W_t, b_v, float(md.get("tau", h["tau"])))
+            self.head = (W_t, b_v, tau)
             self.head_sess = ort.InferenceSession(_make_gemm_onnx_bytes(W_t, b_v, k_top=self._head_k), ort_opts(intra_th, arena=True), providers=["CPUExecutionProvider"])
 
     @property

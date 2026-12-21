@@ -259,6 +259,12 @@ pub struct LineJson {
     pub min_conf: Option<f32>,
     pub diff: Option<Vec<[usize; 2]>>,
     pub vert: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_before_merge: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ctc: Option<crate::evidence::Trace>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<LineJson>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -312,6 +318,7 @@ pub struct OcrEngine {
     #[cfg(feature = "table")]
     table_finder: OnceLock<Result<Arc<TableFinder>, String>>,
     pub table_enabled_at_boot: bool,
+    capture_evidence: bool,
 }
 
 fn rel_str(ocr_dir: &Path, p: &Path) -> String {
@@ -428,6 +435,10 @@ impl OcrEngine {
     }
 
     pub fn new_with_threads(ocr_dir: &Path, profile_names: &[&str], table_flag: bool, ort_threads: i32) -> Result<Self, String> {
+        Self::new_for_run(ocr_dir, profile_names, table_flag, ort_threads, false)
+    }
+
+    pub fn new_for_run(ocr_dir: &Path, profile_names: &[&str], table_flag: bool, ort_threads: i32, field_source: bool) -> Result<Self, String> {
         let rt = OrtRuntime::new(None)?;
         let th = ort_threads.max(1);
         let mut sess_cache: HashMap<(String, bool), Arc<Session>> = HashMap::new();
@@ -459,8 +470,8 @@ impl OcrEngine {
             let read = Arc::new(LineReader::load(get_sess(&main_p, true)?, &main_p)?);
             let chk = Arc::new(LineChecker { sess: get_sess(&chk_p, true)? });
 
-            let second = if pn == "commercial" {
-                let s_rel = prof.read.model_str("second").unwrap_or("models/g1_clean/line_body.onnx");
+            let second = if matches!(pn, "commercial" | "commercial_int8") {
+                let s_rel = prof.read.model_str("second").unwrap_or("models/comp_clean/line_body.onnx");
                 let sp = resolve_model_path(ocr_dir, s_rel);
                 if sp.exists() {
                     Some(Arc::new(LineReader::load(get_sess(&sp, true)?, &sp)?))
@@ -480,11 +491,13 @@ impl OcrEngine {
             let rescore = if let Some(r_rel) = prof.read.model_str("rescore") {
                 let rp = resolve_model_path(ocr_dir, r_rel);
                 let cp = rp.parent().unwrap().join("chars.txt");
+                eprintln!("[{pn}] rescore_alpha={} ctc_temp={}", prof.read.rescore_alpha, prof.read.ctc_temp);
                 Some(Arc::new(CTCRescorer::load(
                     get_sess(&rp, true)?,
                     &cp,
                     read.chars.clone(),
                     prof.read.rescore_alpha,
+                    prof.read.ctc_temp,
                 )?))
             } else {
                 None
@@ -544,12 +557,14 @@ impl OcrEngine {
         }
 
         let dprof = default_prof.ok_or("No profiles loaded")?;
+        #[cfg(not(any(feature = "seal", feature = "table")))]
+        let _ = dprof;
 
         #[cfg(feature = "seal")]
         let seal = {
             let s1_p = resolve_model_path(ocr_dir, "models/s1v4/s1.onnx");
             let s2_p = resolve_model_path(ocr_dir, "models/s1v4/s2.onnx");
-            if s1_p.exists() && s2_p.exists() {
+            if !field_source && s1_p.exists() && s2_p.exists() {
                 let s3_rels: Vec<String> = match &dprof.seal.models {
                     Some(serde_json::Value::Array(arr)) => arr
                         .iter()
@@ -590,7 +605,7 @@ impl OcrEngine {
                 .as_ref()
                 .and_then(|t| t.model.as_deref())
                 .unwrap_or("models/t2/t2.onnx");
-            resolve_model_path(ocr_dir, t_rel)
+            resolve_model_path(ocr_dir, if field_source { "models/field_clean/grid.onnx" } else { t_rel })
         };
 
         Ok(Self {
@@ -604,6 +619,7 @@ impl OcrEngine {
             #[cfg(feature = "table")]
             table_finder: OnceLock::new(),
             table_enabled_at_boot: table_flag,
+            capture_evidence: field_source || std::env::var("OCR_EVIDENCE").as_deref() == Ok("1"),
         })
     }
 
@@ -705,7 +721,7 @@ impl OcrEngine {
                 (serde_json::json!([]), 0.0)
             };
             #[cfg(not(feature = "seal"))]
-            let (seals_json, ms_seal) = (serde_json::json!([]), 0.0);
+            let (seals_json, ms_seal) = (serde_json::json!([]), 0.0_f64);
 
             let mut ms = BTreeMap::new();
             ms.insert("OCR 合計".into(), (t_all.elapsed().as_secs_f64() * 1000.0).round() as u64);
@@ -726,7 +742,11 @@ impl OcrEngine {
             }
             Ok(PageResultJson {
                 tables: serde_json::json!([]),
-                table_info: serde_json::json!({}),
+                table_info: if do_table && self.table_enabled_at_boot && cfg!(feature = "table") {
+                    serde_json::json!({"skipped": "no_detections"})
+                } else {
+                    serde_json::json!({})
+                },
                 w: rgb.w,
                 h: rgb.h,
                 lines: Vec::new(),
@@ -1075,6 +1095,7 @@ impl OcrEngine {
                             prof.check.p_hand,
                             prof.check.drop,
                             prof.check.drop_conf,
+                            self.capture_evidence,
                         );
                         (res, tr.elapsed().as_secs_f64())
                     },
@@ -1120,7 +1141,7 @@ impl OcrEngine {
         #[cfg(not(feature = "seal"))]
         let (seals_json, ms_seal) = {
             let _ = seal_res;
-            (serde_json::json!([]), 0.0)
+            (serde_json::json!([]), 0.0_f64)
         };
 
         let mut good = Vec::new();
@@ -1204,9 +1225,10 @@ impl OcrEngine {
             raw_probs_cur.push(mo.raw_probs.clone());
         }
 
-        // Selective FP32 second-reader pure neural confidence arbitration (retaining r2 & pre-merge sim for agree/diff/check)
+        // Selective FP32 complementary-reader pure neural confidence arbitration (retaining r2 & pre-merge sim for agree/diff/check)
         let mut r2: Vec<Option<String>> = vec![None; good.len()];
         let mut r2_raw: Vec<Option<(Vec<usize>, Vec<f32>)>> = vec![None; good.len()];
+        let mut r2_conf: Vec<f32> = vec![0.0; good.len()];
         let mut sm: Vec<Option<f32>> = vec![None; good.len()];
         if let Some(sec_reader) = &b.second {
             let mut need_j = Vec::new();
@@ -1229,46 +1251,17 @@ impl OcrEngine {
             if !need_crops.is_empty() {
                 let sec_outs = sec_reader.run(&need_crops, false, 0)?;
                 for (j, so) in need_j.into_iter().zip(sec_outs) {
-                    let s_val = text_sim_wn(&rd[j], &so.text);
-                    r2[j] = Some(so.text.clone());
-                    r2_raw[j] = Some((so.raw_ids.clone(), so.raw_probs.clone()));
-                    sm[j] = Some(s_val);
-                    let mut min_s = 1.0f32;
-                    let mut any_s = false;
-                    for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
-                        if cid > 0 {
-                            any_s = true;
-                            if pr < min_s {
-                                min_s = pr;
-                            }
-                        }
-                    }
-                    let mc_sec = if any_s { min_s } else { 0.0 };
                     let k = good[j];
-                    let recovered = if pol == "color" && !vert[k] {
-                        crate::recognition::recover_gap(&rd[j], &raw_ids_cur[j], &cs[k], &so.text, &so.raw_ids, &so.raw_probs)
+                    let sec_text = if vert[k] && !so.text.is_empty() {
+                        fix_vertical(&so.text)
                     } else {
-                        None
+                        so.text
                     };
-                    if recovered.is_some()
-                        || crate::reader::accept_fp32_second(
-                            &rd[j],
-                            cf[j],
-                            mc[j],
-                            &so.text,
-                            so.conf,
-                            mc_sec,
-                            Some((&raw_ids_cur[j], &raw_probs_cur[j])),
-                        )
-                    {
-                        rd[j] = recovered.unwrap_or(so.text);
-                        cf[j] = so.conf;
-                        mc[j] = (mc_sec * 1000.0).round() / 1000.0;
-                        who[j] = "second";
-                        topks[j] = None;
-                        raw_ids_cur[j] = so.raw_ids;
-                        raw_probs_cur[j] = so.raw_probs;
-                    }
+                    let s_val = text_sim_wn(&rd[j], &sec_text);
+                    r2[j] = Some(sec_text);
+                    r2_conf[j] = so.conf;
+                    r2_raw[j] = Some((so.raw_ids, so.raw_probs));
+                    sm[j] = Some(s_val);
                 }
             }
         }
@@ -1279,6 +1272,61 @@ impl OcrEngine {
                     .map(|j| if who[j] == "main" { topks[j].clone() } else { None })
                     .collect();
                 rd = rs.rescore_lines(&rd, &tk_use)?;
+            }
+        }
+
+        if b.second.is_some() {
+            for (j, &k) in good.iter().enumerate() {
+                let (Some(ref sec_text), Some((ref s_ids, ref s_prs))) = (&r2[j], &r2_raw[j]) else {
+                    continue;
+                };
+                if sec_text.is_empty() {
+                    continue;
+                }
+                let mut min_s = 1.0f32;
+                let mut any_s = false;
+                for (&cid, &pr) in s_ids.iter().zip(s_prs.iter()) {
+                    if cid > 0 {
+                        any_s = true;
+                        if pr < min_s {
+                            min_s = pr;
+                        }
+                    }
+                }
+                let mc_sec = if any_s { min_s } else { 0.0 };
+                let recovered = if pol == "color" && !vert[k] {
+                    crate::recognition::recover_gap(&rd[j], &raw_ids_cur[j], &cs[k], sec_text, s_ids, s_prs)
+                } else {
+                    None
+                };
+                if let Some(rec_txt) = recovered {
+                    rd[j] = rec_txt;
+                    cf[j] = r2_conf[j];
+                    mc[j] = (mc_sec * 1000.0).round() / 1000.0;
+                    who[j] = "second";
+                    topks[j] = None;
+                    raw_ids_cur[j] = s_ids.clone();
+                    raw_probs_cur[j] = s_prs.clone();
+                } else if let Some((new_txt, new_cf, new_mc, used_full_sec)) = crate::reader::arbitrate_fp32_second(
+                    &rd[j],
+                    cf[j],
+                    mc[j],
+                    Some((&raw_ids_cur[j], &raw_probs_cur[j])),
+                    sec_text,
+                    r2_conf[j],
+                    mc_sec,
+                    Some((s_ids, s_prs)),
+                ) {
+                    rd[j] = new_txt;
+                    cf[j] = new_cf;
+                    mc[j] = (new_mc * 1000.0).round() / 1000.0;
+                    who[j] = "second";
+                    topks[j] = None;
+                    if used_full_sec {
+                        raw_ids_cur[j] = s_ids.clone();
+                        raw_probs_cur[j] = s_prs.clone();
+                    }
+                }
             }
         }
 
@@ -1503,6 +1551,11 @@ impl OcrEngine {
                 min_conf: Some(mc[j]),
                 diff,
                 vert: vert[k],
+                check_before_merge: None,
+                ctc: self.capture_evidence.then(|| {
+                    crate::evidence::trace(&main_outs[k], &b.read.chars, r2[j].as_deref())
+                }),
+                alternatives: Vec::new(),
             });
         }
 
@@ -1568,8 +1621,9 @@ impl OcrEngine {
                 Some(&c_or),
                 b.second.as_deref(),
                 b.rescore.as_deref(),
+                self.capture_evidence,
             )?;
-            for (q_back, txt, cval) in rec_tab {
+            for (q_back, txt, cval, trace) in rec_tab {
                 let txt_u = txt.replace('□', "■");
                 let unk_sp: Vec<[usize; 2]> = txt_u
                     .chars()
@@ -1595,6 +1649,9 @@ impl OcrEngine {
                     min_conf: Some(cval),
                     diff: None,
                     vert: false,
+                    check_before_merge: None,
+                    ctc: trace,
+                    alternatives: Vec::new(),
                 });
             }
 
@@ -1786,6 +1843,9 @@ impl OcrEngine {
                                             min_conf: Some(l_mc[j]),
                                             diff: None,
                                             vert: false,
+                                            check_before_merge: None,
+                                            ctc: None,
+                                            alternatives: Vec::new(),
                                         });
                                     }
                                 }
@@ -1805,6 +1865,7 @@ impl OcrEngine {
                                     Some(&c_sub_read),
                                     b.second.as_deref(),
                                     b.rescore.as_deref(),
+                                    self.capture_evidence,
                                 )?;
                                 if let Some(best_loc) = loc_tabs
                                     .into_iter()
@@ -1836,7 +1897,7 @@ impl OcrEngine {
                                     });
                                     all_lines.extend(loc_line_jsons);
                                     all_icons.extend(loc_icons);
-                                    for (lq_b, l_txt, l_cf) in loc_rec {
+                                    for (lq_b, l_txt, l_cf, trace) in loc_rec {
                                         let txt_u = l_txt.replace('□', "■");
                                         let unk_sp: Vec<[usize; 2]> = txt_u
                                             .chars()
@@ -1862,6 +1923,9 @@ impl OcrEngine {
                                             min_conf: Some(l_cf),
                                             diff: None,
                                             vert: false,
+                                            check_before_merge: None,
+                                            ctc: trace,
+                                            alternatives: Vec::new(),
                                         });
                                     }
                                 }
@@ -1918,6 +1982,10 @@ impl OcrEngine {
         if !seals_vec.is_empty() {
             all_lines = filter_seal_noise_lines(all_lines, &seals_vec);
             all_icons = filter_seal_overlap_icons(all_icons, &seals_vec);
+        }
+        // Archived hits need a field inventory for safe reassignment.
+        if use_table && self.capture_evidence {
+            all_lines = crate::evidence::reconcile_lines(all_lines, side);
         }
         all_icons = filter_line_overlap_icons(all_icons, &all_lines);
 
@@ -2127,6 +2195,7 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
     p_hand: f32,
     drop: f32,
     drop_conf: f32,
+    capture_evidence: bool,
 ) -> Result<(Vec<LineJson>, Vec<IconJson>), String> {
     let mut cands = find_residual(g_or, kept_quads, 48, 1400);
     cands.retain(|q| crop_has_real_contrast(g_or, q, 28.0));
@@ -2214,6 +2283,9 @@ fn recover_residual<F: Fn([f32; 2]) -> [f32; 2]>(
                 min_conf: None,
                 diff: None,
                 vert: false,
+                check_before_merge: None,
+                ctc: capture_evidence.then(|| crate::evidence::trace(&mo, &read.chars, None)),
+                alternatives: Vec::new(),
             });
         }
     }

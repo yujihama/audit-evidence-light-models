@@ -1,4 +1,5 @@
 mod det;
+mod evidence;
 mod glyph_shapes;
 mod glyph_verifier;
 mod imgproc;
@@ -352,7 +353,7 @@ async fn handle_info(State(st): State<Arc<AppState>>) -> Json<serde_json::Value>
     let table_avail = cfg!(feature = "table") && st.engine.table_enabled_at_boot;
     Json(serde_json::json!({
         "profile": st.default_profile,
-        "profiles": ["commercial", "commercial_lite", "commercial_lite_int8"],
+        "profiles": ["commercial", "commercial_int8", "commercial_lite", "commercial_lite_int8"],
         "workers": st.default_workers,
         "max_workers": st.max_workers,
         "physical_cores": st.physical_cores,
@@ -477,6 +478,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let mut do_seal = false;
     let mut do_table = false;
     let mut out_json = None;
+    let mut keyed = false;
+    let mut field_source = false;
     let mut inputs = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -497,6 +500,15 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
                 out_json = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--keyed-json" if i + 1 < args.len() => {
+                keyed = true;
+                out_json = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--field-source" => {
+                field_source = true;
+                i += 1;
+            }
             "--seal" => {
                 do_seal = true;
                 i += 1;
@@ -512,13 +524,19 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         }
     }
     if inputs.is_empty() {
-        return Err("Usage: ocr-rs run <IMAGE...> [--ocr-dir DIR] [--profile NAME] [--workers N] [--seal] [--table]".into());
+        return Err("Usage: ocr-rs run <IMAGE...> [--ocr-dir DIR] [--profile NAME] [--workers N] [--seal] [--table] [--field-source] [--json FILE | --keyed-json FILE]".into());
+    }
+    if field_source && (do_seal || !matches!(prof.as_str(), "commercial" | "commercial_int8")) {
+        return Err("Field evidence requires a commercial profile and no seal preprocessing".into());
+    }
+    if field_source && do_table && !cfg!(feature = "table") {
+        return Err("Field evidence with --table requires the table feature".into());
     }
     let (phys_c, _) = detect_cpu_topology();
     let ort_th = (phys_c / workers.max(1)).clamp(1, 4) as i32;
     let t_init = Instant::now();
     let ocr_dir = find_ocr_dir(ocr_dir_arg);
-    let eng = Arc::new(OcrEngine::new_with_threads(&ocr_dir, &[prof.as_str()], do_table, ort_th)?);
+    let eng = Arc::new(OcrEngine::new_for_run(&ocr_dir, &[prof.as_str()], do_table, ort_th, field_source)?);
     let init_ms = t_init.elapsed().as_secs_f64() * 1000.0;
 
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().unwrap();
@@ -527,9 +545,13 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         inputs
             .par_iter()
             .map(|p| {
+                let started = Instant::now();
                 let bytes = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
                 let rgb = decode_image_bytes(&bytes)?;
-                let r = eng.run_rgb(&rgb, &prof, do_seal, do_table, workers, &prof)?;
+                let mut r = eng.run_rgb(&rgb, &prof, do_seal, do_table, workers, &prof)?;
+                if keyed {
+                    r.ms.insert("ページ全体".into(), started.elapsed().as_millis() as u64);
+                }
                 Ok::<_, String>((p.clone(), r))
             })
             .collect::<Result<Vec<_>, _>>()
@@ -545,7 +567,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         println!("== {p}: {} lines ({} ms OCR, {} ms seal, {} ms table)", r.lines.len(), r.ms["OCR 合計"], r.ms["押印 合計"], r.ms["表の構造"]);
     }
     if let Some(oj) = out_json {
-        let s = serde_json::to_string_pretty(&results.iter().map(|(_, r)| r).collect::<Vec<_>>()).unwrap();
+        // Preserve the caller's opaque input ID. Array order alone cannot identify a lost page.
+        let s = if keyed {
+            serde_json::to_string(&results)
+        } else {
+            serde_json::to_string_pretty(&results.iter().map(|(_, r)| r).collect::<Vec<_>>())
+        }.map_err(|e| e.to_string())?;
         std::fs::write(oj, s).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -699,6 +726,7 @@ fn cmd_eval_audit_c(args: &[String]) -> Result<(), String> {
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let (phys_cores, logical_cpus) = detect_cpu_topology();
     let mut ocr_dir_arg = None;
+    let mut host = "127.0.0.1".to_string();
     let mut port: u16 = 8766;
     let mut profile = "commercial".to_string();
     let mut cli_workers: Option<usize> = None;
@@ -708,6 +736,10 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--ocr-dir" if i + 1 < args.len() => {
                 ocr_dir_arg = Some(args[i + 1].as_str());
+                i += 2;
+            }
+            "--host" if i + 1 < args.len() => {
+                host = args[i + 1].clone();
                 i += 2;
             }
             "--port" if i + 1 < args.len() => {
@@ -740,7 +772,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let ocr_dir = find_ocr_dir(ocr_dir_arg);
     let eng = Arc::new(OcrEngine::new_with_threads(
         &ocr_dir,
-        &["commercial", "commercial_lite", "commercial_lite_int8"],
+        &["commercial", "commercial_int8", "commercial_lite", "commercial_lite_int8"],
         table_flag,
         ort_th,
     )?);
@@ -753,7 +785,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut pool_map = HashMap::new();
     pool_map.insert(default_workers, init_pool);
     println!(
-        "ocr-rs listening on http://127.0.0.1:{port} (init={:.1}ms, rss={:.1}MB, phys_cores={phys_cores}, logical_cpus={logical_cpus}, default_workers={default_workers}, max_workers={max_workers}, seal={}, table_compiled={}, table_enabled={})",
+        "ocr-rs listening on http://{host}:{port} (init={:.1}ms, rss={:.1}MB, phys_cores={phys_cores}, logical_cpus={logical_cpus}, default_workers={default_workers}, max_workers={max_workers}, seal={}, table_compiled={}, table_enabled={})",
         t0.elapsed().as_secs_f64() * 1000.0,
         peak_rss_mb(),
         cfg!(feature = "seal"),
@@ -777,7 +809,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             .route("/batch_b64", post(handle_batch_b64))
             .layer(axum::extract::DefaultBodyLimit::max(120 * 1024 * 1024))
             .with_state(st);
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        let listener = tokio::net::TcpListener::bind((host.as_str(), port))
             .await
             .map_err(|e| e.to_string())?;
         axum::serve(listener, app).await.map_err(|e| e.to_string())

@@ -1,0 +1,152 @@
+{
+  "NotoSansJP_wght.ttf": {
+    "source": "ofl/notosansjp/NotoSansJP[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f"
+  },
+  "BIZUDGothic-Regular.ttf": {
+    "source": "ofl/bizudgothic/BIZUDGothic-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "709fcd41e3209fb765da750472f55ccdf925653e9fa7e1eb007cb65c8f749c75"
+  },
+  "BIZUDGothic-Bold.ttf": {
+    "source": "ofl/bizudgothic/BIZUDGothic-Bold.ttf",
+    "license": "OFL-1.1",
+    "sha256": "98a528b6b638463041968783cc0f63adaf4cdc26f5398afed68bab712d1113f3"
+  },
+  "BIZUDPGothic-Regular.ttf": {
+    "source": "ofl/bizudpgothic/BIZUDPGothic-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "258d7156c165f2ff774b6efee637c22c3b950de0d8a10e501137061bc8085d01"
+  },
+  "MPLUS1p-Regular.ttf": {
+    "source": "ofl/mplus1p/MPLUS1p-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "2f294ad496432b1608f070d310e3aa2adcf1de4af429f4901df97ec4bd361ed1"
+  },
+  "MPLUS1p-Bold.ttf": {
+    "source": "ofl/mplus1p/MPLUS1p-Bold.ttf",
+    "license": "OFL-1.1",
+    "sha256": "76eb077b0a31ca33ca40238e47da5a17e2786741607cec09678d7d2e5ab1afc1"
+  },
+  "ZenKakuGothicNew-Regular.ttf": {
+    "source": "ofl/zenkakugothicnew/ZenKakuGothicNew-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "b840cd07a67d89cacca44249ae49aa99ee7640eb5ce623be8d8983d6aabac801"
+  },
+  "ZenKakuGothicNew-Bold.ttf": {
+    "source": "ofl/zenkakugothicnew/ZenKakuGothicNew-Bold.ttf",
+    "license": "OFL-1.1",
+    "sha256": "0081cedabc4921982fcd061f845a005664ac7fb642af2dd34b4007bc63ccd235"
+  },
+  "SawarabiGothic-Regular.ttf": {
+    "source": "ofl/sawarabigothic/SawarabiGothic-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "04f2f9111bb69cb8d3706c27b44879c2c0fac593a11edf5cfe8cec1efc92c789"
+  },
+  "IBMPlexSansJP-Regular.ttf": {
+    "source": "ofl/ibmplexsansjp/IBMPlexSansJP-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "372f8bba95f386856ae435dc0e69f08db1cac29bed513d99171a0ae2d307ba2a"
+  },
+  "NotoSerifJP_wght.ttf": {
+    "source": "ofl/notoserifjp/NotoSerifJP[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc"
+  },
+  "BIZUDMincho-Regular.ttf": {
+    "source": "ofl/bizudmincho/BIZUDMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "468ee6d9b149ca144809e03841bf18740ecf014e055a00da6ecaf1aaf4165af2"
+  },
+  "BIZUDMincho-Bold.ttf": {
+    "source": "ofl/bizudmincho/BIZUDMincho-Bold.ttf",
+    "license": "OFL-1.1",
+    "sha256": "1f077f8f84c1e09d5c4acdd6828048180c2f733ae5ae13271f48cf01bee4ae83"
+  },
+  "BIZUDPMincho-Regular.ttf": {
+    "source": "ofl/bizudpmincho/BIZUDPMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "dbcea04578ac1e9d3484525e870ce491bd04361768f4d2ba4b827d96e20f891d"
+  },
+  "ZenOldMincho-Regular.ttf": {
+    "source": "ofl/zenoldmincho/ZenOldMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "4c051a78a21c4e8e9dccf1c754776d33f356b8cc6ef95d9b64761b9bae814b84"
+  },
+  "SawarabiMincho-Regular.ttf": {
+    "source": "ofl/sawarabimincho/SawarabiMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "1f27e6b0c2543a311c31d2ba3e895e50028069bd24b5e0d20a5b6e0a0b03e9c4"
+  },
+  "ShipporiMincho-Regular.ttf": {
+    "source": "ofl/shipporimincho/ShipporiMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "769b5269f0f9bc6534b352c0e6bd856a566e03ff788f107191c2d835863570b2"
+  },
+  "HinaMincho-Regular.ttf": {
+    "source": "ofl/hinamincho/HinaMincho-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "8395fafa0c2721b4b5c274031e1336fea0f703d908b175ee21f8ba2f1ad566a0"
+  },
+  "ZenMaruGothic-Regular.ttf": {
+    "source": "ofl/zenmarugothic/ZenMaruGothic-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "a0c0b53543e0993ae2225e629c833f3d51495ad31720694ff112ce4ce11111ef"
+  },
+  "MPLUS1Code_wght.ttf": {
+    "source": "ofl/mplus1code/MPLUS1Code[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "ff68678c5bd7e9d9d6ab6d57e4355aabe30f6b8f8bff9bd59baf6a7807dcfd36"
+  },
+  "Arimo_wght.ttf": {
+    "source": "ofl/arimo/Arimo[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "e43898b143ec826ac8cb4034816458a7047fbe0836558de2a1f8c6223ae3e0ca"
+  },
+  "Tinos-Regular.ttf": {
+    "source": "ofl/tinos/Tinos-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"
+  },
+  "Cousine-Regular.ttf": {
+    "source": "ofl/cousine/Cousine-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "1da22250675fc4c42fcf3a9736c44bc0570516105331443b663fd5cfbd1412fe"
+  },
+  "Carlito-Regular.ttf": {
+    "source": "ofl/carlito/Carlito-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595"
+  },
+  "CourierPrime-Regular.ttf": {
+    "source": "ofl/courierprime/CourierPrime-Regular.ttf",
+    "license": "OFL-1.1",
+    "sha256": "72f793376f8e2841656bf21d77a5de010f2929bd6956a22ee848ad0c7eb978af"
+  },
+  "RobotoMono_wght.ttf": {
+    "source": "ofl/robotomono/RobotoMono[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"
+  },
+  "Roboto_wdth_wght.ttf": {
+    "source": "ofl/roboto/Roboto[wdth,wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134"
+  },
+  "SourceSans3_wght.ttf": {
+    "source": "ofl/sourcesans3/SourceSans3[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9"
+  },
+  "Inconsolata_wdth_wght.ttf": {
+    "source": "ofl/inconsolata/Inconsolata[wdth,wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "23ded25b447074d00659392bf9b1123d89df55cb07b0ad9bfef3366d199b5fcb"
+  },
+  "LibreBaskerville_wght.ttf": {
+    "source": "ofl/librebaskerville/LibreBaskerville[wght].ttf",
+    "license": "OFL-1.1",
+    "sha256": "05a95421961341c5b2556285e8415df9db27dab4f4abe22b446b3c6a8b916c5d"
+  }
+}

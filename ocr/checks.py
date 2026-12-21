@@ -4,7 +4,7 @@
   OcrPlus      : 行の検出 → 向き → 字ではない行を落とす → 読み取り → 抽出漏れの候補を確かめて読み足す、までを通しで行う。各行に確からしさと由来(検出 / 読み足し)を付ける。
   SealChecker  : 切り出した押印の候補が本当に印影かを確かめる(train_seal3.py で学習)。
 usage(単体): python checks.py LINE.onnx DET.onnx CHECK.onnx IMAGE [IMAGE ...]"""
-import json, math, os, sys, time
+import difflib, json, math, os, sys, time
 from concurrent.futures import ThreadPoolExecutor
 _BPOOL = ThreadPoolExecutor(8)
 _POOL = ThreadPoolExecutor(8)
@@ -1097,49 +1097,48 @@ _LABIAL_PAIRS = frozenset({
 })
 
 
-_SAFE_PUNCT_SEC = frozenset(":/()・,.- ")
+_SAFE_PUNCT_SEC = frozenset(":/()・,.- 、。，．「」『』【】（）［］・：；〜~")
+_CIRCLED_PROTECT_SEC = frozenset("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
+_COMP_EXT_SEC = frozenset("㈱㈲㈳㈴㈵㈶㈹㈻㈼㈽㍾㍽㍼㍻㋿⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿錢鐵“”《》〈〉『』〔〕±×÷§¶")
+
+
+def _is_protected_num_sec(ch):
+    return ch.isdigit() or ch in _CIRCLED_PROTECT_SEC
 
 
 def _want_fp32_second(txt, mc, skip_th, cf=None, raw_main=None):
-    """_accept_fp32_second が採択し得る行(低確信行・半濁点/濁点行・大文字隣接薄縦線 'I' 候補行)のみ選択的に FP32 2段目モデルへ送る。"""
+    """_arbitrate_fp32_second が採択し得る行のみ選択的に補完モデルへ送る(句読点のみの軽微な確信度低下では起動しない)。"""
     if not txt:
         return mc < skip_th
-    if (txt.isascii() and len(txt) >= 20) or (len(txt) >= 24 and sum(c.isascii() for c in txt) >= int(0.88 * len(txt))):
-        return False
-    # 金額・数値のみの行で mc>=0.55 & cf>=0.88 は _accept_fp32_second(数字置換は p<0.55 必須)・GlyphVerifier・_mask_disagreement いずれも不採択
+    if "□" in txt:
+        return True
+    # 金額・数値のみの行で mc>=0.55 & cf>=0.88 は数字保護条件により不採択のため即スキップ
     if cf is not None and cf >= 0.88 and mc >= 0.55 and all(c.isdigit() or c in "¥￥$,.-+/%() " for c in txt):
         return False
+    # 高確信の純ASCIIコード行は CodeSpecialist が担い、低確信の欧文イタリック見出し等のみ補完モデルへ送る
+    if (txt.isascii() and len(txt) >= 16) or (len(txt) >= 24 and sum(c.isascii() for c in txt) >= int(0.88 * len(txt))):
+        return bool((cf is not None and cf < 0.88) or mc < 0.70)
+    eff_th = max(float(skip_th), 0.85 if (len(txt) <= 18 or cf is None or cf < 0.94) else 0.78)
     has_labial = not _LABIAL_DIACRITICS.isdisjoint(txt)
     has_upper = any("A" <= c <= "Z" for c in txt)
     has_mix_upper = len(txt) <= 36 and any(not c.isascii() for c in txt) and has_upper
     ps = _decoded_char_probs(raw_main, len(txt)) if raw_main is not None else None
-    if mc < skip_th:
-        if cf is None or cf < 0.84:
+    if cf is None or cf < 0.88:
+        return True
+    if mc < eff_th:
+        if not (
+            ps is not None
+            and cf >= 0.91
+            and txt.count("(") == txt.count(")")
+            and txt.count("【") == txt.count("】")
+            and txt.count("「") == txt.count("」")
+            and all(p >= eff_th or ch in _SAFE_PUNCT_SEC or (_is_protected_num_sec(ch) and p >= 0.55) for ch, p in zip(txt, ps))
+        ):
             return True
-        if mc < 0.84 and cf <= 0.975 and (1.0 - mc) >= 0.018 * len(txt):
-            # 高確信行(cf>=0.91)で括弧欠落が無く、低確信(<0.84)が区切り記号または高確信数字(>=0.55)のみの場合は 2段目モデルで変化し得ないため省略
-            if (
-                ps is not None
-                and cf >= 0.91
-                and not has_labial
-                and not has_upper
-                and txt.count("(") == txt.count(")")
-                and txt.count("【") == txt.count("】")
-                and txt.count("「") == txt.count("」")
-                and all(p >= 0.84 or ch in _SAFE_PUNCT_SEC or (ch.isdigit() and p >= 0.55) for ch, p in zip(txt, ps))
-            ):
-                return False
-            return True
-    elif mc >= 0.995:
+    if mc >= 0.995:
         return False
-    if not has_labial and not has_mix_upper:
-        return bool(mc < skip_th and len(txt) <= 36 and has_upper)
     if has_labial:
-        if ps is None:
-            return True
-        # 長文で非半濁点文字が大きく低確信(<0.65)な場合は非半濁点箇所も不一致となり _accept_fp32_second で必ず棄却されるため除外
-        non_lab_ok = len(txt) <= 40 or min((p for ch, p in zip(txt, ps) if ch not in _LABIAL_DIACRITICS), default=1.0) >= 0.65
-        if non_lab_ok and any(p < 0.988 for ch, p in zip(txt, ps) if ch in _LABIAL_DIACRITICS):
+        if ps is None or any(p < 0.72 for ch, p in zip(txt, ps) if ch in _LABIAL_DIACRITICS):
             return True
     if has_mix_upper:
         if ps is None or mc < 0.965:
@@ -1254,33 +1253,118 @@ def _mask_disagreement(text, raw, other, raw_other):
     return text[:i] + "□" + text[i + 1 :]
 
 
-def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec, raw_main=None):
-    """辞書・置換規則を一切使わず、INT8 主モデルと FP32 2段目モデルの純粋なニューラル出力・確信度のみで合議する。"""
+def _arbitrate_fp32_second(rd_txt, cf_main, mc_main, raw_main, sec_txt, cf_sec, mc_sec, raw_sec=None):
+    """辞書・置換規則を一切使わず、INT8 主モデルと FP32 補完モデルの文字別 CTC 確信度で行単位・局所スパン単位の純粋ニューラル合議を行う。"""
     if not sec_txt or sec_txt == rd_txt:
-        return False
+        return None
     if "□" in sec_txt and "□" not in rd_txt:
-        return False
-    char_ps = _decoded_char_probs(raw_main, len(rd_txt)) if len(sec_txt) == len(rd_txt) else None
-    if cf_main < 0.84 and cf_sec >= 0.90 and cf_sec >= cf_main + 0.08 and abs(len(sec_txt) - len(rd_txt)) <= 1:
-        if len(sec_txt) == len(rd_txt):
-            diff_pos = [idx for idx, (a, b) in enumerate(zip(rd_txt, sec_txt)) if a != b]
-            if len(diff_pos) == 1 and (rd_txt[diff_pos[0]], sec_txt[diff_pos[0]]) not in _LABIAL_PAIRS:
-                if char_ps is not None and char_ps[diff_pos[0]] >= 0.84:
-                    return False
-        return True
-    if len(sec_txt) == len(rd_txt):
-        diff_idx = [(idx, a, b) for idx, (a, b) in enumerate(zip(rd_txt, sec_txt)) if a != b]
-        if diff_idx and all((a, b) in _LABIAL_PAIRS for _, a, b in diff_idx):
-            if cf_sec >= 0.92 and (cf_sec >= cf_main - 0.025 or mc_sec >= mc_main + 0.02):
-                return True
-        if len(diff_idx) == 1 and mc_main < 0.84 and cf_sec >= 0.92 and cf_sec >= cf_main + 0.025 and mc_sec >= mc_main + 0.15:
-            pos0, a_ch, b_ch = diff_idx[0]
-            p_pos = char_ps[pos0] if char_ps is not None else mc_main
-            if p_pos < 0.84 and (not (a_ch.isdigit() or b_ch.isdigit()) or p_pos < 0.55):
-                return True
+        return None
+
+    ps_m = _decoded_char_probs(raw_main, len(rd_txt)) if raw_main is not None else None
+    ps_s = _decoded_char_probs(raw_sec, len(sec_txt)) if raw_sec is not None else None
+
     if _is_single_i_insertion(rd_txt, sec_txt) and cf_sec >= 0.90 and cf_sec >= cf_main - 0.028:
-        return True
-    return False
+        return sec_txt, cf_sec, mc_sec, True
+
+    if cf_main < 0.84 and cf_sec >= 0.90 and cf_sec >= cf_main + 0.07 and abs(len(sec_txt) - len(rd_txt)) <= 2:
+        if len(sec_txt) == len(rd_txt) and ps_m is not None:
+            if not any(
+                a != b and (_is_protected_num_sec(a) or _is_protected_num_sec(b)) and ps_m[i] >= 0.55
+                for i, (a, b) in enumerate(zip(rd_txt, sec_txt))
+            ):
+                return sec_txt, cf_sec, mc_sec, True
+        elif not any(_is_protected_num_sec(c) for c in rd_txt):
+            return sec_txt, cf_sec, mc_sec, True
+
+    if ps_m is None or ps_s is None:
+        if len(sec_txt) == len(rd_txt):
+            diff_idx = [(idx, a, b) for idx, (a, b) in enumerate(zip(rd_txt, sec_txt)) if a != b]
+            if len(diff_idx) == 1 and mc_main < 0.84 and cf_sec >= 0.92 and cf_sec >= cf_main + 0.025 and mc_sec >= mc_main + 0.15:
+                _, a_ch, b_ch = diff_idx[0]
+                if not (_is_protected_num_sec(a_ch) or _is_protected_num_sec(b_ch)) or mc_main < 0.55:
+                    return sec_txt, cf_sec, mc_sec, True
+        return None
+
+    sm = difflib.SequenceMatcher(a=rd_txt, b=sec_txt, autojunk=False)
+    ops = sm.get_opcodes()
+    eq_chars = sum(i2 - i1 for tag, i1, i2, _, _ in ops if tag == "equal")
+    max_len = max(len(rd_txt), len(sec_txt), 1)
+    if max_len >= 4 and (eq_chars / max_len) < 0.62:
+        return None
+    if max_len < 4 and cf_sec < 0.94:
+        return None
+
+    out_chars = []
+    out_probs = []
+    changed = False
+
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == "equal":
+            out_chars.append(rd_txt[i1:i2])
+            out_probs.extend(ps_m[i1:i2])
+            continue
+
+        a_sp = rd_txt[i1:i2]
+        b_sp = sec_txt[j1:j2]
+        la = i2 - i1
+        lb = j2 - j1
+        take_sec = False
+
+        if "□" not in b_sp and max(la, lb) <= 4 and abs(la - lb) <= 1:
+            has_num = any(_is_protected_num_sec(c) for c in a_sp) or any(_is_protected_num_sec(c) for c in b_sp)
+            m_min = min(ps_m[i1:i2]) if la > 0 else min(ps_m[max(0, i1 - 1) : min(len(ps_m), i1 + 1)] or [mc_main])
+            m_mean = float(sum(ps_m[i1:i2]) / la) if la > 0 else m_min
+            s_min = min(ps_s[j1:j2]) if lb > 0 else 1.0
+            s_mean = float(sum(ps_s[j1:j2]) / lb) if lb > 0 else 0.0
+
+            if la > 0 and lb == 0:
+                if la == 1 and not has_num and m_min < 0.42 and cf_sec >= cf_main + 0.02:
+                    take_sec = True
+            elif la == 0 and lb == 1:
+                if not has_num and s_min >= 0.94 and cf_sec >= cf_main + 0.02 and (m_min < 0.86 or i1 == 0):
+                    take_sec = True
+            elif la > 0 and lb > 0:
+                if "□" in a_sp:
+                    if s_min >= 0.80:
+                        take_sec = True
+                elif any(c in _COMP_EXT_SEC for c in b_sp) and not has_num:
+                    # 主モデル語彙外の組文字・囲み字・引用符(㈱・⑴〜⑿・錢・鐵・“”等)を補完モデルが高確信で検出した場合
+                    if m_min < 0.94 and s_min >= 0.84:
+                        take_sec = True
+                elif has_num:
+                    if m_min < 0.55 and s_min >= 0.93 and s_min >= m_min + 0.20:
+                        take_sec = True
+                elif la == lb and all((x, y) in _LABIAL_PAIRS for x, y in zip(a_sp, b_sp)):
+                    if m_min < 0.65 and s_min >= 0.95 and s_min >= m_min + 0.20:
+                        take_sec = True
+                else:
+                    if m_min < 0.85 and s_min >= 0.91 and s_min >= m_min + 0.08:
+                        take_sec = True
+                    elif la == 2 and lb == 2 and m_min < 0.97 and s_min >= 0.985 and s_mean >= m_mean + 0.015 and cf_sec >= cf_main + 0.025:
+                        take_sec = True
+
+        if take_sec:
+            out_chars.append(b_sp)
+            out_probs.extend(ps_s[j1:j2])
+            changed = True
+        else:
+            out_chars.append(a_sp)
+            out_probs.extend(ps_m[i1:i2])
+
+    if not changed:
+        return None
+    merged = "".join(out_chars)
+    if not merged or merged == rd_txt:
+        return None
+    new_cf = float(sum(out_probs) / max(len(out_probs), 1))
+    new_mc = float(min(out_probs)) if out_probs else 0.0
+    return merged, new_cf, new_mc, (merged == sec_txt)
+
+
+def _accept_fp32_second(rd_txt, cf_main, mc_main, sec_txt, cf_sec, mc_sec, raw_main=None, raw_sec=None):
+    """後方互換ラッパ: 補完モデル全文が採択されるかを返す。"""
+    arb = _arbitrate_fp32_second(rd_txt, cf_main, mc_main, raw_main, sec_txt, cf_sec, mc_sec, raw_sec=raw_sec)
+    return bool(arb is not None and arb[3])
 
 
 class CodeSpecialist:
@@ -1349,8 +1433,9 @@ class CodeSpecialist:
                 i = j; continue
             if len(sub) >= 4 and any(c.isascii() and c.isalpha() for c in sub) and any(c.isdigit() or c in "-._#" for c in sub):
                 probs = [chars_t[p][2] for p in range(a, b)]
-                has_homo = any(c in "0Oo1Il" for c in sub) and ("-" in sub or "_" in sub)
-                if min(probs) < self.conf_th or has_homo:
+                # apply_subspan は _CODE_HOMO かつ prob < pr_cap(最大0.985) の文字しか変更しないため、変更余地ゼロのスパンは切り出し・推論を省略
+                need_sub = (min(probs) < 0.90) or any((ch in _CODE_HOMO) and (pr < 0.985) for ch, pr in zip(sub, probs))
+                if need_sub:
                     col_ink = (crop_img < max(20, bg - 26)).sum(0)
                     if a > 0:
                         ca = int(round(0.5 * (chars_t[a - 1][1] + chars_t[a][0]) * scale))
@@ -1416,19 +1501,26 @@ class CodeSpecialist:
 
 
 class CTCRescorer:
-    """INT8 量子化文字単位双方向 Transformer による安全な CTC Top-K 候補リスコアラ。"""
-    def __init__(self, onnx_path, chars_path, reader_chars, threads=2, alpha=0.10, prob_th=0.96, second_prob_th=0.015):
+    """INT8 量子化文字単位双方向 Transformer による安全な CTC Top-K 候補リスコアラ(CTC温度較正 + 無駄実行ゼロ事前フィルタ付き)。"""
+    def __init__(self, onnx_path, chars_path, reader_chars, threads=2, alpha=0.10, prob_th=0.96, second_prob_th=0.015, ctc_temp=1.0):
         self.sess = ort.InferenceSession(onnx_path, ort_opts(threads, arena=True), providers=["CPUExecutionProvider"])
-        self.chars = open(chars_path, encoding="utf-8").read().rstrip("\n")
+        with open(chars_path, encoding="utf-8") as stream:
+            self.chars = stream.read().rstrip("\n")
         self.rchars = reader_chars
         self.c2i = {c: i + 1 for i, c in enumerate(self.chars)}
         self.mask_id = len(self.chars) + 1
         self.alpha = float(alpha)
         self.prob_th = float(prob_th)
         self.second_prob_th = float(second_prob_th)
+        self.ctc_temp = float(ctc_temp)
+        if not math.isfinite(self.ctc_temp) or self.ctc_temp <= 0 or not math.isfinite(self.alpha):
+            raise ValueError("Invalid CTC rescore configuration")
+        self.max_cal_gap = 1.20
 
     def rescore_lines(self, texts, topks):
         cands = []
+        inv_t = 1.0 / max(self.ctc_temp, 1e-3)
+        raw_gap_lim = self.max_cal_gap * self.ctc_temp
         for idx, (txt, tk) in enumerate(zip(texts, topks)):
             if not tk or not (2 <= len(txt) <= 96) or len(tk) != len(txt):
                 continue
@@ -1438,12 +1530,17 @@ class CTCRescorer:
             for p, (ids_k, logp_k, p1) in enumerate(tk):
                 if p1 >= self.prob_th or len(ids_k) < 2:
                     continue
-                if np.exp(logp_k[1]) < self.second_prob_th:
+                c0 = self.rchars[ids_k[0] - 1]
+                if c0.isascii() or _is_protected_num_sec(c0) or c0 not in self.c2i:
                     continue
-                c0, c1 = self.rchars[ids_k[0] - 1], self.rchars[ids_k[1] - 1]
-                if c0.isdigit() or c1.isdigit():
+                lp0 = float(logp_k[0])
+                lp1 = float(logp_k[1])
+                if (lp0 - lp1) > raw_gap_lim or np.exp(lp1) < self.second_prob_th:
                     continue
-                if c0 in self.c2i and c1 in self.c2i:
+                c1 = self.rchars[ids_k[1] - 1]
+                if (c0, c1) in _LABIAL_PAIRS and p1 >= 0.55:
+                    continue
+                if not c1.isascii() and not _is_protected_num_sec(c1) and c1 in self.c2i:
                     unc.append((p, ids_k, logp_k))
             if 1 <= len(unc) <= 6:
                 cands.append((idx, txt, unc))
@@ -1484,20 +1581,23 @@ class CTCRescorer:
                     if lm_c0 is None:
                         continue
                     v_c0 = float(v[lm_c0])
-                    c0_sc = float(logp_k[0]) + self.alpha * (v_c0 - lse)
+                    lp0_ctc = float(logp_k[0])
+                    c0_sc = lp0_ctc * inv_t + self.alpha * (v_c0 - lse)
                     best_sc = c0_sc
                     best_ch = c0_ch
                     best_v = v_c0
-                    lp0_ctc = float(logp_k[0])
                     for ci, lp_ctc in zip(ids_k, logp_k):
-                        if float(lp_ctc) < lp0_ctc - 1.20:
+                        lpf = float(lp_ctc)
+                        if (lp0_ctc - lpf) > raw_gap_lim:
                             continue
                         ch = self.rchars[ci - 1]
+                        if ch.isascii() or _is_protected_num_sec(ch):
+                            continue
                         lm_id = self.c2i.get(ch)
                         if lm_id is None:
                             continue
                         vv = float(v[lm_id])
-                        sc = float(lp_ctc) + self.alpha * (vv - lse)
+                        sc = lpf * inv_t + self.alpha * (vv - lse)
                         if sc > best_sc:
                             best_sc = sc
                             best_ch = ch
@@ -1560,9 +1660,15 @@ class OcrPlus:
         self.code = CodeSpecialist(code, max(1, min(threads, 4)), pool=bp) if code else None
         if rescore:
             rdir = os.path.dirname(os.path.abspath(rescore))
-            self.rescore = CTCRescorer(rescore, os.path.join(rdir, "chars.txt"), self.read.chars, max(1, min(threads, 4)), alpha=float(rm.get("rescore_alpha", 0.10)))
+            self.rescore = CTCRescorer(rescore, os.path.join(rdir, "chars.txt"), self.read.chars,
+                                       max(1, min(threads, 4)), alpha=rm.get("rescore_alpha", .10),
+                                       ctc_temp=rm.get("ctc_temp", 1.0))
+            print(f"[{P.get('name')}] rescore_alpha={self.rescore.alpha} ctc_temp={self.rescore.ctc_temp}",
+                  file=sys.stderr)
         else:
             self.rescore = None
+        self.capture_evidence = os.environ.get("OCR_EVIDENCE") == "1"
+        self.read.capture_evidence = self.capture_evidence
         if glyph_p:
             from glyph_verifier import GlyphVerifier
             self.glyph = GlyphVerifier(glyph_p, self.read.chars, max(1, min(threads, 4)))
@@ -1863,6 +1969,9 @@ class OcrPlus:
                                 continue
                             if txt_u and c >= 0.5 and self.chk.filter(txt_u, float(c), float(P2[k, 0]), has_unk=has_unk, drop=self.drop, drop_conf=self.drop_conf, strict_short=len(IC2[k]) > 0):
                                 res.append({"box": q_bk, "text": txt_u, "conf": round(float(c), 3), "p_text": round(float(P2[k, 0]), 3), "src": "rec", "kind": "手書き" if E2[k, 0] >= self.p_hand else "印字", "script": ("日本語", "英数字", "その他")[int(E2[k, 1:].argmax())], "check": True, "has_unknown": has_unk, "unknown_spans": unk_sp, "p_ok": None, "reader": "main", "agree": None, "sim": None, "min_conf": None, "diff": None, "vert": False})
+                                if self.capture_evidence:
+                                    from field_audit.evidence import ctc_trace
+                                    res[-1]["ctc"] = ctc_trace(rw, self.read.chars, None, None)
                     for k in range(len(cc)):
                         if k in sel_set or cc[k].shape[1] > 240 or not len(IC2[k]):
                             continue
@@ -1939,7 +2048,9 @@ class OcrPlus:
 
         good = [k for k in range(len(cs)) if not bad[k] and not dup_drop[k]]; vf = lambda k, s_: fix_vertical(s_) if vert[k] and s_ else s_; rd = [vf(k, rd0[k]) for k in good]; cf = [cf0[k] for k in good]
         raw_cur = [raw1[k] for k in good]
-        r2 = [vf(k, sec[0][k]) for k in good] if sec else [None] * len(good); tr = str.maketrans('O○×~□▲【】', '00X-口A[]') if self.loose else {}; same = lambda a, b: b is None or _nz(a).translate(tr) == _nz(b).translate(tr)
+        # A skipped second pass has no opinion, even if the work buffer copies main.
+        r2 = [vf(k, sec[0][k]) if sec is not None and sec[2][k] is not None else None for k in good]
+        tr = str.maketrans('O○×~□▲【】', '00X-口A[]') if self.loose else {}; same = lambda a, b: b is None or _nz(a).translate(tr) == _nz(b).translate(tr)
         pok = [None] * len(good); who = ["main"] * len(good)
         mc = [(lambda r: round(float(r[1][r[0] > 0].min()), 3) if (r[0] > 0).any() else 0.0)(raw1[k]) for k in good]
         sm = [None if b is None else round(_sim(_wn(r), _wn(b)), 3) for r, b in zip(rd, r2)]
@@ -1962,7 +2073,12 @@ class OcrPlus:
                         nb_h = rw_h[0] > 0
                         mc[j] = round(float(rw_h[1][nb_h].min()), 3) if nb_h.any() else 0.0
             self.t[6] += time.time() - t
-        # INT8 主モデルと FP32 2段目モデル(second)の純粋ニューラル確信度合議
+        if self.rescore is not None and topks is not None and good:
+            t_r = time.time()
+            tk_good = [topks[k] if who[j] == "main" else None for j, k in enumerate(good)]
+            rd = self.rescore.rescore_lines(rd, tk_good)
+            self.t[6] += time.time() - t_r
+        # INT8 主モデル(rescore後)と FP32 補完モデル(second)の純粋ニューラル確信度合議(全文または局所スパン統合)
         if sec is not None and good:
             for j, k in enumerate(good):
                 if r2[j] and sec[2][k] is not None:
@@ -1971,14 +2087,16 @@ class OcrPlus:
                     nb_s = rw_s[0] > 0
                     mc_sec = float(rw_s[1][nb_s].min()) if nb_s.any() else 0.0
                     recovered = _recover_gap(rd[j], raw_cur[j], cs[k], r2[j], rw_s) if (self.pol == "color" and not vert[k]) else None
-                    if recovered is not None or _accept_fp32_second(rd[j], float(cf[j]), float(mc[j]), r2[j], c_sec, mc_sec, raw_main=raw_cur[j]):
-                        rd[j] = recovered if recovered is not None else r2[j]; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
+                    if recovered is not None:
+                        rd[j] = recovered; cf[j] = c_sec; who[j] = "second"; raw_cur[j] = rw_s
                         mc[j] = round(mc_sec, 3)
-        if self.rescore is not None and topks is not None and good:
-            t_r = time.time()
-            tk_good = [topks[k] if who[j] == "main" else None for j, k in enumerate(good)]
-            rd = self.rescore.rescore_lines(rd, tk_good)
-            self.t[6] += time.time() - t_r
+                    else:
+                        arb = _arbitrate_fp32_second(rd[j], float(cf[j]), float(mc[j]), raw_cur[j], r2[j], c_sec, mc_sec, raw_sec=rw_s)
+                        if arb is not None:
+                            new_txt, new_cf, new_mc, used_full_sec = arb
+                            rd[j] = new_txt; cf[j] = new_cf; who[j] = "second"; mc[j] = round(new_mc, 3)
+                            if used_full_sec:
+                                raw_cur[j] = rw_s
         if self.code is not None and good:
             t_c = time.time()
             code_idx = []
@@ -2104,6 +2222,9 @@ class OcrPlus:
                 "has_unknown": has_unk, "unknown_spans": unk_sp,
                 "p_ok": po, "reader": wh, "agree": None if b is None else bool(same(txt_u, b)), "sim": sv, "min_conf": m, "diff": diff_spans(txt_u, b, tr), "vert": vert[k],
             })
+            if self.capture_evidence:
+                from field_audit.evidence import ctc_trace
+                out[-1]["ctc"] = ctc_trace(raw1[k], self.read.chars, topks[k] if topks else None, b)
         info["dropped"] = dropped_boxes
         all_icons = det_icons + rec_icons
         if fseal is not None and "seals" not in info:

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>指定欄OCR · 軽量OCR</title>
+  <link rel="stylesheet" href="/fields.css">
+  <script defer src="/fields.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="symbols">
+  <symbol id="ic-scan" viewBox="0 0 24 24"><path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M2 12h20M8 8h8M8 16h5"/></symbol>
+  <symbol id="ic-upload" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></symbol>
+  <symbol id="ic-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="ic-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+  <symbol id="ic-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H5a1 1 0 0 0-1 1v11h1"/></symbol>
+  <symbol id="ic-boxes" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/></symbol>
+  <symbol id="ic-compare-icon" viewBox="0 0 24 24"><path d="M3 7h17m-5-5 5 5-5 5M21 17H4m5 5-5-5 5-5"/></symbol>
+  <symbol id="ic-back" viewBox="0 0 24 24"><path d="M4 10h11a5 5 0 0 1 0 10h-2m-4-15-5 5 5 5"/></symbol>
+  <symbol id="ic-pen" viewBox="0 0 24 24"><path d="M4 16 16 4l4 4L8 20l-5 1zM13 7l4 4"/></symbol>
+  <symbol id="ic-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="ic-list" viewBox="0 0 24 24"><path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5" stroke-width="2.3"/></symbol>
+  <symbol id="ic-draw" viewBox="0 0 24 24"><path stroke-dasharray="3 3" d="M10 21H3V3h18v8"/><path d="m12 12 3 10 2-4 4-2z"/></symbol>
+  <symbol id="ic-arrow" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="ic-refresh" viewBox="0 0 24 24"><path d="M20 9a8.5 8.5 0 1 0-.5 7M20 4v5h-5"/></symbol>
+  <symbol id="ic-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></symbol>
+  <symbol id="ic-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</svg>
+<header>
+  <div class="wrap head">
+    <div class="brand"><svg><use href="#ic-scan"/></svg>軽量OCR</div>
+    <nav><a id="whole" href="/">ページ全体</a><a aria-current="page" href="/fields">指定欄OCR</a><a href="/rel">関連検索</a></nav>
+    <span class="local push"><i></i>ローカル処理 · CPU</span>
+    <button id="open" class="primary"><svg><use href="#ic-upload"/></svg>画像・PDFを開く</button>
+    <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf" hidden>
+  </div>
+</header>
+<main class="wrap">
+  <section class="toolbar" aria-label="文書と読み取り設定">
+    <div class="docTitle"><svg><use href="#ic-file"/></svg><h1 id="name">指定欄OCR</h1></div>
+    <div class="samples" role="group" aria-label="見本を開く">
+      <span>見本</span><button id="print">印刷</button><button id="photo">撮影</button>
+    </div>
+    <div class="pager" id="pager" hidden>
+      <button class="icon" id="prev" aria-label="前のページ">‹</button>
+      <input type="number" min="1" id="page" aria-label="ページ番号"> / <span id="pages"></span>
+      <button class="icon" id="next" aria-label="次のページ">›</button>
+    </div>
+    <div class="actions push">
+      <button id="compare" title="従来のページOCRと表検出、再学習した欄照合を追加で実行"><svg><use href="#ic-compare-icon"/></svg>ページOCRと照合</button>
+      <button id="read" title="表示中のページの指定欄をもう一度読み取る"><svg><use href="#ic-refresh"/></svg>再読</button>
+      <details id="save">
+        <summary><svg><use href="#ic-download"/></svg>保存<svg><use href="#ic-arrow"/></svg></summary>
+        <div class="menu">
+          <button id="csv">候補一覧を保存（CSV）</button>
+          <button id="json">照合結果を保存（JSON）</button>
+          <button id="saveSpec">枠を保存（JSON）</button>
+          <button id="loadSpec">枠を読み込む…</button>
+        </div>
+      </details>
+      <input type="file" id="specInput" accept=".json,application/json" hidden>
+    </div>
+  </section>
+  <div id="alert" role="alert" hidden></div>
+  <div class="work">
+    <section class="panel left">
+      <div class="bar">
+        <h2>原画像</h2><span class="muted" id="size"></span>
+        <button id="visible" class="flat push" aria-pressed="true"><svg><use href="#ic-boxes"/></svg>枠を表示</button>
+        <div class="zoom">
+          <button id="minus" aria-label="縮小">−</button>
+          <button id="fit" title="ページ全体を表示">全体</button>
+          <button id="plus" aria-label="拡大">＋</button>
+        </div>
+      </div>
+      <div id="view">
+        <div id="paper">
+          <img id="image" alt="読み取り対象の原画像" draggable="false">
+          <div id="boxes"></div><div id="pending" hidden></div>
+        </div>
+        <span id="loading" role="status">画像を準備しています…</span>
+      </div>
+      <div class="edit">
+        <label for="kind"><svg><use href="#ic-draw"/></svg><span id="drawLabel">囲んで追加</span></label>
+        <select id="kind" aria-label="追加する欄の種類"></select>
+        <button id="detect" title="従来のページOCRが検出した横書きの行から枠を作成"><svg><use href="#ic-scan"/></svg>枠を自動検出</button>
+        <button id="undo" class="flat push"><svg><use href="#ic-back"/></svg>元に戻す</button>
+        <button id="clear" class="flat">全枠を消す</button>
+      </div>
+    </section>
+    <section class="panel right">
+      <div class="bar">
+        <h2><svg><use href="#ic-list"/></svg>読み取り候補</h2><span id="count"></span>
+        <span class="push time" title="指定欄の推論時間。画像の読み込み、モデルの初期化とページOCRを除く"><svg><use href="#ic-clock"/></svg><span id="ms">—</span></span>
+        <span id="review">すべて要確認</span>
+      </div>
+      <div id="detail" hidden>
+        <div class="selection">
+          <b id="selected"></b>
+          <select id="changeKind" aria-label="選択中の欄の種類"></select>
+          <button id="redraw" class="flat push"><svg><use href="#ic-pen"/></svg>枠を修正</button>
+          <button id="remove" class="icon flat" aria-label="この枠を削除" title="この枠を削除"><svg><use href="#ic-trash"/></svg></button>
+        </div>
+        <div id="crop"><canvas id="cut" aria-label="選択した欄の拡大画像"></canvas></div>
+        <div class="candidate"><strong id="value"></strong><button id="copy" class="icon flat" title="候補をコピー" aria-label="候補をコピー"><svg><use href="#ic-copy"/></svg></button></div>
+        <div id="explanation"></div>
+        <details id="extra"><summary>読み取りの詳細</summary><div id="evidence"></div></details>
+      </div>
+      <div class="listbar" id="listbar">
+        <span>番号</span><span>欄種</span><span>候補</span>
+        <select id="filter" aria-label="表示する候補">
+          <option value="all">すべて</option><option value="issues">要注意</option><option value="missing">候補なし</option>
+        </select>
+      </div>
+      <div id="rows" aria-label="候補一覧"></div>
+      <div id="empty" hidden>
+        <svg><use href="#ic-draw"/></svg><h3>読み取りたい行を囲む</h3>
+        <p>欄の種類を選び、原画像上で横書きの文字を1行ずつドラッグで囲んでください。</p>
+        <button id="auto"><svg><use href="#ic-scan"/></svg>ページOCRで枠を自動検出</button>
+        <button class="flat" id="loadEmpty">保存した枠を読み込む</button>
+      </div>
+    </section>
+  </div>
+  <footer>
+    <span><svg><use href="#ic-info"/></svg><span id="hint">合成データで学習した和文・英数字モデルで指定欄だけを読み取ります。候補は原画像と照合してください。</span></span>
+    <span id="model"></span>
+  </footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<div id="drop" hidden>画像またはPDFをここにドロップ</div>
+</body>
+</html>

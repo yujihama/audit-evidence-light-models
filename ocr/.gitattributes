@@ -1,0 +1,17 @@
+# Field bundle hashes are over the bytes on disk, including line endings on Windows.
+models/field_clean/*.json text eol=lf
+models/field_distilled/*.json text eol=lf
+models/field_crops/*.json text eol=lf
+models/h1_clean/chars.txt text eol=lf
+models/line_paper_clean/*.json text eol=lf
+models/line_print_only/*.json text eol=lf
+models/line_paper_clean/chars.txt text eol=lf
+models/line_print_only/chars.txt text eol=lf
+field_distill/*.lock.json text eol=lf
+field_distill/material_bank/*.json text eol=lf
+models/g4_clean_qat_int8/line_head_delta.json text eol=lf
+field_audit/*.json text eol=lf
+field_audit/*.py text eol=lf
+field_distill/*.py text eol=lf
+field_distill/*.sh text eol=lf
+examples/field_distill/*.json text eol=lf

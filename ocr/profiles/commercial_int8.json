@@ -1,0 +1,11 @@
+{
+  "name": "commercial_int8",
+  "base": "commercial",
+  "説明": "100% commercial-clean full-INT8 high-accuracy profile (det=d4_clean, main=g4_clean_qat_int8_full, second=comp_clean_int8 1.37 MB 3,497-char QAT INT8 complementary specialist, rescore=rescore_clean v2 INT8, code=code_clean, zero post-processing rules).",
+  "read": {
+    "models": {
+      "main": "models/g4_clean_qat_int8_full/line_body.onnx",
+      "second": "models/comp_clean_int8/line_body.onnx"
+    }
+  }
+}

@@ -1,0 +1,1063 @@
+{
+  "generator": "black-forest-labs/FLUX.2-klein-4B",
+  "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+  "lock": "6f9c2a287b4ba318ebd161376007922c91f3bcfbdee0a67a8a8c11f93136ef2e",
+  "seed": 6617397,
+  "size": [
+    768,
+    448
+  ],
+  "steps": 4,
+  "guidance": 1.0,
+  "prompts": {
+    "toner": "A fourth generation xerox copy, irregular dark toner, powder specks, a gray band. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "fade": "Uneven faded grey printing on old thermal paper, localized heat damage, brown edges. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "shadow": "A smartphone photograph in poor light, large soft diagonal shadows and uneven exposure. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "fold": "A scanned creased sheet, folds and wrinkles catch the light, fibers visible. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "streak": "A low quality flatbed scanner, vertical grey streaks from the scanner and dirty lens. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "fax": "A low resolution fax printout, horizontal stripes, halftone noise and uneven ink. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "water": "Photocopy on slightly crumpled damp paper with soft tide marks and worn surface. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects.",
+    "glare": "Office fluorescent reflections and a camera shadow across matte pale photocopier paper. Flat full frame close-up of this empty ledger paper. Preserve the blank cells. Paper fills the whole frame. No text, handwriting, letters, symbols, stamps, numbers or objects."
+  },
+  "diffusers": "0.41.0",
+  "torch": "2.13.0+cu130",
+  "transformers": "5.14.1",
+  "device": "NVIDIA GeForce RTX 5060 Ti",
+  "rows": [
+    {
+      "source": "risk-0037-clean",
+      "original": "8468b7a453c7577de25686f4ba74c11946396d521c6114bb49a7e3a8372d9df3",
+      "style": "toner",
+      "seed": 6617397,
+      "file": "000-toner.png",
+      "sha256": "97c939d342eb1f1c635fd2ae91bfd54f9ca32fd498296c1130106775d2989864"
+    },
+    {
+      "source": "risk-0138-clean",
+      "original": "91caace6b92429d208ce582e4daf0330252c1838b88ebe3639cddb29081d4455",
+      "style": "fade",
+      "seed": 6617398,
+      "file": "001-fade.png",
+      "sha256": "b5b20a82ef00c923a5131c4a08f416f635adda5f3e6c6d7344730be12df0f039"
+    },
+    {
+      "source": "risk-0239-clean",
+      "original": "4401c885e70a5f12efbbafa39f0fe9f5c43c9dc868f8822a8067b3bf8a8351cf",
+      "style": "shadow",
+      "seed": 6617399,
+      "file": "002-shadow.png",
+      "sha256": "9d659b605b711502cb58bf86f4ed69a1911121be40f3fe854223d5c9fe0a3925"
+    },
+    {
+      "source": "risk-0340-clean",
+      "original": "3761210e9c4ebb247492096c2ad051b4b435220f7a2c2350d08733474695392e",
+      "style": "fold",
+      "seed": 6617400,
+      "file": "003-fold.png",
+      "sha256": "e6192fb5a1a33d8ac0e60592fd03ffe7f966cd09ee17b52f7f4209820f6e44f5"
+    },
+    {
+      "source": "risk-0441-clean",
+      "original": "9e335e09c60cbec90d8c6ddb368e7596f4dd5814c1cc35c1d11a640a8a6062af",
+      "style": "streak",
+      "seed": 6617401,
+      "file": "004-streak.png",
+      "sha256": "1573ba6c41e745d41a88749247242a133b9dcd6cf72db6fb4c43e84f53aafc75"
+    },
+    {
+      "source": "risk-0094-clean",
+      "original": "28927e217804f54eafe567bbeecaef2e2c6dfaa365ea1e5b1ee7e23115c6a58e",
+      "style": "fax",
+      "seed": 6617402,
+      "file": "005-fax.png",
+      "sha256": "94ac518bcd810f0ebdf80de08f85980268d9d0716f22de7877046dfdb2eedb58"
+    },
+    {
+      "source": "risk-0195-clean",
+      "original": "939a01b515dc0457ad2d45e286ce2526b5024e62008c94926ed9cae297a3560e",
+      "style": "water",
+      "seed": 6617403,
+      "file": "006-water.png",
+      "sha256": "fb002dfa8d69485334fb4c56fb2a07748f4925810bdf3ef61f3a5987bc3cc183"
+    },
+    {
+      "source": "risk-0296-clean",
+      "original": "e893fbe4bd0032032a74ab47f6a74ccbe075735de0f07174c18757438530efef",
+      "style": "glare",
+      "seed": 6617404,
+      "file": "007-glare.png",
+      "sha256": "c1c3d0a178006738847ba60cc7c981d45393682bebc0b473666d7b2e91d68875"
+    },
+    {
+      "source": "risk-0397-clean",
+      "original": "f8cbb735ad3866414e25847ca193c9272898dd33063ae1513bccc503456c01b5",
+      "style": "toner",
+      "seed": 6617405,
+      "file": "008-toner.png",
+      "sha256": "8f1a37deeb4b10235e82d159a0dc906487f5f8d34ca6bde565302728ad9aaa43"
+    },
+    {
+      "source": "risk-0050-clean",
+      "original": "45163bc56217693231e82592974e365d5bf2cdd693454759382176998de4427e",
+      "style": "fade",
+      "seed": 6617406,
+      "file": "009-fade.png",
+      "sha256": "94418d44d98edfa6af93396ea304e12594b5613a6e4ed1d8df148c6c837b251a"
+    },
+    {
+      "source": "risk-0151-clean",
+      "original": "3e1e49a3a748d8e953f69b0102963e14f84fbd017a290296af0efb0f4c07e802",
+      "style": "shadow",
+      "seed": 6617407,
+      "file": "010-shadow.png",
+      "sha256": "f0acd0a7877b8197ba7813363cce6e3692a691f5ea091d1cbaa620ec7e714843"
+    },
+    {
+      "source": "risk-0252-clean",
+      "original": "96ec38eedeae4c19e87bfb66cc4df168e34af49e8b0120a7629efb89af89e5ef",
+      "style": "fold",
+      "seed": 6617408,
+      "file": "011-fold.png",
+      "sha256": "290a24f0ad63fd6f04ca9d071b63c33653c87c1670d7076119a0d0cfee328d67"
+    },
+    {
+      "source": "risk-0353-clean",
+      "original": "e30c30d1cc15732a704489a438d7811502f72aef2d6445d87abcf793496dc4fe",
+      "style": "streak",
+      "seed": 6617409,
+      "file": "012-streak.png",
+      "sha256": "623ec1c4bf6b8da19445e5b17c717c623730118575d73647a12c94e54828108c"
+    },
+    {
+      "source": "risk-0006-clean",
+      "original": "8f3f00134ab4127de8b017b64435d6cbf0a27d657c01fd1d27c32cce361223aa",
+      "style": "fax",
+      "seed": 6617410,
+      "file": "013-fax.png",
+      "sha256": "ad283ef35a01e6c72cb0ce741b00af625e77ccf87ea56ee2334a3e8b74d5f1de"
+    },
+    {
+      "source": "risk-0107-clean",
+      "original": "44a170959d4eb192843e78d892050795f864ef3a5e3667a31c05d28059f1467c",
+      "style": "water",
+      "seed": 6617411,
+      "file": "014-water.png",
+      "sha256": "c626336c7935c3c13672d72f25dbaf8d35086dce0ada0509e7d1b6a79a4b46ac"
+    },
+    {
+      "source": "risk-0208-clean",
+      "original": "c39a82bc429291353385562b3b0dd689f2e2e038ec3c0c721fa21da92651aec5",
+      "style": "glare",
+      "seed": 6617412,
+      "file": "015-glare.png",
+      "sha256": "baff010c6faa5452ecb1f6d7845da790a7bdb7b532694a4d93257d6284317c58"
+    },
+    {
+      "source": "risk-0309-clean",
+      "original": "39e9360e0599bb7b1fc42c7d2ba4b32e82f5c697b9251abd43374993e08b34a3",
+      "style": "toner",
+      "seed": 6617413,
+      "file": "016-toner.png",
+      "sha256": "82916b06ed5f3eb330cd842c58b89b8cd7251a7e81946cf6e36e60f7c7b2d6ff"
+    },
+    {
+      "source": "risk-0410-clean",
+      "original": "1577cb004c66d138649839891142e9482acf6f1662b42f07c598d3a687b16250",
+      "style": "fade",
+      "seed": 6617414,
+      "file": "017-fade.png",
+      "sha256": "6d29121e87f6790dd6b2dcdbea29d8234383b8e2b9a3b0eba507667054d01d31"
+    },
+    {
+      "source": "risk-0063-clean",
+      "original": "b63ff8c36c6b929398846ad784409371368dc9cd961165f60b4fbcb1187c15bb",
+      "style": "shadow",
+      "seed": 6617415,
+      "file": "018-shadow.png",
+      "sha256": "b57c497f82ffd4094e58ae0e0a66941da70d37b5b4698f538745c5cbe51e78d4"
+    },
+    {
+      "source": "risk-0164-clean",
+      "original": "4e4cb3b693e0b52e1c887908fd20e2a3c81e19f0e0b166c2464ed904073fa2e3",
+      "style": "fold",
+      "seed": 6617416,
+      "file": "019-fold.png",
+      "sha256": "6c32ec5ddb43a1e2f06f2ef8161f9d99de2b8b3e38b9841b7961672382953850"
+    },
+    {
+      "source": "risk-0265-clean",
+      "original": "7cb372c3a07fc4432692cab8eefe45daaca2d63742239bf3800412af8832489c",
+      "style": "streak",
+      "seed": 6617417,
+      "file": "020-streak.png",
+      "sha256": "4111c653299372b5d1c4e576d90854206147e3a5c9fd4c6308cef2e2f4375f5f"
+    },
+    {
+      "source": "risk-0366-clean",
+      "original": "45355c2ee80380667217f044c0dc0ba8715a0ac203ed33556d295b12a1bf65a6",
+      "style": "fax",
+      "seed": 6617418,
+      "file": "021-fax.png",
+      "sha256": "0b2dc78874861a5ce4a608ea92c597beae29143e803b634aaa2cf3b9b5ae6460"
+    },
+    {
+      "source": "risk-0019-clean",
+      "original": "796cdc3c1c0059c7d4048fec384f0e382fdf7dfa467b605d5fcd72eb6df72ca7",
+      "style": "water",
+      "seed": 6617419,
+      "file": "022-water.png",
+      "sha256": "34d9729416ebc5ce7b38dfc27be5311cd5cfa66d2687930c91c1e46cf81831f4"
+    },
+    {
+      "source": "risk-0120-clean",
+      "original": "0acc911b5ade7cdf514107d70a14fe0058f0e7b9f1c5daf773133f8811256f24",
+      "style": "glare",
+      "seed": 6617420,
+      "file": "023-glare.png",
+      "sha256": "f4415df88485e4f23646f252ead4bbe70f4bfe393ae7088b8d20c27787289912"
+    },
+    {
+      "source": "risk-0221-clean",
+      "original": "eefdb8eca590ee84db9b59d869ff43bded07f52c9d00462df152f1d0bbe11805",
+      "style": "toner",
+      "seed": 6617421,
+      "file": "024-toner.png",
+      "sha256": "bccdd280bdf26d723fb2470c911f4232887fb2b5c0a1929610aee12b8d5984d3"
+    },
+    {
+      "source": "risk-0322-clean",
+      "original": "3b4842011afea7da5f3447e838b766cf07c2beef237175f7b2066f71f2b92713",
+      "style": "fade",
+      "seed": 6617422,
+      "file": "025-fade.png",
+      "sha256": "b383ec8eace4d3968de22bac6e65101da64aa20deb0e78f6482c564cbb339f3c"
+    },
+    {
+      "source": "risk-0423-clean",
+      "original": "a2d59256c64f85111ca5debdde4d4d93cdcdf8b82e16e4a5a8be3d64195a9262",
+      "style": "shadow",
+      "seed": 6617423,
+      "file": "026-shadow.png",
+      "sha256": "50e23f8051e692c3280c9bf1487774ee60e2381f467594b070b876028fb210c5"
+    },
+    {
+      "source": "risk-0076-clean",
+      "original": "ad7c47900b2f5b90e43e0ef5540c1bbf6fc268db57a2412dea9f49ee7e17a267",
+      "style": "fold",
+      "seed": 6617424,
+      "file": "027-fold.png",
+      "sha256": "8100d0e099d0da5dd4d0bb2dbcf224252a5660c07e66041c13214c3c44b10e33"
+    },
+    {
+      "source": "risk-0177-clean",
+      "original": "72b950c89e4dee4ad3856d57a784a847158d6ed4ccc10d0e463ce9b8befd5f44",
+      "style": "streak",
+      "seed": 6617425,
+      "file": "028-streak.png",
+      "sha256": "fd40b16002b990c5041e3007f6ccfaa172ff0c009f06415a7e76bf2981d0168a"
+    },
+    {
+      "source": "risk-0278-clean",
+      "original": "5008db6b9c47f9e3d8a1d40f41c89f5832e062dab101812d55fe5482a82b422f",
+      "style": "fax",
+      "seed": 6617426,
+      "file": "029-fax.png",
+      "sha256": "278224986d6dd659bf911fc63d73c972419997ddbf4d4c39cceb6cab261f05e0"
+    },
+    {
+      "source": "risk-0379-clean",
+      "original": "5f05426f9c712e52f8cc0acdadd4000913949934ba90b4812294a8a73449ac9b",
+      "style": "water",
+      "seed": 6617427,
+      "file": "030-water.png",
+      "sha256": "1cca9f48b141676291e8d44bc9082eda9482ea367568b1d679e775fb21837995"
+    },
+    {
+      "source": "risk-0032-clean",
+      "original": "c2ee87fdaa00d0bbe7ef75fca79dd1623b58355b854e8a4197c3abd71c26c72d",
+      "style": "glare",
+      "seed": 6617428,
+      "file": "031-glare.png",
+      "sha256": "b6a2de942cd98869373b2bea357b60fe5d4b2a2dfb6efe3d2ee974c447133673"
+    },
+    {
+      "source": "risk-0133-clean",
+      "original": "ee0d808ee5167fdac9ce5b813f6385e4198c83906c1b07d1458b216e19806569",
+      "style": "toner",
+      "seed": 6617429,
+      "file": "032-toner.png",
+      "sha256": "adbbb6acc6fb1adb45a21f93b46af21e42d78446b56413ab1998df586843d3db"
+    },
+    {
+      "source": "risk-0234-clean",
+      "original": "c4ac3f4ccdd65c4fcbb6ded1fc862823175c9be31b2804b5561ab2d21997bdcd",
+      "style": "fade",
+      "seed": 6617430,
+      "file": "033-fade.png",
+      "sha256": "45753a38eb1e385e09c43093d7f209af4d5bcebc79d87fbdec7bbd6e8686841c"
+    },
+    {
+      "source": "risk-0335-clean",
+      "original": "8e8d164f58e6810c0f5a74dfe59389cb9516812bf13039a52d29819f77ca6194",
+      "style": "shadow",
+      "seed": 6617431,
+      "file": "034-shadow.png",
+      "sha256": "5458fcc08697e84cc044da3e9a7aa95b590e36a2b00c4a95c9425a63e380183d"
+    },
+    {
+      "source": "risk-0436-clean",
+      "original": "85333a88b0e7dc0fc12e7295ba7991002844efe99ceebdcdf0802cd1b0a137b6",
+      "style": "fold",
+      "seed": 6617432,
+      "file": "035-fold.png",
+      "sha256": "197464e77e5d08c32686c738a92181b7a405b88035d5ab6a37bbc57690b00edc"
+    },
+    {
+      "source": "risk-0089-clean",
+      "original": "91ecb3f6e884bf0a1f505b782026b948745dd1f033d7c622a9fcec6e8f19e964",
+      "style": "streak",
+      "seed": 6617433,
+      "file": "036-streak.png",
+      "sha256": "37d3e76908d10511e04eeff4dc6ca167bb23619a23cc17829ffe329f0a7b7f6c"
+    },
+    {
+      "source": "risk-0190-clean",
+      "original": "9bdf62b39fcf6d8776e3c52f0450ee63a5aafe71c8ad2e63bdbf74f97db0e03c",
+      "style": "fax",
+      "seed": 6617434,
+      "file": "037-fax.png",
+      "sha256": "097eec5b0a653aef43e4e7a2d0e727979f9ca7db0ea3f2900499123b3f7bc525"
+    },
+    {
+      "source": "risk-0291-clean",
+      "original": "dcb5884f7dab6e9af7f05f4683c6a2ca4422a63fb0ed4ee6c262635371a37b3e",
+      "style": "water",
+      "seed": 6617435,
+      "file": "038-water.png",
+      "sha256": "018deb575f756cd56211b2b34dc346d440791a7fa0af766a662dc80d6d8f9aeb"
+    },
+    {
+      "source": "risk-0392-clean",
+      "original": "3b9b1415eea36d0ac3ceeb450ca118e54f25712824720aabd715d7be099d48d6",
+      "style": "glare",
+      "seed": 6617436,
+      "file": "039-glare.png",
+      "sha256": "7993b7dc731b1bd50dfb6a45a679c0ae7601ba3f5ec5be61bbaf6626f814b2e3"
+    },
+    {
+      "source": "risk-0045-clean",
+      "original": "b411411f87f83aaa07bb74aac29ad613d32076da52896a1cba8a7b422fc74431",
+      "style": "toner",
+      "seed": 6617437,
+      "file": "040-toner.png",
+      "sha256": "249e61dcd06b997951fb7af0b33643b4d8b9eb913a649b99e066269247ce6c23"
+    },
+    {
+      "source": "risk-0146-clean",
+      "original": "adba83441ada1d39b76fea2109d79f7d64e45db31bda7d05fafcdb7811d18ffe",
+      "style": "fade",
+      "seed": 6617438,
+      "file": "041-fade.png",
+      "sha256": "38d56e6c44401cda2d0d8079cb619444b7102160aea1acc86f72ce820ba41525"
+    },
+    {
+      "source": "risk-0247-clean",
+      "original": "389601a95cd6c831b9e0840369b1c0764ea8d12e6ad3a8891a64471727e183a2",
+      "style": "shadow",
+      "seed": 6617439,
+      "file": "042-shadow.png",
+      "sha256": "2268c4743bf94644df3c64c5866ac9870e4a11a2c9aafae76e593ca8aa0e3593"
+    },
+    {
+      "source": "risk-0348-clean",
+      "original": "4d2cb6b09ce0313fc665b367d636fc4353886562d10d72015606c848245e09d9",
+      "style": "fold",
+      "seed": 6617440,
+      "file": "043-fold.png",
+      "sha256": "b217d6757d6483c4aa8a7adc9f9401ee56ba4ce1dcdbb886a4ae157e93bd3a5b"
+    },
+    {
+      "source": "risk-0001-clean",
+      "original": "8e293a76b225db70c1364f2b818d82be41e77deb1ededaa3473a7ce978bd8fb0",
+      "style": "streak",
+      "seed": 6617441,
+      "file": "044-streak.png",
+      "sha256": "031e44346fbb532dd5d56cb3e705022bc9d41319238d39baa9f3d1835bc4209b"
+    },
+    {
+      "source": "risk-0102-clean",
+      "original": "b7e18e2d1279cda08fcf5bef0daa1ef94c23ddfd24cd7ca6ca3abac515f3b2cb",
+      "style": "fax",
+      "seed": 6617442,
+      "file": "045-fax.png",
+      "sha256": "44b9cba959e0a72f5b4e56d34da56eceb0e2a9cf5a9db23fca401f33a212b675"
+    },
+    {
+      "source": "risk-0203-clean",
+      "original": "58fb114354fa2d6efe15683a5a6110f79cd7d5d66f00deca13e50f73ad00910c",
+      "style": "water",
+      "seed": 6617443,
+      "file": "046-water.png",
+      "sha256": "15c9848e847a1c2eed1f7adc2a54e700f9bcf820abb8b4bca35ca4566b8e7ec5"
+    },
+    {
+      "source": "risk-0304-clean",
+      "original": "a93ef8f1876c0f9ba615a4c0c6084966d3abd00da39c17a87bc94c18120b9321",
+      "style": "glare",
+      "seed": 6617444,
+      "file": "047-glare.png",
+      "sha256": "e8043bf2e9dcb8a56089015e27a10aa37207ba391b6cb9cc9c0674383de3ca97"
+    },
+    {
+      "source": "risk-0405-clean",
+      "original": "df2d719a4f695bf4677c3a2b65b3a6c7c1cb8cd4f95f818ad380bf777d9ea88b",
+      "style": "toner",
+      "seed": 6617445,
+      "file": "048-toner.png",
+      "sha256": "49fa57cc7c2ba5ba9b0f8a77c2374bc0b84bc6e6ecf2137a828b23c1a9eb47c1"
+    },
+    {
+      "source": "risk-0058-clean",
+      "original": "853531bbb8a39011157afb341c5a726af9b83811d22b9c83c0c0d33904b9070f",
+      "style": "fade",
+      "seed": 6617446,
+      "file": "049-fade.png",
+      "sha256": "0b59addd0627aa5e6afef650078310de72ebdd09518bcc01c019d735fa772d21"
+    },
+    {
+      "source": "risk-0159-clean",
+      "original": "8aebfb6eb65d0e6a47c97d4acd0ff8e0939031f6c1a1acb8184a6541c635eef9",
+      "style": "shadow",
+      "seed": 6617447,
+      "file": "050-shadow.png",
+      "sha256": "723e67d0d42715cc77d737fb2cfb136e16dbdfd2713d4b163b36f446dca11108"
+    },
+    {
+      "source": "risk-0260-clean",
+      "original": "9b23c87bd3c1d3525534260a5f537b305665d20f42258b47694da12b5a15ad55",
+      "style": "fold",
+      "seed": 6617448,
+      "file": "051-fold.png",
+      "sha256": "ab5a8de9e619bcff06f3b54e8bd7057943b639ae78d976f5285bfac9a6dabb1d"
+    },
+    {
+      "source": "risk-0361-clean",
+      "original": "c3491aeacbfb8e527bf542ebd4bd6629b002606df634c68045051e0a1aada0e7",
+      "style": "streak",
+      "seed": 6617449,
+      "file": "052-streak.png",
+      "sha256": "4f6fda59036b753f9b0eae13a9617e8ddce40f1d262537f93ae08a1b4cc6ad4e"
+    },
+    {
+      "source": "risk-0014-clean",
+      "original": "3357a085696290509758ec556e5efca9a51382c3fcbcad10521d7cd80d1c7abd",
+      "style": "fax",
+      "seed": 6617450,
+      "file": "053-fax.png",
+      "sha256": "0e6a418e45ca3efca92e279be1bdd114cf223dd6aa2b12defff6252c2f7b2caf"
+    },
+    {
+      "source": "risk-0115-clean",
+      "original": "3fed667ffe1b3ac72232c9367589ae28a419f3e6822642cc0666d85a51c52903",
+      "style": "water",
+      "seed": 6617451,
+      "file": "054-water.png",
+      "sha256": "5c12c1a9d6457694ca4c48855099f1e22fea12b3a9e784447771ceafdd2297c2"
+    },
+    {
+      "source": "risk-0216-clean",
+      "original": "2829db5fe296c4426e423acaf1aefced3cdf463db1c9591483e0fb58c40370b3",
+      "style": "glare",
+      "seed": 6617452,
+      "file": "055-glare.png",
+      "sha256": "0a94589a1911603296410caaeba834f506a116698d391c98bef1eea0095c35b1"
+    },
+    {
+      "source": "risk-0317-clean",
+      "original": "c5679cc96b73720139470d8c872e70336b9448cb81836a5b0e56144e49446987",
+      "style": "toner",
+      "seed": 6617453,
+      "file": "056-toner.png",
+      "sha256": "668fb5aedd8d1c96b8e27ad8f2d7faa03b0b2ed5ee6539eaf656c84adb609356"
+    },
+    {
+      "source": "risk-0418-clean",
+      "original": "00298f7d2d87d3a07932d2d3a446ebc30f76a636cf0a5db39c8f4131a1e5ba88",
+      "style": "fade",
+      "seed": 6617454,
+      "file": "057-fade.png",
+      "sha256": "1c6974de4accc940a4b5add60fb1909890838199d99a851e3cfa7658e2522813"
+    },
+    {
+      "source": "risk-0071-clean",
+      "original": "f527bfabd38037b8da36b7aaf9562fd0e9270781c7186c7bb2979bc38dac7ea4",
+      "style": "shadow",
+      "seed": 6617455,
+      "file": "058-shadow.png",
+      "sha256": "66bb981c9d6d34bd753d32900db0ad14e279d8017dd15035e07716e380e46273"
+    },
+    {
+      "source": "risk-0172-clean",
+      "original": "6cc8a4634d1a7a2327b65c327cd9efb92141f1c1d77f738f2c35c3e8262330f1",
+      "style": "fold",
+      "seed": 6617456,
+      "file": "059-fold.png",
+      "sha256": "bb323e2c5e40665860c06840b92ae0f540fcdedcb1794de858443efcf82223c8"
+    },
+    {
+      "source": "risk-0273-clean",
+      "original": "b128923a0777cce6b539e2a079d42bfc6ac76927edd79f69833912f13181f27c",
+      "style": "streak",
+      "seed": 6617457,
+      "file": "060-streak.png",
+      "sha256": "b5432ef0b267d040b3a521ee007def248820b1d2ba8bbfaa9c579a9c9adb3ad0"
+    },
+    {
+      "source": "risk-0374-clean",
+      "original": "6723e58c819234be25b6fb5a9c95ccff23ccb23dbf45a50246af8565d40784eb",
+      "style": "fax",
+      "seed": 6617458,
+      "file": "061-fax.png",
+      "sha256": "dff087d16f9677547962088b3e0b61728165885cd41d34b2159d9200b4be8b9f"
+    },
+    {
+      "source": "risk-0027-clean",
+      "original": "5e200dd99b5df4ded698315197f99fb250f320d973a9221923b8041cc5f253c0",
+      "style": "water",
+      "seed": 6617459,
+      "file": "062-water.png",
+      "sha256": "1c77102f3346efb2292a5a000500312d9b3fd144246c0a04e70f802f9ce4bcb2"
+    },
+    {
+      "source": "risk-0128-clean",
+      "original": "e68186e7e528724d46d047c0fecf64956d65df9696df9f09a6f8b4260626ef4d",
+      "style": "glare",
+      "seed": 6617460,
+      "file": "063-glare.png",
+      "sha256": "de09610e17e2c3b9472a06ee213b2240d44aba6e036a98ce26b5c485ad7e5c93"
+    },
+    {
+      "source": "risk-0229-clean",
+      "original": "af7159f4977d304734d6238f9d8608ab67499134ac706dd017801aafd2cb23b5",
+      "style": "toner",
+      "seed": 6617461,
+      "file": "064-toner.png",
+      "sha256": "5fbc246ae52e948eb06b13d1758f16ab9b4264600a2f703eea853cb90523a460"
+    },
+    {
+      "source": "risk-0330-clean",
+      "original": "6a32d3607262970d1a9aaed147a983804c7da1a99f1bac191d67c5fa40e6d874",
+      "style": "fade",
+      "seed": 6617462,
+      "file": "065-fade.png",
+      "sha256": "4c41406d21f92700822a113badf5f8cb5138deebdc9f40a37c6a682779893bdd"
+    },
+    {
+      "source": "risk-0431-clean",
+      "original": "9d3a4b251e8adc01ff45fdab92c9d305d65fa5d7a5585664fdaccb67f0605513",
+      "style": "shadow",
+      "seed": 6617463,
+      "file": "066-shadow.png",
+      "sha256": "292c68dc49d7a6e51f03cbe8d2001b1089ed0741c7e48faf68a47e249940371a"
+    },
+    {
+      "source": "risk-0084-clean",
+      "original": "47ed120c912cbecc14f6412cf830ba73bbb18f58aa6764564bd67bd17669195d",
+      "style": "fold",
+      "seed": 6617464,
+      "file": "067-fold.png",
+      "sha256": "33f6c2c634d562ae300a6a37f38af132f7b8ff960e26fe65e530fd5a79be3b93"
+    },
+    {
+      "source": "risk-0185-clean",
+      "original": "ae9df78698279ed5aac40ee6a10514de58d9dc4b2ee0bac37d87bf4321fed452",
+      "style": "streak",
+      "seed": 6617465,
+      "file": "068-streak.png",
+      "sha256": "4ad2320e6a6549d32e8b61d63e2df43b8bcc069cd4e31968e4d17fcd140dfbda"
+    },
+    {
+      "source": "risk-0286-clean",
+      "original": "18d5c12ad70db12f8d97f289dcc6635496a702796296ae00c3ceadcc7eecab50",
+      "style": "fax",
+      "seed": 6617466,
+      "file": "069-fax.png",
+      "sha256": "8b24686de07c652ef7afecee27ca693b17c15d8a68c039a422611a7537354e7d"
+    },
+    {
+      "source": "risk-0387-clean",
+      "original": "98e647345f5e27271ac6184d41aaf1d9ec8d79bb03d90e1794a630894b3b8a4f",
+      "style": "water",
+      "seed": 6617467,
+      "file": "070-water.png",
+      "sha256": "94596a45c7f52b9876d99b4cb0405a3d1803795ca73b09d3a42915d24f95c032"
+    },
+    {
+      "source": "risk-0040-clean",
+      "original": "8c1b580292ff6af623923bc132a93e5ec58ba10a987b6129fbafc2d2b9631b44",
+      "style": "glare",
+      "seed": 6617468,
+      "file": "071-glare.png",
+      "sha256": "b73e0c358b3016faf892903333b7eb19612ad8c7b009270a1496002554145069"
+    },
+    {
+      "source": "risk-0141-clean",
+      "original": "dc39f6e96956ed6441c559b45a11d9b56b5830f1171fb6146c13ee5d03447b8c",
+      "style": "toner",
+      "seed": 6617469,
+      "file": "072-toner.png",
+      "sha256": "7a8675da1fda1618fd220068b0c2c5a65aaa84595c319a7493995ccd0dec4daf"
+    },
+    {
+      "source": "risk-0242-clean",
+      "original": "bfcc125b02a83a48d6890ba4138363e23d8f0b917fd9467c83d048abf9d1eecc",
+      "style": "fade",
+      "seed": 6617470,
+      "file": "073-fade.png",
+      "sha256": "0ec3c38c909c2ca2b7db000cd1a12e00a119819c95852ac36d71afc4d186dad8"
+    },
+    {
+      "source": "risk-0343-clean",
+      "original": "642b61e52afadedcf0a519e098f301c8ad7f635c1748bf88b805281938b05209",
+      "style": "shadow",
+      "seed": 6617471,
+      "file": "074-shadow.png",
+      "sha256": "e3000234e8adbc3606c5d958ed2f326246cf0395d23178dd5855f49c32ec52c0"
+    },
+    {
+      "source": "risk-0444-clean",
+      "original": "096719feb722195b68ebeba044e8ed8007adf6f2d3dadd6cf4a442cadb47c62d",
+      "style": "fold",
+      "seed": 6617472,
+      "file": "075-fold.png",
+      "sha256": "6536fad111332e4add9b9863fef71fac24aa1de30f0090e6aaa31c7e2203f58c"
+    },
+    {
+      "source": "risk-0097-clean",
+      "original": "e1166c67f34bb08f041e550bd7f36680c7a74d6acf0bf1a630d814dfad1c93ac",
+      "style": "streak",
+      "seed": 6617473,
+      "file": "076-streak.png",
+      "sha256": "164f8f7ccb3d955899e83300d82cf14af94ab58c3dd66af99deea500d2278745"
+    },
+    {
+      "source": "risk-0198-clean",
+      "original": "c51449e014ba69d599b0d92a945229444a8f08fd35927a0b392246ee9fe46945",
+      "style": "fax",
+      "seed": 6617474,
+      "file": "077-fax.png",
+      "sha256": "c9b752cf19301c948c0d3257d505b70ae5d2e582b2ebae0fb6bd08cc3649b0a3"
+    },
+    {
+      "source": "risk-0299-clean",
+      "original": "e8ceca20195f91ae396d8fb281036b3c9b7972d6749227e83fd4b8f4e8a7ae85",
+      "style": "water",
+      "seed": 6617475,
+      "file": "078-water.png",
+      "sha256": "7069a50436fabdf6e1a5a2607e85897e98f1d0df4edcda379984844dcefefbd1"
+    },
+    {
+      "source": "risk-0400-clean",
+      "original": "44d3497062a15ba680724c6109b8d9901cbc843f7bec287b366624a36433437f",
+      "style": "glare",
+      "seed": 6617476,
+      "file": "079-glare.png",
+      "sha256": "35d688b589f1f7701214576fa6f670ec448395d4cde33ec116ac15421f5693cf"
+    },
+    {
+      "source": "risk-0053-clean",
+      "original": "b9bf0a4c76ff5866c1de434d52e5f6290e619df349f2ad696060578e90d87477",
+      "style": "toner",
+      "seed": 6617477,
+      "file": "080-toner.png",
+      "sha256": "2cadffb0bffaf3a763617a0945a2b9ef82eba4b9eb971634da07433219ceeff5"
+    },
+    {
+      "source": "risk-0154-clean",
+      "original": "e0ef951c3dcf4be45c4e8a7b63ef6112cc6ee3f064d5947f177ea865f6016e3c",
+      "style": "fade",
+      "seed": 6617478,
+      "file": "081-fade.png",
+      "sha256": "d32c3d8ac71de6d25acb34cf2db7b9c3f46a531ed283a0bae3d784b54c7016b7"
+    },
+    {
+      "source": "risk-0255-clean",
+      "original": "7b18e22117c27c1af8c56490c1cacbe69a0e4b28b99d6ccb407a5a9c7fdfac53",
+      "style": "shadow",
+      "seed": 6617479,
+      "file": "082-shadow.png",
+      "sha256": "efa868cef643eaeb08bf91688812e51767733bed0cbc1a9ee01b6349fc59f850"
+    },
+    {
+      "source": "risk-0356-clean",
+      "original": "ed8d9a01134220487da35ede099a32ae7ab43e0aa53091a498790808b37059c4",
+      "style": "fold",
+      "seed": 6617480,
+      "file": "083-fold.png",
+      "sha256": "6fb6391bb99b698ff6ccfd9411321498fec3912d3d62a64eca0c87d49bdcb197"
+    },
+    {
+      "source": "risk-0009-clean",
+      "original": "e1b0eb5eaa9508a988114a23aac19e204a4fca9c1d490aa8f9fca2573238a083",
+      "style": "streak",
+      "seed": 6617481,
+      "file": "084-streak.png",
+      "sha256": "d6ab5eb8839d5b21ed49a6e2b398167fd8645072d816c39ccdef68fe06059ff2"
+    },
+    {
+      "source": "risk-0110-clean",
+      "original": "9db1118c4ac42f55c43bebd08a21c95c04aeaf6bc734e16e38dcb092d8f3f488",
+      "style": "fax",
+      "seed": 6617482,
+      "file": "085-fax.png",
+      "sha256": "cfb895339f21ebf693688f5065114f376bfc65e0fd09261fd297f0c547a4ea78"
+    },
+    {
+      "source": "risk-0211-clean",
+      "original": "c13c4029663d7530fe0888e29d498456e05c2b95a1db7919022457d944abff3d",
+      "style": "water",
+      "seed": 6617483,
+      "file": "086-water.png",
+      "sha256": "2ed68aecc043d5bec786f7272e8465829a6039413236349be9deacdf13bd59e5"
+    },
+    {
+      "source": "risk-0312-clean",
+      "original": "fcb99644c8dcf7faeb69c052cb6d9de44087245c28a2668791ed0d41b281689b",
+      "style": "glare",
+      "seed": 6617484,
+      "file": "087-glare.png",
+      "sha256": "b134df79526c414feca25bb51a8e400a55983acec7c5cf410dfcd6c3d87021bf"
+    },
+    {
+      "source": "risk-0413-clean",
+      "original": "03240a9fad5897522802f0fbe54d3ca2e67c819ef31f176062b6e9660a04018f",
+      "style": "toner",
+      "seed": 6617485,
+      "file": "088-toner.png",
+      "sha256": "96a5a68c8b702c8c029fcd71ea3ef1893b53e00201ecddf43d2cce46936dbbee"
+    },
+    {
+      "source": "risk-0066-clean",
+      "original": "b6c7f4dba7802fc8a3955f5bc3d92575933526bd8b2218f68c6e939f7bcf5e63",
+      "style": "fade",
+      "seed": 6617486,
+      "file": "089-fade.png",
+      "sha256": "272b3a3f8264344bf3c9439272b7cb2566cf07d712b70ad3c6d24be595bc29c3"
+    },
+    {
+      "source": "risk-0167-clean",
+      "original": "a14746749ddd527e8ba5d3e3a65fdb8773fe9c86387b301a21958c13088d53bd",
+      "style": "shadow",
+      "seed": 6617487,
+      "file": "090-shadow.png",
+      "sha256": "be12dcf4ac7c9bcb988389a5399f2e8ac607d86f593963a6cb418b39e55309fc"
+    },
+    {
+      "source": "risk-0268-clean",
+      "original": "0865ef4dfc4a963647063f71d3afc660d065b08f4576230440d5d98bf39965a7",
+      "style": "fold",
+      "seed": 6617488,
+      "file": "091-fold.png",
+      "sha256": "b99725ebb50c2d0ba82817976c7ffcfd6fd46a0c649e701a66c5215a955baf8c"
+    },
+    {
+      "source": "risk-0369-clean",
+      "original": "b955fe3ac196af353a0d60a4f1a64aec01c05f4047f18b894b26a8fb438095cd",
+      "style": "streak",
+      "seed": 6617489,
+      "file": "092-streak.png",
+      "sha256": "1ca97f6a56be7305fb575cdbf625f6a4a1a3d46a80d00e45acd39baf6ca2eea0"
+    },
+    {
+      "source": "risk-0022-clean",
+      "original": "f41dbe7d6933e635d46bd2646ee6eefef836905e70535086f23a2a8c7a743bef",
+      "style": "fax",
+      "seed": 6617490,
+      "file": "093-fax.png",
+      "sha256": "9cb3b56e0334d5b0a83f86387b4b5d4451933e6840d41177f363d007a5ed289a"
+    },
+    {
+      "source": "risk-0123-clean",
+      "original": "79baf2d6da36109bb141c345f7729d98244d18f68709737f7c2a2a6ce12cc94c",
+      "style": "water",
+      "seed": 6617491,
+      "file": "094-water.png",
+      "sha256": "a2f8cfee55c1a64b7ba3c9a8543459300373aef1d92bf9db9d959e976bcc717f"
+    },
+    {
+      "source": "risk-0224-clean",
+      "original": "b492c7f9347a65a51323f969ac20d92f9e554c7784b21977daf57e5259cd7731",
+      "style": "glare",
+      "seed": 6617492,
+      "file": "095-glare.png",
+      "sha256": "31f683d836d327896ff1eb5dca9ca3715a82186a22f7af0be58a13e0b04dc852"
+    },
+    {
+      "source": "risk-0325-clean",
+      "original": "87bfb4206e045044ffc79de1d6eba77793f6c7fb8620284f58c5f1caa130a44f",
+      "style": "toner",
+      "seed": 6617493,
+      "file": "096-toner.png",
+      "sha256": "2f98ac1ac49090b5ff6b342c0d862a8dd4f3ac522681b018688a8af98d53a096"
+    },
+    {
+      "source": "risk-0426-clean",
+      "original": "877161f7fb71f03700bea17b7fc7e859495162c35c628127cdd50a9e11ce0e87",
+      "style": "fade",
+      "seed": 6617494,
+      "file": "097-fade.png",
+      "sha256": "1bf169e1302c5761c180575d8e0216c00bcc558078b0743447a7281b36cfc3cf"
+    },
+    {
+      "source": "risk-0079-clean",
+      "original": "e8a7f93572fdc89c2e5025ba1bf134d9d821808df1cde2b7783f3b586f5d9b4d",
+      "style": "shadow",
+      "seed": 6617495,
+      "file": "098-shadow.png",
+      "sha256": "1e30d7ce399b4d507a05e079780062bfaf1814d8357b6785acd3cd08baebd59d"
+    },
+    {
+      "source": "risk-0180-clean",
+      "original": "09e152a786f79ce924db29cd70e2cc9619420c1314e1209df41d6b83b486f137",
+      "style": "fold",
+      "seed": 6617496,
+      "file": "099-fold.png",
+      "sha256": "a89b8d3b8bfab878a92da629231ba39a2bd11e9553da955099784cb9e49bbc59"
+    },
+    {
+      "source": "risk-0281-clean",
+      "original": "a47276a9b80abcd0719d29e51950da5391bd12ebbdf756041cab26ee0af7b4a5",
+      "style": "streak",
+      "seed": 6617497,
+      "file": "100-streak.png",
+      "sha256": "85fb4354cf74361bc755580d28f483b2961185a137b309de6ef472e408b801ac"
+    },
+    {
+      "source": "risk-0382-clean",
+      "original": "9545f8301d9b00f288c1445f8fe28cc1ae7a705f9afa4ab01ecd0ac48f56dde9",
+      "style": "fax",
+      "seed": 6617498,
+      "file": "101-fax.png",
+      "sha256": "605ee72edb54efec70f51d71cc29f79adbf5d2403b7ba5f2f9c892f760dbacf6"
+    },
+    {
+      "source": "risk-0035-clean",
+      "original": "77dae60e1cd37fbdf21e70e9f6cb098ceeaf5ce221cfc060f0e5268c9f888ee4",
+      "style": "water",
+      "seed": 6617499,
+      "file": "102-water.png",
+      "sha256": "5c4cae4baf89aa6b16a9639880e1c51869524acf987435a42b1605c810aa2d20"
+    },
+    {
+      "source": "risk-0136-clean",
+      "original": "99b6731090e9f853239ae8276f3faa392975189c1ff182b1e56ddd87e0e34067",
+      "style": "glare",
+      "seed": 6617500,
+      "file": "103-glare.png",
+      "sha256": "f8910674a62067119eb866f88c74d4c629faa205e1a345e4e440dee08e42730e"
+    },
+    {
+      "source": "risk-0237-clean",
+      "original": "03024f21e0b3da1ca91dafec19682ddd623ae722b81040383bb60483c1c498a2",
+      "style": "toner",
+      "seed": 6617501,
+      "file": "104-toner.png",
+      "sha256": "5473e38f17444a04de7f35074c3fb3509a366199bb5d81f314ab8fa71357b997"
+    },
+    {
+      "source": "risk-0338-clean",
+      "original": "335be7a69f2504b7b2966cc0714185f2d261cd16a8cf89cc6c128aa6cc3b9b5c",
+      "style": "fade",
+      "seed": 6617502,
+      "file": "105-fade.png",
+      "sha256": "bec88c31778b93e4b430fb66f992106b52b94c14fcbe1edc592104adb2ec982f"
+    },
+    {
+      "source": "risk-0439-clean",
+      "original": "7fe3bb0bff48048b7c95abedac6fe052ace20cdefe7af24bceab103a2a489b99",
+      "style": "shadow",
+      "seed": 6617503,
+      "file": "106-shadow.png",
+      "sha256": "87c4072ebb56af5250236fbc4deb5477bb6f5497a2103e146462bfbcb08bb489"
+    },
+    {
+      "source": "risk-0092-clean",
+      "original": "b0b54ed7a19edf073e908e870e751302c708d9097e20774306bdc2fd2d983897",
+      "style": "fold",
+      "seed": 6617504,
+      "file": "107-fold.png",
+      "sha256": "cd868eb9d35448c1bd888f2a24fc30b11fff10772cb6302f2fec231f1ca903fc"
+    },
+    {
+      "source": "risk-0193-clean",
+      "original": "48cee742b2ae2d846c87876d8c7ea0aaf0e539f01db7a74d53809377b5b5164c",
+      "style": "streak",
+      "seed": 6617505,
+      "file": "108-streak.png",
+      "sha256": "276280746f4c694fd68ab220fa2d8392b9b6a0e5378b3cc6b66ca3357aacf1b7"
+    },
+    {
+      "source": "risk-0294-clean",
+      "original": "ab751dcfbab23c91cf7c91c05ac0d208f4d572f33c358117ed2c15c8942e0866",
+      "style": "fax",
+      "seed": 6617506,
+      "file": "109-fax.png",
+      "sha256": "f7461a99403b3e8c42bf4e0839c51518c428dea4eb853458a00b11e211066979"
+    },
+    {
+      "source": "risk-0395-clean",
+      "original": "968f1c59431f88e471b2ca4eba59fee5d243ac04e6bd4d2c8bd3bce06e7ee142",
+      "style": "water",
+      "seed": 6617507,
+      "file": "110-water.png",
+      "sha256": "e907800f1797fb95f25f6fc30c209f240ae70946c8bcc9e1e4253825e25aba37"
+    },
+    {
+      "source": "risk-0048-clean",
+      "original": "15235246d9c8de9102ba5ff23c302b6b20dd1d1a65c09126815b13f9cf694fb9",
+      "style": "glare",
+      "seed": 6617508,
+      "file": "111-glare.png",
+      "sha256": "1b7da1b316aea725f2c88bcfe228e07731ad6a88647207b7bb463f2719addf72"
+    },
+    {
+      "source": "risk-0149-clean",
+      "original": "1f2a4a77c07d3f7ed4d255fc3b02f196ad1f905d6b31bdda2b896cabd8c710d9",
+      "style": "toner",
+      "seed": 6617509,
+      "file": "112-toner.png",
+      "sha256": "dcdd906f4e25aeac59639de5352c04488f14f96bfd55bec1f674b51929da8b29"
+    },
+    {
+      "source": "risk-0250-clean",
+      "original": "5f5249161f967cf41b3352beb8307b36e9fce79d96b5f1a54c4e00c54cd7d4b9",
+      "style": "fade",
+      "seed": 6617510,
+      "file": "113-fade.png",
+      "sha256": "dcb4ae251c6f7ffa75a57cd554452627f1dd52204b0be139b9ab561f5230bf34"
+    },
+    {
+      "source": "risk-0351-clean",
+      "original": "6d9de6e331f11eb6502a01c3c59beb1d9fa028788492ca75d17f8216bcade38c",
+      "style": "shadow",
+      "seed": 6617511,
+      "file": "114-shadow.png",
+      "sha256": "dfe17493f6f91659d868f9ca5ef706daaebdbe3b93bb9e0f8e8444286ab789cb"
+    },
+    {
+      "source": "risk-0004-clean",
+      "original": "878d5ac57436bf2b8a84864fdcc26bb375efe39daa231b123b5d1fe6a47afc53",
+      "style": "fold",
+      "seed": 6617512,
+      "file": "115-fold.png",
+      "sha256": "ea2f2334e91de9fe29d949bac77385a32c23366cc0bf2037f835c81fe2c993d8"
+    },
+    {
+      "source": "risk-0105-clean",
+      "original": "e5ae3e24ad88cc8d72d8a404a450fc035aeda572491142ece4060a7cac4f21f9",
+      "style": "streak",
+      "seed": 6617513,
+      "file": "116-streak.png",
+      "sha256": "a6260b825f0fd2c9929fe4b5865f999a71df1698da328b264e57f42e95104435"
+    },
+    {
+      "source": "risk-0206-clean",
+      "original": "2975d14dcf700ff735a29fe3f396ea1aa924409ee0ba8b817632dd2398e6dd5b",
+      "style": "fax",
+      "seed": 6617514,
+      "file": "117-fax.png",
+      "sha256": "8c54a34029eaacd5affcfea1ec440c56a1daf65abb46efdd4fca8d228d0eacf0"
+    },
+    {
+      "source": "risk-0307-clean",
+      "original": "92bb32a707b2242d207277f5d678ee4001757cd3c1bbebbfdf9476233205ff06",
+      "style": "water",
+      "seed": 6617515,
+      "file": "118-water.png",
+      "sha256": "7c1536df96c2d2b870aea019667f9ca0c71133566104e6377e447d5e7507c7af"
+    },
+    {
+      "source": "risk-0408-clean",
+      "original": "ea5ea4a655fb7ade9911903fb71542479dcdcc0f3ac02d8c7c3f829a9fd06822",
+      "style": "glare",
+      "seed": 6617516,
+      "file": "119-glare.png",
+      "sha256": "2fc853639f25d2871e4fcaf0741e9da0c1555aea14989f992c54128cc691cdf1"
+    },
+    {
+      "source": "risk-0061-clean",
+      "original": "82974628d9c87d65c8a796c1e9a280e949761b030586bee694dd8f072c3bda92",
+      "style": "toner",
+      "seed": 6617517,
+      "file": "120-toner.png",
+      "sha256": "0087de10d903fbf577626d1f7e54a0c2139c1cf99aceac05fe55749233811943"
+    },
+    {
+      "source": "risk-0162-clean",
+      "original": "fb44a6834fe24ccc1355388542f484ea475cde5a4131a849df0cf9250599cdfb",
+      "style": "fade",
+      "seed": 6617518,
+      "file": "121-fade.png",
+      "sha256": "0a8f4c0d2befcb3740f7ecd5ef6b189d81569e8c8d340c7d0fa1c48a959856b3"
+    },
+    {
+      "source": "risk-0263-clean",
+      "original": "d5f26fb73d73327c7f55cda81c38f776889836dd64b8bc87ab107f5270d0d5a2",
+      "style": "shadow",
+      "seed": 6617519,
+      "file": "122-shadow.png",
+      "sha256": "40df0c6f6e02ad620ae2b7f18bbb39e4d942256453c7d0ebc64bc0f3f0d41bb1"
+    },
+    {
+      "source": "risk-0364-clean",
+      "original": "29bfd8f9fcb96ed007810bfe7af25be4b9c4da93a44c17dc20155f921876914a",
+      "style": "fold",
+      "seed": 6617520,
+      "file": "123-fold.png",
+      "sha256": "f075411f26718bac556f4b7c4fa0f15ecad5394fc6c2981519ac71aea3e8883e"
+    },
+    {
+      "source": "risk-0017-clean",
+      "original": "d6ce11f258e8b3b4e70cc0ccf58ba3c44bd5d509c04c9877c0898fd994bed325",
+      "style": "streak",
+      "seed": 6617521,
+      "file": "124-streak.png",
+      "sha256": "4a1cc89a6cab707014f091afb006639df2036be2483ae8cca627ef9905173ea2"
+    },
+    {
+      "source": "risk-0118-clean",
+      "original": "9195f2c557f429aa8e6629636425565ba95e27f2da26f64373f486dd1ac69bb1",
+      "style": "fax",
+      "seed": 6617522,
+      "file": "125-fax.png",
+      "sha256": "354fbe1265d10c75194280761dd76bfc5fb3e44a4120d698722408de909dd6c2"
+    },
+    {
+      "source": "risk-0219-clean",
+      "original": "972bc96cbac8f29d29b18891d531b6083121780d097bb3c9ff232af2f6db8066",
+      "style": "water",
+      "seed": 6617523,
+      "file": "126-water.png",
+      "sha256": "3131fe780f2eb1f5547032a30af827cdd0f8710ea316c3b5d7c5eace44992d36"
+    },
+    {
+      "source": "risk-0320-clean",
+      "original": "74ef29f1989c9df5c43cfa2126b0e056e0e04dcec38d04e739abfa734c7790f0",
+      "style": "glare",
+      "seed": 6617524,
+      "file": "127-glare.png",
+      "sha256": "864563daea058370cdb1a5dbd0d491d0feb46771388d6da8d5cb3124dd114edf"
+    }
+  ],
+  "shape": [
+    128,
+    3,
+    24,
+    40
+  ],
+  "sha256": "2810029e62e249267b850b4fab758c18041bc75f818c1cb2e13e310f6a270184",
+  "grid": [
+    40,
+    24
+  ]
+}

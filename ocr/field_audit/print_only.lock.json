@@ -1,0 +1,36 @@
+{
+  "files": {
+    "line_body.onnx": "aff1dd2f543ba97d0c6b4d38c273417dee1ce53415786313eae342a81b8665ea",
+    "line_head.npz": "1c77ab8f04579c70129f9b384c895cdc9d18c0cdc901c5338bed7eecd42f2fb2",
+    "chars.txt": "3227c9d45aed3c3c64cbb34698acf5a870cb03337456b7d73719cfe7d50e75b4"
+  },
+  "teacher": "self_ema",
+  "recipe": "f6f68cf637251e372b50d5a963c0a25334ec95c01f5428863acd790f05939342",
+  "sources": {
+    "fonts": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+    "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+    "geometry": "f2bbc7eb69eaa548f1a2fac77256835fd84241ac44ea693ff2d2147f773cb242",
+    "press": "36c41e90e3c81cdc939916ac7fcaa9ccaf504bee408e5528200ef5b30fc0f0a4"
+  },
+  "continuation": {
+    "checkpoint": "358cd7f0a4936dafe310770bf4b3355df5dfb55135e736444fee22c3c9d336f8",
+    "recipe": "7c8ffdd827ffaba6c9e06ccad51d123984155da37784f543138040e94c331912",
+    "base_steps": 48000,
+    "arm": "marks6",
+    "additional": "b0b7d87379c7ec6a7acf770b116c43388f8d98fd00c130c5de88ac129d00924c",
+    "styles": "b578117a5fae7f51aa4751c01b7378471429932fa4cd0638818f3f13f3971489",
+    "changed": 91970,
+    "eligible": 91970,
+    "paired_slots": [
+      260069,
+      88095
+    ]
+  },
+  "punctuation": {
+    "input": "c6d735c222183b99084a90767f5a461745c3db7d5c624a1eb2a9eae4aa972c55",
+    "slots": 6,
+    "eligible": 30666,
+    "draws": 120000,
+    "distinct": 61332
+  }
+}
