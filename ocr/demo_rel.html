@@ -27,7 +27,7 @@ button{background:#1f2a44;color:#fff;border:0;border-radius:6px;padding:8px 20px
 .pg .in{padding:6px 8px;font-size:12px}.pg .in b{font-size:13px}.hit{display:inline-block;background:#fff4c9;border-radius:9px;padding:0 7px;margin:2px 3px 0 0;font-size:11px;color:#6b4c00}
 .head{color:#5b6680;margin-top:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 </style></head><body>
-<header><h1>関連する文書とページを探す</h1><a href="/">← OCR・押印の画面へ</a></header>
+<header><h1>関連する文書とページを探す</h1><a href="/">← OCR・押印の画面へ</a><a href="/fields">指定欄OCR</a></header>
 <main>
 <div class="card"><h2>クエリ</h2><div class="pad">
 <textarea id="q" placeholder="探したい内容を、文章でそのまま書いてください。例: 2025年8月18日付の霧島機械の与信限度額の申請書(申請番号 YS-2025-085、1,000万円)を確認したい"></textarea>
@@ -36,7 +36,7 @@ button{background:#1f2a44;color:#fff;border:0;border-radius:6px;padding:8px 20px
 </div></div>
 <div class="card"><h2>探す範囲</h2><div class="pad">
 <div class="row" style="margin-top:0"><label><input type="checkbox" id="useBase" checked> 検証データ(<span id="baseN">53 文書・425 ページ</span>)を含める</label></div>
-<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR モデル" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="commercial">OCR: commercial (高精度)</option><option value="commercial_lite">OCR: lite (蒸留・高速)</option><option value="commercial_lite_int8">OCR: lite-int8 (INT8・省CPU)</option></select><select id="workers" title="PDF・複数ページ追加時の CPU 並列数" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像 / PDF を選ぶ(複数可)<input id="files" type="file" accept="image/*,.pdf,application/pdf" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
+<div class="row"><b style="font-size:13px">自分のページを追加:</b><input id="doc" type="text" placeholder="文書の名前(空なら画像のファイル名)" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 9px;font:inherit;width:240px"><select id="prof" title="追加ページの OCR モデル" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"><option value="commercial">OCR: commercial (高精度)</option><option value="commercial_int8">OCR: commercial-int8 (全段INT8・高速高精度)</option><option value="commercial_lite">OCR: lite (蒸留・高速)</option><option value="commercial_lite_int8">OCR: lite-int8 (INT8・省CPU)</option></select><select id="workers" title="PDF・複数ページ追加時の CPU 並列数" style="border:1px solid #c5cbd8;border-radius:6px;padding:6px 8px;font:inherit;background:#fff;color:#1c2330"></select><label class="ex" style="cursor:pointer;padding:6px 12px">画像 / PDF を選ぶ(複数可)<input id="files" type="file" accept="image/*,.pdf,application/pdf" multiple hidden></label><button class="ex" id="clear">追加したページを消す</button><span id="addmsg" style="font-size:13px;color:#33405c"></span></div>
 <div id="added" style="margin-top:6px;font-size:13px"></div>
 <small>画像(JPG・PNG)や PDF(各ページを自動展開)を読み取り、探す範囲に加えます。同じ文書の名前で入れたページは、1 つの文書のページになります。データはこの PC の中だけで処理し、サーバを止めると消えます。</small>
 </div></div>

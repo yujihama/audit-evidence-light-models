@@ -1,0 +1,38 @@
+{
+  "repository": "google/fonts",
+  "ref": "ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9",
+  "faces": {
+    "kiwimaru": {
+      "font": "KiwiMaru-Regular.ttf",
+      "license": "OFL-1.1",
+      "sha256": "b0c3103b2639f690c1fcb44e060058383174bfd2eb72e6635bc9869b374dee87",
+      "ofl": "07ceae7a6e3294cbbd0fdf6e35226550566a1cce9fd226d0f8a57f3d34c664fe",
+      "characters": 3352,
+      "usage": "diagnostic"
+    },
+    "kaiseiharunoumi": {
+      "font": "KaiseiHarunoUmi-Regular.ttf",
+      "license": "OFL-1.1",
+      "sha256": "176e2dac3ffb1659dd85c90666a3ee19d2bb4fce8a8a2315fe630625ac5ab6a7",
+      "ofl": "6c5445d4febbf6d84025b874a85c51e7e4bfa7495279eccdb4c317a6de857b46",
+      "characters": 3349,
+      "usage": "diagnostic"
+    },
+    "zenkakugothicantique": {
+      "font": "ZenKakuGothicAntique-Regular.ttf",
+      "license": "OFL-1.1",
+      "sha256": "e79b874ef1ae0cfe5b9d750f5990d408874300b17c7a02cb6e86e73a14a33005",
+      "ofl": "0fac78a235c98d640cb06332eb5362c211d86fa03c011df438c35005d22ad2c7",
+      "characters": 3345,
+      "usage": "diagnostic"
+    },
+    "shipporiantique": {
+      "font": "ShipporiAntique-Regular.ttf",
+      "license": "OFL-1.1",
+      "sha256": "b88fd5138c77c1359406051786d45c88ab34e2040c6dfa385f00a4e17edaab52",
+      "ofl": "9ad629515fb62dfc2a831187b260bb53b4fcae1494dd4cb94c2b30da2466da51",
+      "characters": 3339,
+      "usage": "diagnostic"
+    }
+  }
+}

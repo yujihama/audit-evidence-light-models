@@ -1,0 +1,945 @@
+{
+ "frozen": "d59c0abafa323c0688f9a60ab51e38a33912dfd2024ded0c3ba1711a88ce1615",
+ "direction": "recheck minus plain, identical Rust profile and pages",
+ "note": "Paired resampling by original form, conditional on the synthetic layouts and chosen symbols. Rates divide by all fields in the corresponding subgroup or by documents.",
+ "confirm-int8": {
+  "documents": {
+   "n_pairs": 256,
+   "denominator": 512,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "completed": {
+     "delta": 4,
+     "rate": 0.0078125,
+     "ci95": [
+      -0.0136719,
+      0.0293457
+     ]
+    }
+   }
+  },
+  "all": {
+   "n_pairs": 256,
+   "denominator": 19456,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 220,
+     "rate": 0.0113076,
+     "ci95": [
+      0.0058453,
+      0.0175726
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -3,
+     "rate": -0.0001542,
+     "ci95": [
+      -0.0003591,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 1,
+     "rate": 5.14e-05,
+     "ci95": [
+      0.0,
+      0.0001557
+     ]
+    },
+    "marked_unknown": {
+     "delta": 89,
+     "rate": 0.0045744,
+     "ci95": [
+      0.0031957,
+      0.0061967
+     ]
+    }
+   }
+  },
+  "clean": {
+   "n_pairs": 256,
+   "denominator": 9728,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 104,
+     "rate": 0.0106908,
+     "ci95": [
+      0.0048775,
+      0.0175831
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 34,
+     "rate": 0.0034951,
+     "ci95": [
+      0.0019555,
+      0.0052861
+     ]
+    }
+   }
+  },
+  "fax": {
+   "n_pairs": 256,
+   "denominator": 9728,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 116,
+     "rate": 0.0119243,
+     "ci95": [
+      0.0055969,
+      0.0188457
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -3,
+     "rate": -0.0003084,
+     "ci95": [
+      -0.0007181,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 1,
+     "rate": 0.0001028,
+     "ci95": [
+      0.0,
+      0.0003115
+     ]
+    },
+    "marked_unknown": {
+     "delta": 55,
+     "rate": 0.0056538,
+     "ci95": [
+      0.0034502,
+      0.0083574
+     ]
+    }
+   }
+  }
+ },
+ "confirm-std": {
+  "documents": {
+   "n_pairs": 256,
+   "denominator": 512,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "completed": {
+     "delta": 3,
+     "rate": 0.0058594,
+     "ci95": [
+      -0.015625,
+      0.0273438
+     ]
+    }
+   }
+  },
+  "all": {
+   "n_pairs": 256,
+   "denominator": 19456,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 217,
+     "rate": 0.0111534,
+     "ci95": [
+      0.0056808,
+      0.0174432
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -3,
+     "rate": -0.0001542,
+     "ci95": [
+      -0.0003591,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 89,
+     "rate": 0.0045744,
+     "ci95": [
+      0.0031983,
+      0.0061685
+     ]
+    }
+   }
+  },
+  "clean": {
+   "n_pairs": 256,
+   "denominator": 9728,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 103,
+     "rate": 0.010588,
+     "ci95": [
+      0.0047834,
+      0.0174685
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 34,
+     "rate": 0.0034951,
+     "ci95": [
+      0.0019555,
+      0.0052861
+     ]
+    }
+   }
+  },
+  "fax": {
+   "n_pairs": 256,
+   "denominator": 9728,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 114,
+     "rate": 0.0117188,
+     "ci95": [
+      0.0053494,
+      0.0185979
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -3,
+     "rate": -0.0003084,
+     "ci95": [
+      -0.0007181,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 55,
+     "rate": 0.0056538,
+     "ci95": [
+      0.0034822,
+      0.0083333
+     ]
+    }
+   }
+  }
+ },
+ "unseen-int8": {
+  "documents": {
+   "n_pairs": 64,
+   "denominator": 128,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "completed": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "all": {
+   "n_pairs": 64,
+   "denominator": 6080,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -271,
+     "rate": -0.0445724,
+     "ci95": [
+      -0.0514907,
+      -0.0371753
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -284,
+     "rate": -0.0467105,
+     "ci95": [
+      -0.0524128,
+      -0.0410537
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 653,
+     "rate": 0.1074013,
+     "ci95": [
+      0.1016207,
+      0.1133441
+     ]
+    }
+   }
+  },
+  "clean": {
+   "n_pairs": 64,
+   "denominator": 3040,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -178,
+     "rate": -0.0585526,
+     "ci95": [
+      -0.0664452,
+      -0.0506664
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -186,
+     "rate": -0.0611842,
+     "ci95": [
+      -0.0677692,
+      -0.0549412
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 369,
+     "rate": 0.1213816,
+     "ci95": [
+      0.115181,
+      0.127448
+     ]
+    }
+   }
+  },
+  "unknown": {
+   "n_pairs": 64,
+   "denominator": 1024,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -284,
+     "rate": -0.2773438,
+     "ci95": [
+      -0.3115479,
+      -0.2431641
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -284,
+     "rate": -0.2773438,
+     "ci95": [
+      -0.3115479,
+      -0.2431641
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 630,
+     "rate": 0.6152344,
+     "ci95": [
+      0.5820312,
+      0.6484619
+     ]
+    }
+   }
+  },
+  "known": {
+   "n_pairs": 64,
+   "denominator": 1024,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 2,
+     "rate": 0.0019531,
+     "ci95": [
+      -0.0058594,
+      0.0097656
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 6,
+     "rate": 0.0058594,
+     "ci95": [
+      0.0019531,
+      0.0107422
+     ]
+    }
+   }
+  },
+  "fax": {
+   "n_pairs": 64,
+   "denominator": 3040,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -93,
+     "rate": -0.0305921,
+     "ci95": [
+      -0.0389839,
+      -0.0219354
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -98,
+     "rate": -0.0322368,
+     "ci95": [
+      -0.039196,
+      -0.0256158
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 284,
+     "rate": 0.0934211,
+     "ci95": [
+      0.0855695,
+      0.1016451
+     ]
+    }
+   }
+  },
+  "by_symbol": {
+   "ƒ": {
+    "n": 64,
+    "baseline_accepted": 10,
+    "accepted": 1,
+    "marked_unknown": 59,
+    "held": 63
+   },
+   "–": {
+    "n": 64,
+    "baseline_accepted": 55,
+    "accepted": 36,
+    "marked_unknown": 21,
+    "held": 28
+   },
+   "—": {
+    "n": 64,
+    "baseline_accepted": 27,
+    "accepted": 7,
+    "marked_unknown": 54,
+    "held": 57
+   },
+   "†": {
+    "n": 64,
+    "baseline_accepted": 29,
+    "accepted": 0,
+    "marked_unknown": 62,
+    "held": 64
+   },
+   "‡": {
+    "n": 64,
+    "baseline_accepted": 3,
+    "accepted": 0,
+    "marked_unknown": 62,
+    "held": 64
+   },
+   "•": {
+    "n": 64,
+    "baseline_accepted": 42,
+    "accepted": 7,
+    "marked_unknown": 45,
+    "held": 57
+   },
+   "′": {
+    "n": 64,
+    "baseline_accepted": 34,
+    "accepted": 3,
+    "marked_unknown": 55,
+    "held": 61
+   },
+   "⁄": {
+    "n": 64,
+    "baseline_accepted": 40,
+    "accepted": 27,
+    "marked_unknown": 29,
+    "held": 37
+   },
+   "€": {
+    "n": 64,
+    "baseline_accepted": 22,
+    "accepted": 3,
+    "marked_unknown": 58,
+    "held": 61
+   },
+   "∂": {
+    "n": 64,
+    "baseline_accepted": 25,
+    "accepted": 0,
+    "marked_unknown": 63,
+    "held": 64
+   },
+   "∑": {
+    "n": 64,
+    "baseline_accepted": 23,
+    "accepted": 3,
+    "marked_unknown": 56,
+    "held": 61
+   },
+   "√": {
+    "n": 64,
+    "baseline_accepted": 22,
+    "accepted": 3,
+    "marked_unknown": 55,
+    "held": 61
+   },
+   "∩": {
+    "n": 64,
+    "baseline_accepted": 12,
+    "accepted": 1,
+    "marked_unknown": 58,
+    "held": 63
+   },
+   "∫": {
+    "n": 64,
+    "baseline_accepted": 34,
+    "accepted": 3,
+    "marked_unknown": 59,
+    "held": 61
+   },
+   "≈": {
+    "n": 64,
+    "baseline_accepted": 0,
+    "accepted": 0,
+    "marked_unknown": 64,
+    "held": 64
+   },
+   "≡": {
+    "n": 64,
+    "baseline_accepted": 1,
+    "accepted": 1,
+    "marked_unknown": 58,
+    "held": 63
+   }
+  }
+ },
+ "unseen-std": {
+  "documents": {
+   "n_pairs": 64,
+   "denominator": 128,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "completed": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    }
+   }
+  },
+  "all": {
+   "n_pairs": 64,
+   "denominator": 6080,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -278,
+     "rate": -0.0457237,
+     "ci95": [
+      -0.052451,
+      -0.0384353
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -286,
+     "rate": -0.0470395,
+     "ci95": [
+      -0.0527029,
+      -0.0415712
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 651,
+     "rate": 0.1070724,
+     "ci95": [
+      0.1013092,
+      0.1129256
+     ]
+    }
+   }
+  },
+  "clean": {
+   "n_pairs": 64,
+   "denominator": 3040,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -177,
+     "rate": -0.0582237,
+     "ci95": [
+      -0.0666667,
+      -0.0494867
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -184,
+     "rate": -0.0605263,
+     "ci95": [
+      -0.0676571,
+      -0.0534622
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 368,
+     "rate": 0.1210526,
+     "ci95": [
+      0.1150817,
+      0.1269423
+     ]
+    }
+   }
+  },
+  "unknown": {
+   "n_pairs": 64,
+   "denominator": 1024,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -287,
+     "rate": -0.2802734,
+     "ci95": [
+      -0.3154297,
+      -0.2460938
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -287,
+     "rate": -0.2802734,
+     "ci95": [
+      -0.3154297,
+      -0.2460938
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 628,
+     "rate": 0.6132812,
+     "ci95": [
+      0.5810547,
+      0.6464844
+     ]
+    }
+   }
+  },
+  "known": {
+   "n_pairs": 64,
+   "denominator": 1024,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": 1,
+     "rate": 0.0009766,
+     "ci95": [
+      -0.0078125,
+      0.0097656
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": 1,
+     "rate": 0.0009766,
+     "ci95": [
+      0.0,
+      0.0029297
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 6,
+     "rate": 0.0058594,
+     "ci95": [
+      0.0019531,
+      0.0107422
+     ]
+    }
+   }
+  },
+  "fax": {
+   "n_pairs": 64,
+   "denominator": 3040,
+   "seed": 425201,
+   "trials": 4000,
+   "estimates": {
+    "adopted": {
+     "delta": -101,
+     "rate": -0.0332237,
+     "ci95": [
+      -0.0409677,
+      -0.0251656
+     ]
+    },
+    "wrongly_adopted": {
+     "delta": -102,
+     "rate": -0.0335526,
+     "ci95": [
+      -0.0398719,
+      -0.0271809
+     ]
+    },
+    "proposed_exact": {
+     "delta": 0,
+     "rate": 0.0,
+     "ci95": [
+      0.0,
+      0.0
+     ]
+    },
+    "marked_unknown": {
+     "delta": 283,
+     "rate": 0.0930921,
+     "ci95": [
+      0.0852884,
+      0.1012946
+     ]
+    }
+   }
+  },
+  "by_symbol": {
+   "ƒ": {
+    "n": 64,
+    "baseline_accepted": 13,
+    "accepted": 1,
+    "marked_unknown": 59,
+    "held": 63
+   },
+   "–": {
+    "n": 64,
+    "baseline_accepted": 55,
+    "accepted": 37,
+    "marked_unknown": 21,
+    "held": 27
+   },
+   "—": {
+    "n": 64,
+    "baseline_accepted": 24,
+    "accepted": 6,
+    "marked_unknown": 54,
+    "held": 58
+   },
+   "†": {
+    "n": 64,
+    "baseline_accepted": 21,
+    "accepted": 0,
+    "marked_unknown": 62,
+    "held": 64
+   },
+   "‡": {
+    "n": 64,
+    "baseline_accepted": 3,
+    "accepted": 0,
+    "marked_unknown": 62,
+    "held": 64
+   },
+   "•": {
+    "n": 64,
+    "baseline_accepted": 45,
+    "accepted": 9,
+    "marked_unknown": 45,
+    "held": 55
+   },
+   "′": {
+    "n": 64,
+    "baseline_accepted": 35,
+    "accepted": 3,
+    "marked_unknown": 55,
+    "held": 61
+   },
+   "⁄": {
+    "n": 64,
+    "baseline_accepted": 41,
+    "accepted": 28,
+    "marked_unknown": 29,
+    "held": 36
+   },
+   "€": {
+    "n": 64,
+    "baseline_accepted": 22,
+    "accepted": 4,
+    "marked_unknown": 58,
+    "held": 60
+   },
+   "∂": {
+    "n": 64,
+    "baseline_accepted": 28,
+    "accepted": 0,
+    "marked_unknown": 63,
+    "held": 64
+   },
+   "∑": {
+    "n": 64,
+    "baseline_accepted": 26,
+    "accepted": 3,
+    "marked_unknown": 57,
+    "held": 61
+   },
+   "√": {
+    "n": 64,
+    "baseline_accepted": 24,
+    "accepted": 3,
+    "marked_unknown": 55,
+    "held": 61
+   },
+   "∩": {
+    "n": 64,
+    "baseline_accepted": 13,
+    "accepted": 1,
+    "marked_unknown": 58,
+    "held": 63
+   },
+   "∫": {
+    "n": 64,
+    "baseline_accepted": 34,
+    "accepted": 2,
+    "marked_unknown": 59,
+    "held": 62
+   },
+   "≈": {
+    "n": 64,
+    "baseline_accepted": 0,
+    "accepted": 0,
+    "marked_unknown": 64,
+    "held": 64
+   },
+   "≡": {
+    "n": 64,
+    "baseline_accepted": 1,
+    "accepted": 1,
+    "marked_unknown": 58,
+    "held": 63
+   }
+  }
+ }
+}

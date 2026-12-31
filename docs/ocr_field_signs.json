@@ -1,0 +1,261 @@
+{
+ "frozen": "d59c0abafa323c0688f9a60ab51e38a33912dfd2024ded0c3ba1711a88ce1615",
+ "scan": "8689e5b7a7deca854d2f8fb151946b373b3d9b611cbf1d64713b3e54dd75e618",
+ "note": "Post-hoc policy replay, not a new independent evaluation. Sign box ink is gray < 247.",
+ "confirm-int8-rust1": {
+  "signs": {
+   "signed": 486,
+   "clean_box_empty": 0,
+   "empty_in_fax_only": 60,
+   "empty_held": 59,
+   "empty_candidate_lacks_sign": 60,
+   "empty_wrong_sign_accepted": 1
+  },
+  "review": {
+   "model": {
+    "fields": 19456,
+    "accepted": 16545,
+    "accepted_correct": 16521,
+    "accepted_amount": 3334,
+    "accepted_amount_wrong": 2,
+    "accepted_D_or_amount": 1,
+    "complete": 178,
+    "complete_wrong": 0,
+    "new_holds": 0,
+    "automatic_rate": 0.8503803,
+    "accepted_accuracy": 0.9985494
+   },
+   "binary": {
+    "fields": 19456,
+    "accepted": 15533,
+    "accepted_correct": 15511,
+    "accepted_amount": 2322,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 174,
+    "complete_wrong": 0,
+    "new_holds": 1012,
+    "automatic_rate": 0.7983655,
+    "accepted_accuracy": 0.9985837
+   },
+   "degraded": {
+    "fields": 19456,
+    "accepted": 15533,
+    "accepted_correct": 15511,
+    "accepted_amount": 2322,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 174,
+    "complete_wrong": 0,
+    "new_holds": 1012,
+    "automatic_rate": 0.7983655,
+    "accepted_accuracy": 0.9985837
+   },
+   "all": {
+    "fields": 19456,
+    "accepted": 13211,
+    "accepted_correct": 13189,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "new_holds": 3334,
+    "automatic_rate": 0.6790193,
+    "accepted_accuracy": 0.9983347
+   }
+  }
+ },
+ "confirm-int8-python1": {
+  "signs": {
+   "signed": 486,
+   "clean_box_empty": 0,
+   "empty_in_fax_only": 60,
+   "empty_held": 59,
+   "empty_candidate_lacks_sign": 60,
+   "empty_wrong_sign_accepted": 1
+  },
+  "review": {
+   "model": {
+    "fields": 19456,
+    "accepted": 16552,
+    "accepted_correct": 16527,
+    "accepted_amount": 3342,
+    "accepted_amount_wrong": 2,
+    "accepted_D_or_amount": 1,
+    "complete": 177,
+    "complete_wrong": 0,
+    "new_holds": 0,
+    "automatic_rate": 0.8507401,
+    "accepted_accuracy": 0.9984896
+   },
+   "binary": {
+    "fields": 19456,
+    "accepted": 15533,
+    "accepted_correct": 15510,
+    "accepted_amount": 2323,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 173,
+    "complete_wrong": 0,
+    "new_holds": 1019,
+    "automatic_rate": 0.7983655,
+    "accepted_accuracy": 0.9985193
+   },
+   "degraded": {
+    "fields": 19456,
+    "accepted": 15533,
+    "accepted_correct": 15510,
+    "accepted_amount": 2323,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 173,
+    "complete_wrong": 0,
+    "new_holds": 1019,
+    "automatic_rate": 0.7983655,
+    "accepted_accuracy": 0.9985193
+   },
+   "all": {
+    "fields": 19456,
+    "accepted": 13210,
+    "accepted_correct": 13187,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "new_holds": 3342,
+    "automatic_rate": 0.6789679,
+    "accepted_accuracy": 0.9982589
+   }
+  }
+ },
+ "confirm-std-rust1": {
+  "signs": {
+   "signed": 486,
+   "clean_box_empty": 0,
+   "empty_in_fax_only": 60,
+   "empty_held": 59,
+   "empty_candidate_lacks_sign": 60,
+   "empty_wrong_sign_accepted": 1
+  },
+  "review": {
+   "model": {
+    "fields": 19456,
+    "accepted": 16558,
+    "accepted_correct": 16537,
+    "accepted_amount": 3336,
+    "accepted_amount_wrong": 2,
+    "accepted_D_or_amount": 1,
+    "complete": 179,
+    "complete_wrong": 0,
+    "new_holds": 0,
+    "automatic_rate": 0.8510485,
+    "accepted_accuracy": 0.9987317
+   },
+   "binary": {
+    "fields": 19456,
+    "accepted": 15543,
+    "accepted_correct": 15524,
+    "accepted_amount": 2321,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 174,
+    "complete_wrong": 0,
+    "new_holds": 1015,
+    "automatic_rate": 0.7988795,
+    "accepted_accuracy": 0.9987776
+   },
+   "degraded": {
+    "fields": 19456,
+    "accepted": 15543,
+    "accepted_correct": 15524,
+    "accepted_amount": 2321,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 174,
+    "complete_wrong": 0,
+    "new_holds": 1015,
+    "automatic_rate": 0.7988795,
+    "accepted_accuracy": 0.9987776
+   },
+   "all": {
+    "fields": 19456,
+    "accepted": 13222,
+    "accepted_correct": 13203,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "new_holds": 3336,
+    "automatic_rate": 0.6795847,
+    "accepted_accuracy": 0.998563
+   }
+  }
+ },
+ "confirm-std-python1": {
+  "signs": {
+   "signed": 486,
+   "clean_box_empty": 0,
+   "empty_in_fax_only": 60,
+   "empty_held": 59,
+   "empty_candidate_lacks_sign": 60,
+   "empty_wrong_sign_accepted": 1
+  },
+  "review": {
+   "model": {
+    "fields": 19456,
+    "accepted": 16553,
+    "accepted_correct": 16533,
+    "accepted_amount": 3341,
+    "accepted_amount_wrong": 2,
+    "accepted_D_or_amount": 1,
+    "complete": 177,
+    "complete_wrong": 0,
+    "new_holds": 0,
+    "automatic_rate": 0.8507915,
+    "accepted_accuracy": 0.9987918
+   },
+   "binary": {
+    "fields": 19456,
+    "accepted": 15534,
+    "accepted_correct": 15516,
+    "accepted_amount": 2322,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 172,
+    "complete_wrong": 0,
+    "new_holds": 1019,
+    "automatic_rate": 0.7984169,
+    "accepted_accuracy": 0.9988413
+   },
+   "degraded": {
+    "fields": 19456,
+    "accepted": 15534,
+    "accepted_correct": 15516,
+    "accepted_amount": 2322,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 172,
+    "complete_wrong": 0,
+    "new_holds": 1019,
+    "automatic_rate": 0.7984169,
+    "accepted_accuracy": 0.9988413
+   },
+   "all": {
+    "fields": 19456,
+    "accepted": 13212,
+    "accepted_correct": 13194,
+    "accepted_amount": 0,
+    "accepted_amount_wrong": 0,
+    "accepted_D_or_amount": 0,
+    "complete": 0,
+    "complete_wrong": 0,
+    "new_holds": 3341,
+    "automatic_rate": 0.6790707,
+    "accepted_accuracy": 0.9986376
+   }
+  }
+ }
+}

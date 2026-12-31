@@ -160,3 +160,38 @@ s3d・s3f の「押印でない例」は、探すモデル(s1v4)が実ページ�
 - 「公開データで学習したモデル」に、元のデータの利用条件がどこまで及ぶかは、法的に定まっていない部分があります。ここでは判断していません。
 - DocLayNet の利用条件(CDLA-Permissive-1.0)は取得時の記録によるもので、今回は配布元のページで確認できませんでした。
 - wordfreq の利用条件は、PyPI に載っている配布元の説明(3.1.1 版)を 2026-12-02 に読んだ内容です。作業時に使った版の番号は記録に残っていません。元になった語の集まり(Google Books Ngrams、SUBTLEX、Wikipedia など)ごとの条件までは追っていません。
+
+## 期待欄の監査向け追加モデル（2026-12-19）
+
+[台帳照合の試験版](ocr_field_audit.md) の追加学習には、コードで生成した数値・英字・記号・表と、[許可リスト](../ocr/models/field_clean/fonts.json) にある Google Fonts の30書体を使った。各書体は [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/) で、元の相対パス、ファイル名、SHA-256 を記録した。学習前にローカルの書体、ハッシュと書体内ライセンス名を照合する。書体ファイル自体は同梱していない。
+
+| 追加ファイル | 学習入力・来歴 |
+|---|---|
+| `field.onnx` | 自作の欄画像。鮮明版とFAX風を合わせて延べ1,536,000入力。初期学習した自分の重みだけを印刷条件の追加学習に使用。文字列、中心密度、棄却の3出力。別の合成768入力で量子化 |
+| [`verify.onnx` の学習記録](../ocr/models/field_clean/verify.json) | 同じ許可書体と自作生成器で別に学習した小型読取器。初期化から24,000ステップ、延べ1,536,000入力。検出位置が競合した欄を再検査する際だけ使用 |
+| [`marks.onnx` の学習記録](../ocr/models/field_clean/marks.json) | 未知字形の検査。自作の合成入力で初期化から26,000ステップ、延べ1,664,000入力。基本の棄却用110字と、同じ許可済み書体に収録された追加863字、線を加えた合成字形を利用。評価用文字は除外。画像からの棄却専用で、OCR出力や帳票の正解は入力しない |
+| `grid.onnx` | プログラム生成した表・非表の84,000入力。既存の表ネットワークの構造と損失関数だけを再利用し、重みは初期化して学習 |
+| `stroke.onnx`、`phase.onnx` | 細線の欠落検査。合成した負号自体を入力から除外し、近くの印刷の状態から推定。単一位置288,000入力、7通りの走査位置432,000入力 |
+| [`scan.json`](../ocr/models/field_clean/scan.json) | 二値化・再処理が疑われる欄の検査。許可書体で描いた金額の対から濃淡と線の変化を学習。24,000対で学習し、別の4,096対で閾値を決定、さらに別の4,096対で単体検証。重み、乱数種、実測値、書体リストのハッシュを同梱 |
+| `risk_commercial.json`、`risk_commercial_int8.json` | 自作帳票に既存の商用向けOCRと追加モデルを実行した際の数値特徴と、生成時の正解から作った誤り・脱落ラベル。各プロファイルで個別に学習、較正、閾値選択 |
+
+実企業の画像、外部OCRの出力を正解にしたデータ、OSの書体、語彙頻度表、診断用48枚は今回の追加学習・較正・閾値選択に使っていない。全ページのOCRには既存の商用向けモデルを利用する。既存モデルの来歴は上の節と各学習スクリプトを参照。押印前段を使わず、監査時の表検出は `grid.onnx` に限定した。旧版の表モデルは旧版の比較測定と既存機能の回帰試験で使用した。
+
+追加モデルの記録は [読取器](../ocr/models/field_clean/train.json)、[表](../ocr/models/field_clean/grid.json)、[細線](../ocr/models/field_clean/stroke.json)、[走査位置](../ocr/models/field_clean/phase.json) にある。既存OCRのハッシュは各誤読予測器に記録した。これらは学習素材の管理記録であり、既存依存物も含めた製品全体の法的適合性を保証するものではない。
+
+## 紙面統計を使った監査OCRの追加学習
+
+[学習と再現手順](ocr_field_distill.md) と [合成帳票での比較](ocr_field_distill_evaluation.md) を参照。
+
+| 用途 | 入力の範囲と確認方法 |
+|---|---|
+| 紙面の条件を得る | [FLUX.2 klein 4Bの公式配布](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) のリビジョン `e7b7dc27f91deacad38e78976d1f2b499d76a294` をローカルで使用。モデルカード、[同梱ライセンス](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md)、[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)、[提供元の利用方針](https://bfl.ai/legal/usage-policy) を確認。別サイズ・商用APIの条件は流用していない。照合先は [20ファイルの固定リスト](../ocr/field_distill/klein.lock.json) |
+| 生成入力と出力 | 自作合成台帳の欄を白くした画像と自作のプロンプト。128枚の生成物のファイル名、種、素材、ハッシュを記録。原画像は来歴付きで実験用に別保管。OCR学習には空間的な紙面の統計量だけを使用。生成画像の印字を正解にせず、生成器の重みも出荷しない |
+| 重要欄 | 元の自作合成帳票の `risk` 448組、同じ[許可書体一覧](../ocr/models/field_clean/fonts.json) の [OFL](https://openfontlicense.org/open-font-license-official-text/) 30ファイルで新たに描いた欄、既存の自作 `field_clean` 学習で保存した重み。濃淡・歪みの計算は自前。`field_distilled` の [学習記録](../ocr/models/field_distilled/train.json) と [字形検査器](../ocr/models/field_distilled/pairs.json) に記録 |
+| 和文の既存モデルを追加学習 | 上の許可書体で描いた自作の項目名、架空の文字列、1文字と空欄の対。親は本書第9節の `h1_clean` のみ。既存の文字表と出力ヘッドを維持し、本文の画像特徴抽出器を学習。[和文モデルの記録](../ocr/models/line_paper_clean/transfer.json) で親と入力を照合 |
+| 和文を合成印字から独立学習 | [学習記録](../ocr/models/line_print_only/training.json)。対象字種はプロジェクトの既存の集合から選び、Unicode順に再構成した。ランダム初期化から既知の正解で学習し、自身の移動平均を使って蒸留。外部OCRの推定値、既存の認識重み、実画像の持ち込みはない。再印刷用の7書体と試験用1書体は [Google Fontsの固定版](https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl) から取得し、各OFL原文と共に [書体別の照合値](../ocr/field_distill/styles.lock.json) で検査する。[OFLのFAQ](https://openfontlicense.org/ofl-faq/) も参照 |
+| 合成学習の指定欄版 | [登録した2つの読取器と選択器](../ocr/field_audit/crop_only.lock.json) を使用。元の448組のOCR学習と、別に作成したT00〜05の候補選択の学習を分けた。新規の合成文字列、別の再印刷、ノイズの有無、紛らわしい1文字だけが異なる対を比較した。学習時・実行時とも、ページOCRの出力や実取引のデータは使わない |
+| 追加試験 | [再印刷](ocr_field_rescan.md) に合成印字の学習済みモデルと元の配列を利用。評価専用の新たな4書体は [固定したOFL原文と照合値](../ocr/field_rescan/proof_fonts.lock.json) により区別。[英数字の字形](ocr_field_lens.md) と [送り幅の比較](ocr_field_spacing.md) は上記の合成帳票448組、OFL書体30点と同一の生成紙面統計を使用。判別器はランダム初期化。鮮明な合成画像で学んだ自作の教師のみを使用 |
+| 確認と採点 | 既存の `commercial` または `commercial_int8` のページ出力はリスク予測用の特徴と比較対象。元の文字列は自作描画時の正解から取得。他社OCRによる新しい擬似正解、実取引文書、OS書体、診断用48枚は使用しない。押印の前段は無効 |
+
+商用条件の確認対象は今回追加した素材と使用した配布物。既存の商用向けページOCRとH1には第9節の来歴が引き継がれる。既存データの原典と生成モデルの事前学習素材の全権利を個別に確認したという意味はない。この処理は転記候補と確認箇所の提示用で、個人の権利や義務を決める自動判断には使わない。

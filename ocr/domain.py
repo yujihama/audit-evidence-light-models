@@ -27,7 +27,8 @@ def _merge(a, b):
 def _read(name):
     path = name if os.path.exists(name) else os.path.join(DIR, name + ".json")
     if not os.path.exists(path): raise FileNotFoundError(f"プロファイル {name!r} がありません(あるもの: {names()})")
-    return json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
 
 
 def names(): return sorted(os.path.splitext(f)[0] for f in os.listdir(DIR) if f.endswith(".json"))
@@ -41,9 +42,11 @@ def load(p=None):
     if chain[0].get("name") != "audit": chain.insert(0, _read("audit"))   # 書いていない項目は audit の値
     out = {}
     for c in chain: out = _merge(out, c)
-    # OCR_FULL_INT8=1: commercial の主認識を全段 INT8 版(read.models.main_int8)に切り替える(既定は切り替えない)。
+    # OCR_FULL_INT8=1: commercial の主認識・補完認識を全段 INT8 版(read.models.main_int8 / second_int8)に切り替える(既定は切り替えない)。
     m = out.get("read", {}).get("models") or {}
-    if os.environ.get("OCR_FULL_INT8") == "1" and out.get("name") == "commercial" and isinstance(m.get("main_int8"), str): m["main"] = m["main_int8"]
+    if os.environ.get("OCR_FULL_INT8") == "1" and out.get("name") == "commercial":
+        if isinstance(m.get("main_int8"), str): m["main"] = m["main_int8"]
+        if isinstance(m.get("second_int8"), str): m["second"] = m["second_int8"]
     out.pop("base", None); out["_full"] = True; return out
 
 

@@ -16,3 +16,4 @@ ocr/fast/
 rust/target/
 *.exe
 *.dll
+output/

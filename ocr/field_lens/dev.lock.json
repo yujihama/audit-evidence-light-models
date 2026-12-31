@@ -1,0 +1,22 @@
+{
+  "drill": {
+    "manifest": "150c1b91274e34fae36666ee6edc4ca408b91e7ca2e0180558bbe98c75717ed3",
+    "truth": "830f158638f1002c5222b6693fb2ff76703ff51b723f199e525a3b1a14544e14",
+    "fields": 9500
+  },
+  "formatdev": {
+    "manifest": "b3b13a4e7c297965bd4e3c1072a96a50e604c32c575bdf814c465187626acd52",
+    "truth": "8c7348c51938afc57b49f7927a0acb3afecf7047220bcfe2620b3277dc4145a7",
+    "fields": 3040
+  },
+  "shapedev": {
+    "manifest": "864cb317d7a88b21fe2e643b7f7cb90c84639c88ca2c4a6c3130f4e8233ee086",
+    "truth": "e350a1a4b0f9cc9e2d60b2e6c46809f4babe51a1d5c2ecc2912b2672e59fe112",
+    "fields": 9120
+  },
+  "punctdev": {
+    "manifest": "4cef244b3290642d9b49ac5fd9230a989dec236939aed120b480e0eace954eb7",
+    "truth": "14a2d954ba201daaefe41ac537f57272a4fa2a92b37080c4e61ed10349b869ea",
+    "fields": 4560
+  }
+}

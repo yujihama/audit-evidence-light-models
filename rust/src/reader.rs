@@ -1981,9 +1981,15 @@ impl CodeSpecialist {
                 if has_alpha && has_dig_sep {
                     let probs: Vec<f32> = (a..b).map(|p| chars_t[p].2).collect();
                     let min_p = probs.iter().copied().fold(f32::INFINITY, f32::min);
-                    let has_homo = sub.iter().any(|&c| matches!(c, '0' | 'O' | 'o' | '1' | 'I' | 'l'))
-                        && sub.iter().any(|&c| c == '-' || c == '_');
-                    if min_p < self.conf_th || has_homo {
+                    let is_homo_c = |c: char| {
+                        matches!(
+                            c,
+                            '0' | 'O' | 'o' | '1' | 'I' | 'l' | '|' | 'v' | 'y' | 'B' | '8' | 'S' | '5' | 'Z' | '2' | 'G' | '6'
+                        )
+                    };
+                    let need_sub = min_p < 0.90
+                        || sub.iter().copied().zip(probs.iter().copied()).any(|(ch, pr)| is_homo_c(ch) && pr < 0.985);
+                    if need_sub {
                         let px0 = if a > 0 {
                             let ca = (0.5 * (chars_t[a - 1].1 + chars_t[a].0) as f32 * scale).round() as isize;
                             let la = (ca - 9).max(0) as usize;
@@ -2132,10 +2138,15 @@ pub struct CTCRescorer {
     pub alpha: f32,
     pub prob_th: f32,
     pub second_prob_th: f32,
+    pub ctc_temp: f32,
+    pub max_cal_gap: f32,
 }
 
 impl CTCRescorer {
-    pub fn load(sess: Arc<Session>, chars_path: &Path, rchars: Vec<char>, alpha: f32) -> Result<Self, String> {
+    pub fn load(sess: Arc<Session>, chars_path: &Path, rchars: Vec<char>, alpha: f32, ctc_temp: f32) -> Result<Self, String> {
+        if !alpha.is_finite() || !ctc_temp.is_finite() || ctc_temp <= 0.0 {
+            return Err("Invalid CTC rescore configuration".into());
+        }
         let s = std::fs::read_to_string(chars_path)
             .map_err(|e| format!("Failed reading {}: {e}", chars_path.display()))?;
         let chars: Vec<char> = s.trim_end_matches('\n').chars().collect();
@@ -2153,11 +2164,15 @@ impl CTCRescorer {
             alpha,
             prob_th: 0.96,
             second_prob_th: 0.015,
+            ctc_temp,
+            max_cal_gap: 1.20,
         })
     }
 
     pub fn rescore_lines(&self, texts: &[String], topks: &[Option<Vec<TopKItem>>]) -> Result<Vec<String>, String> {
         let mut cands: Vec<(usize, Vec<char>, Vec<(usize, &TopKItem)>)> = Vec::new();
+        let inv_t = 1.0f32 / self.ctc_temp.max(1e-3);
+        let raw_gap_lim = self.max_cal_gap * self.ctc_temp;
         for (idx, (txt, tk_opt)) in texts.iter().zip(topks.iter()).enumerate() {
             let tk = match tk_opt {
                 Some(t) => t,
@@ -2176,15 +2191,20 @@ impl CTCRescorer {
                 if item.p1 >= self.prob_th || item.ids.len() < 2 {
                     continue;
                 }
-                if item.logps[1].exp() < self.second_prob_th {
-                    continue;
-                }
                 let c0 = self.rchars.get(item.ids[0] - 1).copied().unwrap_or('\0');
-                let c1 = self.rchars.get(item.ids[1] - 1).copied().unwrap_or('\0');
-                if c0.is_ascii_digit() || c1.is_ascii_digit() {
+                if c0.is_ascii() || is_protected_num_sec(c0) || !self.c2i.contains_key(&c0) {
                     continue;
                 }
-                if self.c2i.contains_key(&c0) && self.c2i.contains_key(&c1) {
+                let lp0 = item.logps[0];
+                let lp1 = item.logps[1];
+                if (lp0 - lp1) > raw_gap_lim || lp1.exp() < self.second_prob_th {
+                    continue;
+                }
+                let c1 = self.rchars.get(item.ids[1] - 1).copied().unwrap_or('\0');
+                if is_labial_pair(c0, c1) && item.p1 >= 0.55 {
+                    continue;
+                }
+                if !c1.is_ascii() && !is_protected_num_sec(c1) && self.c2i.contains_key(&c1) {
                     unc.push((p, item));
                 }
             }
@@ -2248,19 +2268,22 @@ impl CTCRescorer {
                         None => continue,
                     };
                     let v_c0 = v[lm_c0];
-                    let c0_sc = item.logps[0] + self.alpha * (v_c0 - lse);
+                    let lp0_ctc = item.logps[0];
+                    let c0_sc = lp0_ctc * inv_t + self.alpha * (v_c0 - lse);
                     let mut best_sc = c0_sc;
                     let mut best_ch = c0_ch;
                     let mut best_v = v_c0;
-                    let lp0_ctc = item.logps[0];
                     for (&ci, &lp_ctc) in item.ids.iter().zip(item.logps.iter()) {
-                        if lp_ctc < lp0_ctc - 1.20 {
+                        if (lp0_ctc - lp_ctc) > raw_gap_lim {
                             continue;
                         }
                         if let Some(&ch) = self.rchars.get(ci - 1) {
+                            if ch.is_ascii() || is_protected_num_sec(ch) {
+                                continue;
+                            }
                             if let Some(&lm_id) = self.c2i.get(&ch) {
                                 let vv = v[lm_id];
-                                let sc = lp_ctc + self.alpha * (vv - lse);
+                                let sc = lp_ctc * inv_t + self.alpha * (vv - lse);
                                 if sc > best_sc {
                                     best_sc = sc;
                                     best_ch = ch;
@@ -2313,6 +2336,18 @@ fn is_labial_pair(a: char, b: char) -> bool {
     )
 }
 
+fn is_protected_num_sec(c: char) -> bool {
+    c.is_ascii_digit() || ('①'..='⑳').contains(&c)
+}
+
+fn is_safe_punct_sec(c: char) -> bool {
+    ":/()・,.- 、。，．「」『』【】（）［］・：；〜~".contains(c)
+}
+
+fn is_comp_ext_sec(c: char) -> bool {
+    "㈱㈲㈳㈴㈵㈶㈹㈻㈼㈽㍾㍽㍼㍻㋿⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿錢鐵“”《》〈〉『』〔〕±×÷§¶".contains(c)
+}
+
 pub fn want_fp32_second(
     txt: &str,
     cf: f32,
@@ -2323,13 +2358,11 @@ pub fn want_fp32_second(
     if txt.is_empty() {
         return mc < skip_th;
     }
+    if txt.contains('□') {
+        return true;
+    }
     let chs: Vec<char> = txt.chars().collect();
     let n_ch = chs.len();
-    if (txt.is_ascii() && n_ch >= 20)
-        || (n_ch >= 24 && chs.iter().filter(|c| c.is_ascii()).count() * 100 >= 88 * n_ch)
-    {
-        return false;
-    }
     if cf >= 0.88
         && mc >= 0.55
         && chs
@@ -2338,54 +2371,46 @@ pub fn want_fp32_second(
     {
         return false;
     }
+    if (txt.is_ascii() && n_ch >= 16)
+        || (n_ch >= 24 && chs.iter().filter(|c| c.is_ascii()).count() * 100 >= 88 * n_ch)
+    {
+        return cf < 0.88 || mc < 0.70;
+    }
+    let base_th = if n_ch <= 18 || cf < 0.94 { 0.85 } else { 0.78 };
+    let eff_th = skip_th.max(base_th);
     let has_labial = chs.iter().copied().any(is_labial_diacritic);
     let has_upper = chs.iter().any(|c| c.is_ascii_uppercase());
     let has_mix_upper = n_ch <= 36 && chs.iter().any(|c| !c.is_ascii()) && has_upper;
     let ps_opt = raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, n_ch));
-    if mc < skip_th {
-        if cf < 0.84 {
-            return true;
-        }
-        if mc < 0.84 && cf <= 0.975 && (1.0 - mc) >= 0.018 * (n_ch as f32) {
-            if let Some(ref ps) = ps_opt {
-                if cf >= 0.91
-                    && !has_labial
-                    && !has_upper
-                    && chs.iter().filter(|&&c| c == '(').count() == chs.iter().filter(|&&c| c == ')').count()
-                    && chs.iter().filter(|&&c| c == '【').count() == chs.iter().filter(|&&c| c == '】').count()
-                    && chs.iter().filter(|&&c| c == '「').count() == chs.iter().filter(|&&c| c == '」').count()
-                    && chs
-                        .iter()
-                        .zip(ps.iter())
-                        .all(|(&c, &p)| p >= 0.84 || ":/()・,.- ".contains(c) || (c.is_ascii_digit() && p >= 0.55))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-    } else if mc >= 0.995 {
-        return false;
+    if cf < 0.88 {
+        return true;
     }
-    if !has_labial && !has_mix_upper {
-        return mc < skip_th && n_ch <= 36 && has_upper;
+    if mc < eff_th {
+        let only_safe_low = ps_opt.as_ref().is_some_and(|ps| {
+            cf >= 0.91
+                && chs.iter().filter(|&&c| c == '(').count() == chs.iter().filter(|&&c| c == ')').count()
+                && chs.iter().filter(|&&c| c == '【').count() == chs.iter().filter(|&&c| c == '】').count()
+                && chs.iter().filter(|&&c| c == '「').count() == chs.iter().filter(|&&c| c == '」').count()
+                && chs
+                    .iter()
+                    .zip(ps.iter())
+                    .all(|(&c, &p)| p >= eff_th || is_safe_punct_sec(c) || (is_protected_num_sec(c) && p >= 0.55))
+        });
+        if !only_safe_low {
+            return true;
+        }
+    }
+    if mc >= 0.995 {
+        return false;
     }
     if has_labial {
         let Some(ref ps) = ps_opt else {
             return true;
         };
-        let non_lab_min = chs
+        if chs
             .iter()
             .zip(ps.iter())
-            .filter(|(&c, _)| !is_labial_diacritic(c))
-            .map(|(_, &p)| p)
-            .fold(1.0f32, f32::min);
-        let non_lab_ok = n_ch <= 40 || non_lab_min >= 0.65;
-        if non_lab_ok
-            && chs
-                .iter()
-                .zip(ps.iter())
-                .any(|(&c, &p)| is_labial_diacritic(c) && p < 0.988)
+            .any(|(&c, &p)| is_labial_diacritic(c) && p < 0.72)
         {
             return true;
         }
@@ -2460,6 +2485,217 @@ pub(crate) fn decoded_char_probs(raw_ids: &[usize], raw_probs: &[f32], n_chars: 
     if out.len() == n_chars { Some(out) } else { None }
 }
 
+fn collect_matching_blocks(a: &[char], b: &[char], alo: usize, ahi: usize, blo: usize, bhi: usize, out: &mut Vec<(usize, usize, usize)>) {
+    let mut best_i = alo;
+    let mut best_j = blo;
+    let mut best_len = 0usize;
+    for i in alo..ahi {
+        for j in blo..bhi {
+            if a[i] == b[j] {
+                let mut k = 1usize;
+                while i + k < ahi && j + k < bhi && a[i + k] == b[j + k] {
+                    k += 1;
+                }
+                if k > best_len {
+                    best_i = i;
+                    best_j = j;
+                    best_len = k;
+                }
+            }
+        }
+    }
+    if best_len > 0 {
+        if alo < best_i && blo < best_j {
+            collect_matching_blocks(a, b, alo, best_i, blo, best_j, out);
+        }
+        out.push((best_i, best_j, best_len));
+        if best_i + best_len < ahi && best_j + best_len < bhi {
+            collect_matching_blocks(a, b, best_i + best_len, ahi, best_j + best_len, bhi, out);
+        }
+    }
+}
+
+fn seq_opcodes(a: &[char], b: &[char]) -> Vec<(bool, usize, usize, usize, usize)> {
+    let mut blocks = Vec::new();
+    collect_matching_blocks(a, b, 0, a.len(), 0, b.len(), &mut blocks);
+    blocks.push((a.len(), b.len(), 0));
+    let mut ops = Vec::new();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    for (ai, bj, sz) in blocks {
+        if i < ai || j < bj {
+            ops.push((false, i, ai, j, bj));
+        }
+        if sz > 0 {
+            ops.push((true, ai, ai + sz, bj, bj + sz));
+        }
+        i = ai + sz;
+        j = bj + sz;
+    }
+    ops
+}
+
+pub fn arbitrate_fp32_second(
+    rd_txt: &str,
+    cf_main: f32,
+    mc_main: f32,
+    raw_main: Option<(&[usize], &[f32])>,
+    sec_txt: &str,
+    cf_sec: f32,
+    mc_sec: f32,
+    raw_sec: Option<(&[usize], &[f32])>,
+) -> Option<(String, f32, f32, bool)> {
+    if sec_txt.is_empty() || sec_txt == rd_txt {
+        return None;
+    }
+    if sec_txt.contains('□') && !rd_txt.contains('□') {
+        return None;
+    }
+    let c_main: Vec<char> = rd_txt.chars().collect();
+    let c_sec: Vec<char> = sec_txt.chars().collect();
+    let ps_m_opt = raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, c_main.len()));
+    let ps_s_opt = raw_sec.and_then(|(ids, prs)| decoded_char_probs(ids, prs, c_sec.len()));
+
+    if is_single_i_insertion(&c_main, &c_sec) && cf_sec >= 0.90 && cf_sec >= cf_main - 0.028 {
+        return Some((sec_txt.to_string(), cf_sec, mc_sec, true));
+    }
+
+    if cf_main < 0.84 && cf_sec >= 0.90 && cf_sec >= cf_main + 0.07 && c_sec.len().abs_diff(c_main.len()) <= 2 {
+        if c_sec.len() == c_main.len() {
+            if let Some(ref ps_m) = ps_m_opt {
+                let clobbers_num = c_main
+                    .iter()
+                    .zip(c_sec.iter())
+                    .enumerate()
+                    .any(|(i, (&a, &b))| a != b && (is_protected_num_sec(a) || is_protected_num_sec(b)) && ps_m[i] >= 0.55);
+                if !clobbers_num {
+                    return Some((sec_txt.to_string(), cf_sec, mc_sec, true));
+                }
+            }
+        } else if !c_main.iter().copied().any(is_protected_num_sec) {
+            return Some((sec_txt.to_string(), cf_sec, mc_sec, true));
+        }
+    }
+
+    let (Some(ps_m), Some(ps_s)) = (ps_m_opt, ps_s_opt) else {
+        if c_sec.len() == c_main.len() {
+            let diff_idx: Vec<(usize, char, char)> = c_main
+                .iter()
+                .copied()
+                .zip(c_sec.iter().copied())
+                .enumerate()
+                .filter_map(|(idx, (a, b))| if a != b { Some((idx, a, b)) } else { None })
+                .collect();
+            if diff_idx.len() == 1 && mc_main < 0.84 && cf_sec >= 0.92 && cf_sec >= cf_main + 0.025 && mc_sec >= mc_main + 0.15 {
+                let (_, a_ch, b_ch) = diff_idx[0];
+                if !(is_protected_num_sec(a_ch) || is_protected_num_sec(b_ch)) || mc_main < 0.55 {
+                    return Some((sec_txt.to_string(), cf_sec, mc_sec, true));
+                }
+            }
+        }
+        return None;
+    };
+
+    let ops = seq_opcodes(&c_main, &c_sec);
+    let eq_chars: usize = ops.iter().filter(|o| o.0).map(|o| o.2 - o.1).sum();
+    let max_len = c_main.len().max(c_sec.len()).max(1);
+    if max_len >= 4 && (eq_chars as f32) / (max_len as f32) < 0.62 {
+        return None;
+    }
+    if max_len < 4 && cf_sec < 0.94 {
+        return None;
+    }
+
+    let mut out_chars: Vec<char> = Vec::with_capacity(max_len);
+    let mut out_probs: Vec<f32> = Vec::with_capacity(max_len);
+    let mut changed = false;
+
+    for (is_eq, i1, i2, j1, j2) in ops {
+        if is_eq {
+            out_chars.extend_from_slice(&c_main[i1..i2]);
+            out_probs.extend_from_slice(&ps_m[i1..i2]);
+            continue;
+        }
+        let a_sp = &c_main[i1..i2];
+        let b_sp = &c_sec[j1..j2];
+        let la = i2 - i1;
+        let lb = j2 - j1;
+        let mut take_sec = false;
+
+        if !b_sp.contains(&'□') && la.max(lb) <= 4 && la.abs_diff(lb) <= 1 {
+            let has_num = a_sp.iter().copied().any(is_protected_num_sec) || b_sp.iter().copied().any(is_protected_num_sec);
+            let m_min = if la > 0 {
+                ps_m[i1..i2].iter().copied().fold(1.0f32, f32::min)
+            } else {
+                let lo = i1.saturating_sub(1);
+                let hi = (i1 + 1).min(ps_m.len());
+                if lo < hi {
+                    ps_m[lo..hi].iter().copied().fold(1.0f32, f32::min)
+                } else {
+                    mc_main
+                }
+            };
+            let m_mean = if la > 0 { ps_m[i1..i2].iter().sum::<f32>() / (la as f32) } else { m_min };
+            let s_min = if lb > 0 { ps_s[j1..j2].iter().copied().fold(1.0f32, f32::min) } else { 1.0 };
+            let s_mean = if lb > 0 { ps_s[j1..j2].iter().sum::<f32>() / (lb as f32) } else { 0.0 };
+
+            if la > 0 && lb == 0 {
+                if la == 1 && !has_num && m_min < 0.42 && cf_sec >= cf_main + 0.02 {
+                    take_sec = true;
+                }
+            } else if la == 0 && lb == 1 {
+                if !has_num && s_min >= 0.94 && cf_sec >= cf_main + 0.02 && (m_min < 0.86 || i1 == 0) {
+                    take_sec = true;
+                }
+            } else if la > 0 && lb > 0 {
+                if a_sp.contains(&'□') {
+                    if s_min >= 0.80 {
+                        take_sec = true;
+                    }
+                } else if !has_num && b_sp.iter().copied().any(is_comp_ext_sec) {
+                    if m_min < 0.94 && s_min >= 0.84 {
+                        take_sec = true;
+                    }
+                } else if has_num {
+                    if m_min < 0.55 && s_min >= 0.93 && s_min >= m_min + 0.20 {
+                        take_sec = true;
+                    }
+                } else if la == lb && a_sp.iter().copied().zip(b_sp.iter().copied()).all(|(x, y)| is_labial_pair(x, y)) {
+                    if m_min < 0.65 && s_min >= 0.95 && s_min >= m_min + 0.20 {
+                        take_sec = true;
+                    }
+                } else if (m_min < 0.85 && s_min >= 0.91 && s_min >= m_min + 0.08)
+                    || (la == 2 && lb == 2 && m_min < 0.97 && s_min >= 0.985 && s_mean >= m_mean + 0.015 && cf_sec >= cf_main + 0.025)
+                {
+                    take_sec = true;
+                }
+            }
+        }
+
+        if take_sec {
+            out_chars.extend_from_slice(b_sp);
+            out_probs.extend_from_slice(&ps_s[j1..j2]);
+            changed = true;
+        } else {
+            out_chars.extend_from_slice(a_sp);
+            out_probs.extend_from_slice(&ps_m[i1..i2]);
+        }
+    }
+
+    if !changed || out_chars.is_empty() {
+        return None;
+    }
+    let merged: String = out_chars.into_iter().collect();
+    if merged == rd_txt {
+        return None;
+    }
+    let new_cf = out_probs.iter().sum::<f32>() / (out_probs.len().max(1) as f32);
+    let new_mc = out_probs.iter().copied().fold(1.0f32, f32::min);
+    let used_full_sec = merged == sec_txt;
+    Some((merged, new_cf, new_mc, used_full_sec))
+}
+
+#[allow(dead_code)]
 pub fn accept_fp32_second(
     rd_txt: &str,
     cf_main: f32,
@@ -2469,62 +2705,8 @@ pub fn accept_fp32_second(
     mc_sec: f32,
     raw_main: Option<(&[usize], &[f32])>,
 ) -> bool {
-    if sec_txt.is_empty() || sec_txt == rd_txt {
-        return false;
-    }
-    if sec_txt.contains('□') && !rd_txt.contains('□') {
-        return false;
-    }
-    let c_main: Vec<char> = rd_txt.chars().collect();
-    let c_sec: Vec<char> = sec_txt.chars().collect();
-    let char_ps = if c_sec.len() == c_main.len() {
-        raw_main.and_then(|(ids, prs)| decoded_char_probs(ids, prs, c_main.len()))
-    } else {
-        None
-    };
-    if cf_main < 0.84 && cf_sec >= 0.90 && cf_sec >= cf_main + 0.08 && c_sec.len().abs_diff(c_main.len()) <= 1 {
-        if c_sec.len() == c_main.len() {
-            let diff_pos: Vec<usize> = (0..c_main.len()).filter(|&i| c_main[i] != c_sec[i]).collect();
-            if diff_pos.len() == 1 && !is_labial_pair(c_main[diff_pos[0]], c_sec[diff_pos[0]]) {
-                if let Some(ref ps) = char_ps {
-                    if ps[diff_pos[0]] >= 0.84 {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-    if c_sec.len() == c_main.len() {
-        let diff_idx: Vec<(usize, char, char)> = c_main
-            .iter()
-            .copied()
-            .zip(c_sec.iter().copied())
-            .enumerate()
-            .filter_map(|(idx, (a, b))| if a != b { Some((idx, a, b)) } else { None })
-            .collect();
-        if !diff_idx.is_empty() && diff_idx.iter().all(|&(_, a, b)| is_labial_pair(a, b)) {
-            if cf_sec >= 0.92 && (cf_sec >= cf_main - 0.025 || mc_sec >= mc_main + 0.02) {
-                return true;
-            }
-        }
-        if diff_idx.len() == 1
-            && mc_main < 0.84
-            && cf_sec >= 0.92
-            && cf_sec >= cf_main + 0.025
-            && mc_sec >= mc_main + 0.15
-        {
-            let (pos0, a_ch, b_ch) = diff_idx[0];
-            let p_pos = char_ps.as_ref().map_or(mc_main, |ps| ps[pos0]);
-            if p_pos < 0.84 && (!(a_ch.is_ascii_digit() || b_ch.is_ascii_digit()) || p_pos < 0.55) {
-                return true;
-            }
-        }
-    }
-    if is_single_i_insertion(&c_main, &c_sec) && cf_sec >= 0.90 && cf_sec >= cf_main - 0.028 {
-        return true;
-    }
-    false
+    arbitrate_fp32_second(rd_txt, cf_main, mc_main, raw_main, sec_txt, cf_sec, mc_sec, None)
+        .map_or(false, |(_, _, _, full)| full)
 }
 
 #[cfg(test)]
@@ -2643,5 +2825,43 @@ mod tests {
             }
             _ => panic!("Expected standalone high-conf 'A' to be preserved"),
         }
+    }
+
+    #[test]
+    fn test_arbitrate_fp32_second_span_merge_and_num_protection() {
+        // Multi-span degraded line: comp_clean fixes two uncertain spans while keeping main's high-conf span
+        let main_txt = "適格護求書とはえを配齟する";
+        let sec_txt = "適格請求書とはぇを記載する";
+        // 13 chars -> 13 isolated token frames (9/13 = 0.69 >= 0.62 anchor agreement)
+        let ids: Vec<usize> = vec![1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0, 11, 0, 12, 0, 13];
+        let p_main: Vec<f32> = vec![
+            0.99, 0.99, 0.99, 0.99, 0.62, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99,
+            0.53, 0.99, 0.41, 0.99, 0.99, 0.99, 0.99,
+        ];
+        let p_sec: Vec<f32> = vec![
+            0.99, 0.99, 0.99, 0.99, 0.97, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.61, 0.99, 0.99, 0.99,
+            0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99,
+        ];
+        let arb = arbitrate_fp32_second(
+            main_txt,
+            0.85,
+            0.41,
+            Some((&ids, &p_main)),
+            sec_txt,
+            0.95,
+            0.61,
+            Some((&ids, &p_sec)),
+        )
+        .expect("expected localized span merge");
+        assert_eq!(arb.0, "適格請求書とはえを記載する");
+        assert!(!arb.3);
+
+        // Protected circled number / digit with main prob >= 0.55 must NOT be overwritten
+        let m_num = "⑩外部証憑";
+        let s_num = "①外部証憑";
+        let ids5: Vec<usize> = vec![1, 0, 2, 0, 3, 0, 4, 0, 5];
+        let pm5: Vec<f32> = vec![0.68, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99];
+        let ps5: Vec<f32> = vec![0.98, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99, 0.99];
+        assert!(arbitrate_fp32_second(m_num, 0.93, 0.68, Some((&ids5, &pm5)), s_num, 0.99, 0.98, Some((&ids5, &ps5))).is_none());
     }
 }

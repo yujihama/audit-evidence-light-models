@@ -1,0 +1,24 @@
+{
+  "student": {
+    "chars.txt": "5bc71f64e6c83ba8910bbce81cb03f194163b1583e395cb3a65d3f68a911ad62",
+    "line_body.onnx": "4f777d40bbae67fb214d91483f25ef48ba2ea898654e7dfbdebd830ba7609d47",
+    "line_head.npz": "97b6ec9d76299f8943f8a1162a908fbc2a1f6afa3c4ec206609c624ad641e29a",
+    "transfer.json": "0ab8f4450fb61cf872eb3a7e9d2c2e30c5fadc81471c4d11376e8e86f32e4501"
+  },
+  "parent": {
+    "chars.txt": "5bc71f64e6c83ba8910bbce81cb03f194163b1583e395cb3a65d3f68a911ad62",
+    "line_body.onnx": "ac7630ef6a4f460fc680b2bf073d886f2a646fb7047510a90fbac2ecc78b5f05",
+    "line_head.npz": "97b6ec9d76299f8943f8a1162a908fbc2a1f6afa3c4ec206609c624ad641e29a"
+  },
+  "training": "ec99bb9ad7f3680503d05b7a534c7dc8bb604d943224e9e7f5bf1e28e739c274",
+  "components": [],
+  "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+  "scans": {
+    "scans": "219868ef37a5f170bf0124e3a66c910fa3026799e7cb4476cf7e4888395a19a8",
+    "flat": "a9096dd098c02332373d1350918a504b03719d187697c8e855e2043a95753b17"
+  },
+  "extra": "607885ca944ed697333695cfc3c14f342d6686040ed07fc9d56806b6b6456e36",
+  "context": "1d59b4e316d4a98ec3ed89aa413f0679248c215ad631e22d1f13a5cc9314f441",
+  "press": "36c41e90e3c81cdc939916ac7fcaa9ccaf504bee408e5528200ef5b30fc0f0a4",
+  "singles": "6a111a05a1e72c46db5d55a1688e683943293d960950a71d8e4bf315d9dcd5fb"
+}

@@ -2,6 +2,7 @@
 import collections, itertools, json, os, sys, threading, time
 import multiprocessing as mp
 from concurrent.futures import Future
+from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
 
@@ -25,7 +26,7 @@ def _detect_cgroup_cpu_quota():
     # cgroup v2 (/sys/fs/cgroup/cpu.max) and cgroup v1 (cpu.cfs_quota_us / cpu.cfs_period_us)
     try:
         if os.path.exists("/sys/fs/cgroup/cpu.max"):
-            parts = open("/sys/fs/cgroup/cpu.max", encoding="utf-8").read().strip().split()
+            parts = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8").strip().split()
             if len(parts) >= 2 and parts[0] != "max":
                 q, p = int(parts[0]), int(parts[1])
                 if q > 0 and p > 0:
@@ -35,8 +36,8 @@ def _detect_cgroup_cpu_quota():
     try:
         qf, pf = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"
         if os.path.exists(qf) and os.path.exists(pf):
-            q = int(open(qf, encoding="utf-8").read().strip())
-            p = int(open(pf, encoding="utf-8").read().strip())
+            q = int(Path(qf).read_text(encoding="utf-8").strip())
+            p = int(Path(pf).read_text(encoding="utf-8").strip())
             if q > 0 and p > 0:
                 return max(1, (q + p - 1) // p)
     except Exception:
@@ -107,8 +108,8 @@ def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None,
             pf = os.path.join(tdir, "physical_package_id")
             try:
                 if os.path.exists(cf):
-                    core_id = int(open(cf, encoding="utf-8").read().strip())
-                    pkg_id = int(open(pf, encoding="utf-8").read().strip()) if os.path.exists(pf) else 0
+                    core_id = int(Path(cf).read_text(encoding="utf-8").strip())
+                    pkg_id = int(Path(pf).read_text(encoding="utf-8").strip()) if os.path.exists(pf) else 0
                     pairs.add((pkg_id, core_id))
             except Exception:
                 pass
@@ -116,7 +117,7 @@ def detect_cpu_topology(sysfs_root="/sys/devices/system/cpu", allowed_cpus=None,
                 sf = os.path.join(tdir, "thread_siblings_list")
                 try:
                     if os.path.exists(sf):
-                        sibs = _parse_cpu_list(open(sf, encoding="utf-8").read())
+                        sibs = _parse_cpu_list(Path(sf).read_text(encoding="utf-8"))
                         if len(sibs) >= 2:
                             sib_deg = len(sibs)
                 except Exception:
@@ -147,7 +148,7 @@ def build(profile=None, lite="", seal=False, threads=1, reroute=True):
     if not reroute:
         L = f"models/g3f_clean_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_clean_lite_{lite}") else "models/g4_clean/line_body.onnx"
         pn = domain.load(profile).get("name", "")
-        ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=("models/g1_clean/line_body.onnx" if (not lite and pn == "commercial") else None), second_skip=0.72, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
+        ocr = OcrPlus(L, "models/d4_clean/det.onnx", "models/c2_clean/check.onnx", threads=threads, recover=True, second=("models/comp_clean/line_body.onnx" if (not lite and pn in ("commercial", "commercial_int8")) else None), second_skip=0.72, route=None, read_threads=max(1, threads // 2), par=many, batch_par=many, profile=pr)
         return ocr, (SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=threads, profile=profile) if seal else None)
     L = f"models/g3f_lite_{lite}/line_body.onnx" if lite and os.path.exists(f"models/g3f_lite_{lite}") else "models/g3f_sp/line_body.onnx"; L2 = f"models/g1_lite_{lite}/line_body.onnx" if lite else "models/g1_sp/line_body.onnx"
     ocr = OcrPlus(L, "models/d4/det.onnx", "models/c2/check.onnx", threads=threads, second=L2, route=("models/v3/ver.onnx", "models/h1_sp/line_body.onnx"), read_threads=max(1, threads // 2), par=many, batch_par=many, route_skip=0.99, profile=pr)
@@ -440,6 +441,11 @@ def run_ocr_and_tables(img, ocrp, tf=None, sealp=None, do_seal=True, do_table=Tr
         if use_persp_seal and info.get("seals"):
             for s_item in info["seals"]:
                 s_item["box"] = map_box_view(s_item["box"], p_only)
+    # Only the field audit can restore a local cell from an archived spanning
+    # detection. Keep normal page and demo output independent of this policy.
+    if do_table and getattr(ocrp, "capture_evidence", False):
+        from field_audit.evidence import reconcile_lines
+        lines = reconcile_lines(lines, side)
     if info.get("icons") and lines:
         from checks import _filter_line_overlap_icons
         info["icons"] = _filter_line_overlap_icons(info["icons"], lines)
@@ -456,11 +462,11 @@ def demo_models_dict(ocrp, sealp, do_seal=True, do_table=False, table_model="mod
     return d
 
 
-def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers, do_seal=True, do_table=False):
+def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, workers, do_seal=True, do_table=False, table_model="models/t2/t2.onnx"):
     import cv2
     side, up = info.get("side", False), info.get("up", False)
     seals = info.get("seals", []); t_seal = info.get("t_seal", 0.0)
-    ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "向き・行確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れ補完": ocrp.t[4]}
+    ms = {"行の検出": ocrp.t[0], "切り抜き": ocrp.t[1], "向き・行確認": ocrp.t[2], "読み取り": ocrp.t[3], "抽出漏れ補完": ocrp.t[4], "補完・コード": ocrp.t[5], "文脈・字形検証": ocrp.t[6]}
     rot_k = (1 if side else 0) + (2 if up else 0)
     if rot_k == 0 or not lines:
         lines = reading_order(lines)
@@ -476,7 +482,7 @@ def build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp
         "tables": tables, "table_info": tinfo, "w": img.shape[1], "h": img.shape[0], "lines": lines,
         "icons": info.get("icons", []),
         "side": side, "up": up, "profile": req, "route": {"picked": req, "mode": mode},
-        "models_used": demo_models_dict(ocrp, sealp, do_seal=do_seal, do_table=do_table), "workers": workers,
+        "models_used": demo_models_dict(ocrp, sealp, do_seal=do_seal, do_table=do_table, table_model=table_model), "workers": workers,
         "seals": [{"box": o["box"], "score": o["score"], "level": o["level"], "p_seal": o.get("p_seal"), "sure": o.get("sure"),
                    "crop": png64(cv2.resize(o["crop"], (128, 128), interpolation=cv2.INTER_AREA)), "clean": png64(o["clean"])} for o in seals],
         "ms": {"OCR 合計": round(t_ocr * 1000), **{k: round(v * 1000) for k, v in ms.items()}, "押印 合計": round(t_seal * 1000), "表の構造": round(t_tab * 1000)},
@@ -490,8 +496,8 @@ def _demo_worker(qi, qo, qr):
         from checks import OcrPlus, SealPlus
         pipes = {
             pn: OcrPlus("models/g4_clean/line_body.onnx", "models/d4_clean/det.onnx", "models/c2_clean/check.onnx",
-                        threads=1, recover=True, second=("models/g1_clean/line_body.onnx" if pn == "commercial" else None), second_skip=0.72, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
-            for pn in ("commercial", "commercial_lite", "commercial_lite_int8")
+                        threads=1, recover=True, second=("models/comp_clean/line_body.onnx" if pn in ("commercial", "commercial_int8") else None), second_skip=0.72, route=None, read_threads=1, par=False, batch_par=False, profile=domain.load(pn))
+            for pn in ("commercial", "commercial_int8", "commercial_lite", "commercial_lite_int8")
         }
         sealp = SealPlus("models/s1v4/s1.onnx", "models/s1v4/s2.onnx", ["models/s3_clean/s3.onnx", "models/s3_clean_s1/s3.onnx", "models/s3_clean_border/s3.onnx"], threads=1, profile=domain.use_match("commercial"))
         tf = None
@@ -507,7 +513,7 @@ def _demo_worker(qi, qo, qr):
         job = qi.get()
         if job is None:
             break
-        k, img_bytes, req, mode, wtag, ocr_only, do_seal, do_table = job
+        k, img_bytes, req, mode, wtag, ocr_only, do_seal, do_table, assist_ref, auto_apply = job
         try:
             img = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
             if img is None:
@@ -527,7 +533,11 @@ def _demo_worker(qi, qo, qr):
                 lines, info, tables, tinfo, t_ocr, t_tab = run_ocr_and_tables(
                     img, ocrp, tf=tf if use_tab else None, sealp=sealp, do_seal=bool(do_seal), do_table=use_tab
                 )
-                qo.put((k, build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, wtag, do_seal=bool(do_seal), do_table=use_tab), None))
+                result = build_demo_result(img, lines, info, tables, tinfo, t_ocr, t_tab, ocrp, sealp, req, mode, wtag, do_seal=bool(do_seal), do_table=use_tab)
+                if assist_ref:
+                    from demo_assist import attach
+                    attach(result, img, assist_ref, dropped=info.get("dropped", ()), threads=1, auto_apply=auto_apply)
+                qo.put((k, result, None))
         except Exception as e:
             qo.put((k, None, repr(e)))
 
@@ -583,7 +593,7 @@ class DemoPool:
                 raise RuntimeError("読み取りのプロセスを始められませんでした: " + errs[0])
             return len(self.ps)
 
-    def run_bounded(self, items, workers, req="commercial", mode="fixed", ocr_only=False, do_seal=True, do_table=True):
+    def run_bounded(self, items, workers, req="commercial", mode="fixed", ocr_only=False, do_seal=True, do_table=True, assist_refs=None, auto_apply=True):
         import concurrent.futures as cf
         w = max(1, min(int(workers), self.max_workers))
         self.ensure(w)
@@ -595,7 +605,8 @@ class DemoPool:
             f = Future(); k = next(self.k)
             with self.lock:
                 self.fut[k] = f
-            self.qi.put((k, b, req, mode, w, ocr_only, bool(do_seal), bool(do_table)))
+            ref = assist_refs[idx] if assist_refs else None
+            self.qi.put((k, b, req, mode, w, ocr_only, bool(do_seal), bool(do_table), ref, auto_apply))
             inflight[f] = idx
 
         for _ in range(w):

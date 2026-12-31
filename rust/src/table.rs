@@ -3639,6 +3639,8 @@ pub fn clean_cell_crop(
     out
 }
 
+type CellBand = ([[f32; 2]; 4], String, f32, Option<crate::evidence::Trace>);
+
 pub fn finish_tables(
     tables: &[RawTable],
     g_tab: &GrayImage,
@@ -3655,7 +3657,8 @@ pub fn finish_tables(
     color_or: Option<&RgbImage>,
     second: Option<&LineReader>,
     rescore: Option<&CTCRescorer>,
-) -> Result<(Vec<TableJson>, Vec<([[f32; 2]; 4], String, f32)>), String> {
+    capture_evidence: bool,
+) -> Result<(Vec<TableJson>, Vec<CellBand>), String> {
     if tables.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -3927,6 +3930,9 @@ pub fn finish_tables(
             let crops: Vec<GrayImage> = cands.iter().map(|x| x.crop.clone()).collect();
             let want_tk = if rescore.is_some() { 4 } else { 0 };
             let mut res = rd.run(&crops, false, want_tk)?;
+            let mut traces: Vec<_> = res.iter().map(|r| {
+                capture_evidence.then(|| crate::evidence::trace(r, &rd.chars, None))
+            }).collect();
             let mut texts: Vec<String> = res.iter().map(|r| r.text.clone()).collect();
             let mut confs: Vec<f32> = res.iter().map(|r| r.conf).collect();
             let mut used_sec = vec![false; res.len()];
@@ -3955,6 +3961,9 @@ pub fn finish_tables(
                 if !need_c.is_empty() {
                     let s_outs = sec_rd.run(&need_c, false, 0)?;
                     for (i, so) in need_i.into_iter().zip(s_outs) {
+                        if let Some(trace) = &mut traces[i] {
+                            trace.second = Some(so.text.clone());
+                        }
                         let mut min_s = 1.0f32;
                         let mut any_s = false;
                         for (&cid, &pr) in so.raw_ids.iter().zip(so.raw_probs.iter()) {
@@ -4029,17 +4038,17 @@ pub fn finish_tables(
                 }
             }
 
-            let mut grp: Vec<(usize, usize, usize, Mode, f32, Vec<([[f32; 2]; 4], String, f32)>)> =
+            let mut grp: Vec<(usize, usize, usize, Mode, f32, Vec<CellBand>)> =
                 Vec::new();
             let mut grp_map: HashMap<(usize, usize, usize), usize> = HashMap::new();
-            for ((cand, txt_raw), cf) in cands.into_iter().zip(texts).zip(confs) {
+            for (((cand, txt_raw), cf), trace) in cands.into_iter().zip(texts).zip(confs).zip(traces) {
                 let txt = txt_raw.trim().to_string();
                 if txt.is_empty() {
                     continue;
                 }
                 let key = (cand.ti, cand.r0, cand.c0);
                 if let Some(&idx) = grp_map.get(&key) {
-                    grp[idx].5.push((cand.q, txt, cf));
+                    grp[idx].5.push((cand.q, txt, cf, trace));
                 } else {
                     grp_map.insert(key, grp.len());
                     grp.push((
@@ -4048,7 +4057,7 @@ pub fn finish_tables(
                         cand.c0,
                         cand.mode,
                         cand.orig_cf,
-                        vec![(cand.q, txt, cf)],
+                        vec![(cand.q, txt, cf, trace)],
                     ));
                 }
             }
@@ -4079,11 +4088,17 @@ pub fn finish_tables(
                 };
                 if accept {
                     grids[ti][r0][c0] = joined.clone();
-                    if old_empty {
+                    if old_empty && capture_evidence {
+                        // A multi-line recovery has a distinct coordinate system for each band.
+                        for (quad, txt, cf, trace) in bands {
+                            rec_extra.push((back_quad(&quad), txt, (cf * 1000.0).round() / 1000.0, trace));
+                        }
+                    } else if old_empty {
                         rec_extra.push((
                             back_quad(&bands[0].0),
                             joined,
                             (min_cf * 1000.0).round() / 1000.0,
+                            None,
                         ));
                     }
                 }

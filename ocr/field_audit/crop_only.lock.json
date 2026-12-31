@@ -1,0 +1,22 @@
+{
+  "primary": {
+    "field.onnx": "cf7f17c46c0ee265a148399cdae55e92ee4f8e9ee9721390ec4c3fba9045899b",
+    "train.json": "11c99ec212db2f7a25f6e274cbf1fe9325380fd9888d164597e0afe6d4c26900"
+  },
+  "micro": {
+    "field.onnx": "1a159602b1f85c44096df59a0db5fb44adfd3e8544c1c0a5f3d3509be519e9e4",
+    "train.json": "15532d0b8ae04a8491be9b60c146fb36c5b1a56332ed9852d8339bcf262faacf"
+  },
+  "selector": "096d84271ad275c1e055ecc11bdad630fb7cf80836067571fb313e3e7f3108a9",
+  "arm": "flat",
+  "varied": null,
+  "originals": {
+    "manifest.json": "9dbaa8afc8bf4626ce31fc3d5718747d2126875f4ba75dd7ae1b216ddd36c651",
+    "truth.json": "d81ec2c36773139098c8f4b9d601c73e3cc944a38c93e1b8b54d6daa626d74fc"
+  },
+  "parent": "6911391f1c5ad8c4ff4f8fbe565ab1cd70b9490337402ccefe56583835fe44ac",
+  "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+  "fonts": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+  "microprint": "f71ab0fe7875966f09c2a471aabb6ec8d159ecf4dcbfa9641df333616eb9abf2",
+  "risk": "6749d8c78e584cee4a2f4a135666ae80c96fe139cb7622d9a4366caed5d2bf7b"
+}

@@ -1,0 +1,206 @@
+{
+  "data": "synthetic only, paired clean/fax. No teacher or external weights.",
+  "fonts_sha256": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+  "sha256": "e7ea58347809d0936903c0b7ffa335826e412a43d84e78fa4026f82a3d3e474e",
+  "alphabet": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-,./+():%□",
+  "steps": 24000,
+  "batch": 64,
+  "workers": 6,
+  "seed": 524001,
+  "compact": true,
+  "init_seed": 523401,
+  "dev_seed": 824133,
+  "dev": [
+    {
+      "step": 2000,
+      "clean": {
+        "n": 686,
+        "exact": 0.94898,
+        "count": 0.97668
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.81073,
+        "count": 0.90379
+      },
+      "reject_recall": 0.86022,
+      "reject_fpr": 0.0237
+    },
+    {
+      "step": 4000,
+      "clean": {
+        "n": 686,
+        "exact": 0.96647,
+        "count": 0.98834
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.83596,
+        "count": 0.93218
+      },
+      "reject_recall": 0.91398,
+      "reject_fpr": 0.0237
+    },
+    {
+      "step": 6000,
+      "clean": {
+        "n": 686,
+        "exact": 0.96793,
+        "count": 0.99125
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.84227,
+        "count": 0.93533
+      },
+      "reject_recall": 0.9086,
+      "reject_fpr": 0.0237
+    },
+    {
+      "step": 8000,
+      "clean": {
+        "n": 686,
+        "exact": 0.96501,
+        "count": 0.99271
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.85962,
+        "count": 0.94006
+      },
+      "reject_recall": 0.91935,
+      "reject_fpr": 0.02296
+    },
+    {
+      "step": 10000,
+      "clean": {
+        "n": 686,
+        "exact": 0.96939,
+        "count": 0.99271
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.86593,
+        "count": 0.94006
+      },
+      "reject_recall": 0.91398,
+      "reject_fpr": 0.02148
+    },
+    {
+      "step": 12000,
+      "clean": {
+        "n": 686,
+        "exact": 0.97522,
+        "count": 0.99708
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.86909,
+        "count": 0.94164
+      },
+      "reject_recall": 0.92473,
+      "reject_fpr": 0.02074
+    },
+    {
+      "step": 14000,
+      "clean": {
+        "n": 686,
+        "exact": 0.97376,
+        "count": 0.99563
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.86751,
+        "count": 0.94164
+      },
+      "reject_recall": 0.94086,
+      "reject_fpr": 0.01926
+    },
+    {
+      "step": 16000,
+      "clean": {
+        "n": 686,
+        "exact": 0.97522,
+        "count": 0.99708
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.86751,
+        "count": 0.94164
+      },
+      "reject_recall": 0.93548,
+      "reject_fpr": 0.01704
+    },
+    {
+      "step": 18000,
+      "clean": {
+        "n": 686,
+        "exact": 0.97959,
+        "count": 0.99708
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.88013,
+        "count": 0.94322
+      },
+      "reject_recall": 0.94086,
+      "reject_fpr": 0.01778
+    },
+    {
+      "step": 20000,
+      "clean": {
+        "n": 686,
+        "exact": 0.98105,
+        "count": 0.99854
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.87224,
+        "count": 0.93849
+      },
+      "reject_recall": 0.95161,
+      "reject_fpr": 0.01778
+    },
+    {
+      "step": 22000,
+      "clean": {
+        "n": 686,
+        "exact": 0.97813,
+        "count": 0.99708
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.87224,
+        "count": 0.94006
+      },
+      "reject_recall": 0.95699,
+      "reject_fpr": 0.01778
+    },
+    {
+      "step": 24000,
+      "clean": {
+        "n": 686,
+        "exact": 0.98251,
+        "count": 0.99854
+      },
+      "fax": {
+        "n": 634,
+        "exact": 0.87855,
+        "count": 0.94006
+      },
+      "reject_recall": 0.95699,
+      "reject_fpr": 0.01778
+    }
+  ],
+  "torch": "2.13.0+cu130",
+  "parent": null,
+  "checkpoint_sha256": "8c657b575da025b36672a41c640b2f2aa1503560401ff65a0e9e9d3a649f3e7c",
+  "numpy": "2.2.6",
+  "opencv": "5.1.0",
+  "quantized_from": "3b4a805e0f0fbd85c0bbee65bf4854ab6e5b25ad6b1f4cfedc7d04f463ffec2f",
+  "quantization": {
+    "seed": 570319,
+    "method": "MinMax QDQ per-channel Conv",
+    "samples": 768
+  }
+}

@@ -8,8 +8,10 @@ Usage:
 """
 import argparse
 import os
+import pickle
 import sys
 import time
+import unicodedata
 import numpy as np
 import torch
 import torch.nn as nn
@@ -21,29 +23,76 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+os.environ.setdefault("EXCLUDE_POOLS", "u_ir,u_rvl,u_jdoc")
+
 import commercial_synth as CS
 import ocrsynth as S
 
 _CONF_GROUPS = [
-    list("閉開関附団門"),
-    list("遮進遊返通道"),
-    list("元完冗充先光"),
-    list("番書審"),
+    list("閉開関閾附団門"),
+    list("遮進遊返通道適連"),
+    list("元完冗充先光院"),
+    list("番書審簿署"),
     list("備御復"),
     list("区画価"),
-    list("未末本木"),
+    list("来未末本木"),
     list("低信"),
-    list("按接"),
+    list("按接授長操捏"),
+    list("教数"),
+    list("撃整"),
+    list("企金全"),
+    list("助動勘"),
+    list("染築"),
+    list("右石"),
+    list("含合会"),
+    list("流減"),
+    list("田日目白"),
+    list("請調論護期"),
+    list("控捏"),
+    list("載裁齟"),
+    list("者憑否"),
+    list("応癒"),
+    list("則側"),
+    list("等辱蓉簿"),
+    list("付忖"),
+    list("地指"),
+    list("登盤"),
+    list("柴契突"),
+    list("哲切"),
+    list("夫大"),
     list("0Oo○"),
     list("B8"),
     list("1IlT7"),
     list("=-ー~"),
-    list(",."),
+    list(",.、。:"),
     list("バパハ"),
+    list("ボポホ"),
+    list("ブプフ"),
+    list("ベペヘ"),
+    list("ビピヒ"),
+    list("ばぱは"),
     list("XK"),
     list("MN"),
     list("PDR"),
 ]
+
+# 100% code-authored public-domain style administrative / security / accounting / academic building blocks
+_DOMAIN_CLAUSES = (
+    "企業会計審議会内部統制部会", "財務報告に係る内部統制の評価及び監査の基準",
+    "サイバー攻撃の脅威と技術的対策", "不正プロンプトを入力するプロンプトインジェクション攻撃",
+    "サイバー侵入を手助けするリクエストを拒否する保護措置", "外部由来のデータで汚染されないよう配慮が必要",
+    "基盤インフラにおける設定ミスや認証不備といった従来型の脆弱性", "AIコンパニオンアプリのメッセージング基盤",
+    "サプライチェーンや委託先を狙った攻撃へのセキュリティ対策", "機密データが流出した事例が報告されています",
+    "処理の流れを図1に示す", "システムの概要を表2に示す", "そこに含まれる情報の一部を自然言語文に変換して表現する",
+    "モジュール(右上点線枠内)と対話処理モジュール(下点線枠内)で構成", "ユーザとシステムが同じシーンを同一方向から参照",
+    "複数税率に対応した仕入税額控除の方式として適格請求書等保存方式が開始されます",
+    "一定の事項が記載された請求書や納品書その他これらに類する書類", "原則として適格請求書発行事業者から交付を受けた請求書等の保存が必要",
+    "納税地を所轄する税務署長から登録を受け適格請求書発行事業者登録簿に登載",
+    "一橋大学教授", "東京大学教授", "京都大学教授", "早稲田大学教授", "慶應義塾大学教授", "青山学院大学教授", "法政大学教授",
+    "執行役社長", "代表取締役社長", "常任監査役", "社外監査役", "公認会計士",
+    "購買稟議および納品証憑の原本照合", "緊急稟議における承認閾値の妥当性", "在庫帳簿と実地数量の齟齬調査",
+    "保管媒体の毀損および契約瑕疵の確認", "操作履歴の改竄防止と予実乖離の検証",
+)
 _CONF_MAP = {}
 for grp in _CONF_GROUPS:
     for ch in grp:
@@ -99,13 +148,53 @@ class CharContextTransformer(nn.Module):
         return self.head(self.ln_f(h))
 
 
-def _synth_text_clean(rng):
+def _load_clean_pool_texts(chars_set):
+    cands = [
+        os.path.abspath(os.path.join(HERE, "..", "data", "clean_scratch", "prep_clean.pkl")),
+        "/mnt/c/Users/nyham/work/audit-evidence-light-models/data/clean_scratch/prep_clean.pkl",
+        r"C:\Users\nyham\work\audit-evidence-light-models\data\clean_scratch\prep_clean.pkl",
+    ]
+    pkl = next((p for p in cands if os.path.isfile(p)), "")
+    if not pkl:
+        return []
+    teach = pickle.load(open(pkl, "rb"))
+    CS.assert_clean_keys(teach.keys())
+    out = []
+    seen = set()
+    for v in teach.values():
+        tm = v.get("tm")
+        for idx, (sc, tx) in enumerate(zip(v.get("s", []), v.get("t", []))):
+            if not tx or not tx.strip():
+                continue
+            ok = (sc >= 0.95) if tm is None else (sc >= 0.75 and unicodedata.normalize("NFKC", tx) == unicodedata.normalize("NFKC", tm[idx]))
+            if not ok:
+                continue
+            cl = "".join(c for c in tx.strip() if c in chars_set)
+            if 4 <= len(cl) <= 96 and cl not in seen:
+                seen.add(cl)
+                out.append(cl)
+    return out
+
+
+def _synth_text_clean(rng, pool_texts=()):
     k = rng.random()
-    if k < 0.25:
+    if k < 0.28:
+        c1 = str(rng.choice(_DOMAIN_CLAUSES))
+        if rng.random() < 0.65:
+            c2 = str(rng.choice(_DOMAIN_CLAUSES))
+            sep = str(rng.choice(["、", "。", "・", "および", "ならびに", " "]))
+            s = f"{c1}{sep}{c2}"
+        else:
+            s = c1
+        return "".join(c for c in s if c in S.KEEPSET)[:112]
+    elif k < 0.46 and pool_texts:
+        s = pool_texts[int(rng.integers(len(pool_texts)))]
+        return "".join(c for c in s if c in S.KEEPSET)[:112]
+    elif k < 0.64:
         s = CS.hard_confusion_line(rng, max_chars=72)
-    elif k < 0.55:
+    elif k < 0.82:
         s = CS.sentence_clean(rng)
-    elif k < 0.80:
+    elif k < 0.93:
         s = CS.rand_line_clean(rng, max_chars=64, p_code=0.40)
     else:
         parts = [CS.jp_word_clean(rng), str(rng.choice(["", ":", "(", " "])), CS.code_clean(rng)]
@@ -115,11 +204,11 @@ def _synth_text_clean(rng):
     return S.to_label(s)[:112]
 
 
-def _make_batch(rng, bs, chars, c2i, mask_id, max_len=112):
+def _make_batch(rng, bs, chars, c2i, mask_id, max_len=112, pool_texts=()):
     seqs = []
     n_c = len(chars)
     while len(seqs) < bs:
-        t = _synth_text_clean(rng)
+        t = _synth_text_clean(rng, pool_texts=pool_texts)
         if len(t) < 4 or S.OTHER in t:
             continue
         ids = [c2i[c] for c in t if c in c2i][:max_len]
@@ -164,20 +253,21 @@ def train_rescore(out_dir, chars_from=None, steps=30000, bs=256, lr=1e-3):
     vocab_size = len(chars) + 2
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    pool_texts = _load_clean_pool_texts(S.KEEPSET)
     net = CharContextTransformer(vocab_size=vocab_size, d_model=256, nhead=4, num_layers=4, dim_ff=768, max_len=128).to(dev)
-    print(f"train_rescore: vocab={vocab_size} params={sum(p.numel() for p in net.parameters())/1e6:.2f}M steps={steps}", flush=True)
+    print(f"train_rescore: vocab={vocab_size} permissive_pool={len(pool_texts)} params={sum(p.numel() for p in net.parameters())/1e6:.2f}M steps={steps}", flush=True)
 
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-2)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=max(steps, 4), pct_start=0.06)
     rng = np.random.default_rng(42)
     rng_val = np.random.default_rng(999)
-    val_batches = [_make_batch(rng_val, min(128, bs), chars, c2i, mask_id) for _ in range(min(10, max(2, steps // 100)))]
+    val_batches = [_make_batch(rng_val, min(128, bs), chars, c2i, mask_id, pool_texts=pool_texts) for _ in range(min(12, max(2, steps // 100)))]
 
     t0 = time.time()
     tl = 0.0
     eval_every = min(5000, max(500, steps // 4))
     for step in range(1, steps + 1):
-        inp, tgt = _make_batch(rng, bs, chars, c2i, mask_id)
+        inp, tgt = _make_batch(rng, bs, chars, c2i, mask_id, pool_texts=pool_texts)
         inp, tgt = inp.to(dev), tgt.to(dev)
         with torch.amp.autocast(dev, dtype=torch.bfloat16 if (dev == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16, enabled=(dev == "cuda")):
             lg = net(inp)

@@ -1,0 +1,200 @@
+{
+  "sha256": "1a159602b1f85c44096df59a0db5fb44adfd3e8544c1c0a5f3d3509be519e9e4",
+  "fonts_sha256": "b419714d70b2f59215de83ef7da7d088eb2acc6b9da08481b42696e653001678",
+  "alphabet": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-,./+():%□",
+  "compact": false,
+  "context": true,
+  "variety": 0.5,
+  "twins": 0.4,
+  "init_checkpoint_sha256": "6911391f1c5ad8c4ff4f8fbe565ab1cd70b9490337402ccefe56583835fe44ac",
+  "steps": 16000,
+  "batch": 64,
+  "hard": 24,
+  "seed": 8694011,
+  "lr": 0.00036,
+  "workers": 3,
+  "dev": [
+    {
+      "step": 2000,
+      "clean": {
+        "n": 583,
+        "exact": 0.99314,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.90891,
+        "count": 0.97674
+      },
+      "reject_recall": 0.92763,
+      "reject_fpr": 0.0133,
+      "cumulative_ctc": 0.11741403198242187,
+      "cumulative_kd": 0.4176839599609375
+    },
+    {
+      "step": 4000,
+      "clean": {
+        "n": 583,
+        "exact": 0.98799,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.91085,
+        "count": 0.97481
+      },
+      "reject_recall": 0.91447,
+      "reject_fpr": 0.0133,
+      "cumulative_ctc": 0.09367369079589843,
+      "cumulative_kd": 0.38033905029296877
+    },
+    {
+      "step": 6000,
+      "clean": {
+        "n": 583,
+        "exact": 0.98799,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.91085,
+        "count": 0.96899
+      },
+      "reject_recall": 0.93421,
+      "reject_fpr": 0.0133,
+      "cumulative_ctc": 0.08289325459798177,
+      "cumulative_kd": 0.35701249186197914
+    },
+    {
+      "step": 8000,
+      "clean": {
+        "n": 583,
+        "exact": 0.99142,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.90891,
+        "count": 0.97287
+      },
+      "reject_recall": 0.92105,
+      "reject_fpr": 0.01507,
+      "cumulative_ctc": 0.07674164581298829,
+      "cumulative_kd": 0.34618060302734377
+    },
+    {
+      "step": 10000,
+      "clean": {
+        "n": 583,
+        "exact": 0.99142,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.91279,
+        "count": 0.96705
+      },
+      "reject_recall": 0.94079,
+      "reject_fpr": 0.01152,
+      "cumulative_ctc": 0.07185404663085937,
+      "cumulative_kd": 0.3353448486328125
+    },
+    {
+      "step": 12000,
+      "clean": {
+        "n": 583,
+        "exact": 0.99314,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.90891,
+        "count": 0.96899
+      },
+      "reject_recall": 0.94079,
+      "reject_fpr": 0.01241,
+      "cumulative_ctc": 0.06802067565917969,
+      "cumulative_kd": 0.32451590983072914
+    },
+    {
+      "step": 14000,
+      "clean": {
+        "n": 583,
+        "exact": 0.98799,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.91085,
+        "count": 0.97093
+      },
+      "reject_recall": 0.93421,
+      "reject_fpr": 0.01241,
+      "cumulative_ctc": 0.06525799124581473,
+      "cumulative_kd": 0.31722331891741073
+    },
+    {
+      "step": 16000,
+      "clean": {
+        "n": 583,
+        "exact": 0.98799,
+        "count": 0.99828
+      },
+      "fax": {
+        "n": 516,
+        "exact": 0.91085,
+        "count": 0.97093
+      },
+      "reject_recall": 0.94079,
+      "reject_fpr": 0.0133,
+      "cumulative_ctc": 0.06293901824951172,
+      "cumulative_kd": 0.30990243530273437
+    }
+  ],
+  "distinct_hard": 98592,
+  "data": {
+    "arm": "paper",
+    "risk": {
+      "manifest.json": "9dbaa8afc8bf4626ce31fc3d5718747d2126875f4ba75dd7ae1b216ddd36c651",
+      "truth.json": "d81ec2c36773139098c8f4b9d601c73e3cc944a38c93e1b8b54d6daa626d74fc"
+    },
+    "paper": "02d34bfd2b0f7edd6ee7eaaf1ac50f8f7c78579020d8b754d0496fe0913ed0a6",
+    "processed": {
+      "fields": 98592,
+      "masked": 6771,
+      "eligible": 90438,
+      "absent_chars": 10870,
+      "absent_marks": 5175,
+      "absent_signs": 563,
+      "noisy_blank": 1669
+    },
+    "cache": "a98ae42bb0adf95088a92b70670fad16fb64f40fe9c60e6bb498f0304b1e3e03",
+    "strip_sha256": "428eba34c2854f4f13b873a8b40bd636a8fdfac16c7240c1105f177fc440bd8f"
+  },
+  "distillation": {
+    "teacher_checkpoint_sha256": "6911391f1c5ad8c4ff4f8fbe565ab1cd70b9490337402ccefe56583835fe44ac",
+    "selection": "whole label, p>=0.80, reject<0.10",
+    "weight": 0.04,
+    "temperature": 2.5,
+    "eligible": 463895,
+    "aligned": 349801,
+    "peaks": 3473086
+  },
+  "checkpoint_sha256": "f4492fa2c4514bb8740941214e5d12cb5227d0f9587e832e7d83e1785425c121",
+  "parameters": 824491,
+  "torch": "2.13.0+cu130",
+  "opencv": "5.1.0",
+  "numpy": "2.2.6",
+  "microprint": {
+    "input": "f71ab0fe7875966f09c2a471aabb6ec8d159ecf4dcbfa9641df333616eb9abf2",
+    "dose": 8,
+    "draws": 128000,
+    "distinct": 128000
+  },
+  "quantized_from": "96f981b865d9d977b7ec61a3cb3c1f5130fc3bb59c6e93d1058726d54b9e932d",
+  "quantization": {
+    "seed": 570319,
+    "method": "MinMax QDQ per-channel Conv",
+    "samples": 768
+  }
+}

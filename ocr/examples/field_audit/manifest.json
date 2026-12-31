@@ -1,0 +1,1926 @@
+{
+  "documents": [
+    {
+      "id": "tune-0000-clean",
+      "file": "tune-0000-clean.png",
+      "sha256": "0bcdac2d5209ea42a02d65fc88f4b40947a6b5138f7fdad16c3a04d9e1d1d5f5",
+      "pages": [
+        {
+          "number": 1,
+          "width": 1256,
+          "height": 597,
+          "rotation": 0,
+          "fields": [
+            {
+              "id": "r1c1",
+              "row": "1",
+              "kind": "account",
+              "box": [
+                51,
+                51,
+                328,
+                106
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r1c2",
+              "row": "1",
+              "kind": "amount",
+              "box": [
+                328,
+                51,
+                660,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c3",
+              "row": "1",
+              "kind": "date",
+              "box": [
+                660,
+                51,
+                920,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c4",
+              "row": "1",
+              "kind": "id",
+              "box": [
+                920,
+                51,
+                1205,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c1",
+              "row": "2",
+              "kind": "account",
+              "box": [
+                51,
+                106,
+                328,
+                161
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r2c2",
+              "row": "2",
+              "kind": "amount",
+              "box": [
+                328,
+                106,
+                660,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c3",
+              "row": "2",
+              "kind": "date",
+              "box": [
+                660,
+                106,
+                920,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c4",
+              "row": "2",
+              "kind": "id",
+              "box": [
+                920,
+                106,
+                1205,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c1",
+              "row": "3",
+              "kind": "account",
+              "box": [
+                51,
+                161,
+                328,
+                216
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r3c2",
+              "row": "3",
+              "kind": "amount",
+              "box": [
+                328,
+                161,
+                660,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c3",
+              "row": "3",
+              "kind": "date",
+              "box": [
+                660,
+                161,
+                920,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c4",
+              "row": "3",
+              "kind": "id",
+              "box": [
+                920,
+                161,
+                1205,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c1",
+              "row": "4",
+              "kind": "account",
+              "box": [
+                51,
+                216,
+                328,
+                271
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r4c2",
+              "row": "4",
+              "kind": "amount",
+              "box": [
+                328,
+                216,
+                660,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c3",
+              "row": "4",
+              "kind": "date",
+              "box": [
+                660,
+                216,
+                920,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c4",
+              "row": "4",
+              "kind": "id",
+              "box": [
+                920,
+                216,
+                1205,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c1",
+              "row": "5",
+              "kind": "account",
+              "box": [
+                51,
+                271,
+                328,
+                326
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r5c2",
+              "row": "5",
+              "kind": "amount",
+              "box": [
+                328,
+                271,
+                660,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c3",
+              "row": "5",
+              "kind": "date",
+              "box": [
+                660,
+                271,
+                920,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c4",
+              "row": "5",
+              "kind": "id",
+              "box": [
+                920,
+                271,
+                1205,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c1",
+              "row": "6",
+              "kind": "account",
+              "box": [
+                51,
+                326,
+                328,
+                381
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r6c2",
+              "row": "6",
+              "kind": "amount",
+              "box": [
+                328,
+                326,
+                660,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c3",
+              "row": "6",
+              "kind": "date",
+              "box": [
+                660,
+                326,
+                920,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c4",
+              "row": "6",
+              "kind": "id",
+              "box": [
+                920,
+                326,
+                1205,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c1",
+              "row": "7",
+              "kind": "account",
+              "box": [
+                51,
+                381,
+                328,
+                436
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r7c2",
+              "row": "7",
+              "kind": "amount",
+              "box": [
+                328,
+                381,
+                660,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c3",
+              "row": "7",
+              "kind": "date",
+              "box": [
+                660,
+                381,
+                920,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c4",
+              "row": "7",
+              "kind": "id",
+              "box": [
+                920,
+                381,
+                1205,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c1",
+              "row": "8",
+              "kind": "account",
+              "box": [
+                51,
+                436,
+                328,
+                491
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r8c2",
+              "row": "8",
+              "kind": "amount",
+              "box": [
+                328,
+                436,
+                660,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c3",
+              "row": "8",
+              "kind": "date",
+              "box": [
+                660,
+                436,
+                920,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c4",
+              "row": "8",
+              "kind": "id",
+              "box": [
+                920,
+                436,
+                1205,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c1",
+              "row": "9",
+              "kind": "account",
+              "box": [
+                51,
+                491,
+                328,
+                546
+              ],
+              "required": false,
+              "length": 10
+            },
+            {
+              "id": "r9c2",
+              "row": "9",
+              "kind": "amount",
+              "box": [
+                328,
+                491,
+                660,
+                546
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c3",
+              "row": "9",
+              "kind": "date",
+              "box": [
+                660,
+                491,
+                920,
+                546
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c4",
+              "row": "9",
+              "kind": "id",
+              "box": [
+                920,
+                491,
+                1205,
+                546
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tune-0000-fax",
+      "file": "tune-0000-fax.png",
+      "sha256": "80156dc1ea1fdd2aeba57cde050ebcfa3142e9b18a5d6881caf72c1637896a61",
+      "pages": [
+        {
+          "number": 1,
+          "width": 1256,
+          "height": 597,
+          "rotation": 0,
+          "fields": [
+            {
+              "id": "r1c1",
+              "row": "1",
+              "kind": "account",
+              "box": [
+                51,
+                51,
+                328,
+                106
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r1c2",
+              "row": "1",
+              "kind": "amount",
+              "box": [
+                328,
+                51,
+                660,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c3",
+              "row": "1",
+              "kind": "date",
+              "box": [
+                660,
+                51,
+                920,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c4",
+              "row": "1",
+              "kind": "id",
+              "box": [
+                920,
+                51,
+                1205,
+                106
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c1",
+              "row": "2",
+              "kind": "account",
+              "box": [
+                51,
+                106,
+                328,
+                161
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r2c2",
+              "row": "2",
+              "kind": "amount",
+              "box": [
+                328,
+                106,
+                660,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c3",
+              "row": "2",
+              "kind": "date",
+              "box": [
+                660,
+                106,
+                920,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c4",
+              "row": "2",
+              "kind": "id",
+              "box": [
+                920,
+                106,
+                1205,
+                161
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c1",
+              "row": "3",
+              "kind": "account",
+              "box": [
+                51,
+                161,
+                328,
+                216
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r3c2",
+              "row": "3",
+              "kind": "amount",
+              "box": [
+                328,
+                161,
+                660,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c3",
+              "row": "3",
+              "kind": "date",
+              "box": [
+                660,
+                161,
+                920,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c4",
+              "row": "3",
+              "kind": "id",
+              "box": [
+                920,
+                161,
+                1205,
+                216
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c1",
+              "row": "4",
+              "kind": "account",
+              "box": [
+                51,
+                216,
+                328,
+                271
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r4c2",
+              "row": "4",
+              "kind": "amount",
+              "box": [
+                328,
+                216,
+                660,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c3",
+              "row": "4",
+              "kind": "date",
+              "box": [
+                660,
+                216,
+                920,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c4",
+              "row": "4",
+              "kind": "id",
+              "box": [
+                920,
+                216,
+                1205,
+                271
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c1",
+              "row": "5",
+              "kind": "account",
+              "box": [
+                51,
+                271,
+                328,
+                326
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r5c2",
+              "row": "5",
+              "kind": "amount",
+              "box": [
+                328,
+                271,
+                660,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c3",
+              "row": "5",
+              "kind": "date",
+              "box": [
+                660,
+                271,
+                920,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c4",
+              "row": "5",
+              "kind": "id",
+              "box": [
+                920,
+                271,
+                1205,
+                326
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c1",
+              "row": "6",
+              "kind": "account",
+              "box": [
+                51,
+                326,
+                328,
+                381
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r6c2",
+              "row": "6",
+              "kind": "amount",
+              "box": [
+                328,
+                326,
+                660,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c3",
+              "row": "6",
+              "kind": "date",
+              "box": [
+                660,
+                326,
+                920,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c4",
+              "row": "6",
+              "kind": "id",
+              "box": [
+                920,
+                326,
+                1205,
+                381
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c1",
+              "row": "7",
+              "kind": "account",
+              "box": [
+                51,
+                381,
+                328,
+                436
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r7c2",
+              "row": "7",
+              "kind": "amount",
+              "box": [
+                328,
+                381,
+                660,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c3",
+              "row": "7",
+              "kind": "date",
+              "box": [
+                660,
+                381,
+                920,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c4",
+              "row": "7",
+              "kind": "id",
+              "box": [
+                920,
+                381,
+                1205,
+                436
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c1",
+              "row": "8",
+              "kind": "account",
+              "box": [
+                51,
+                436,
+                328,
+                491
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r8c2",
+              "row": "8",
+              "kind": "amount",
+              "box": [
+                328,
+                436,
+                660,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c3",
+              "row": "8",
+              "kind": "date",
+              "box": [
+                660,
+                436,
+                920,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c4",
+              "row": "8",
+              "kind": "id",
+              "box": [
+                920,
+                436,
+                1205,
+                491
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c1",
+              "row": "9",
+              "kind": "account",
+              "box": [
+                51,
+                491,
+                328,
+                546
+              ],
+              "required": false,
+              "length": 10
+            },
+            {
+              "id": "r9c2",
+              "row": "9",
+              "kind": "amount",
+              "box": [
+                328,
+                491,
+                660,
+                546
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c3",
+              "row": "9",
+              "kind": "date",
+              "box": [
+                660,
+                491,
+                920,
+                546
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c4",
+              "row": "9",
+              "kind": "id",
+              "box": [
+                920,
+                491,
+                1205,
+                546
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tune-0001-clean",
+      "file": "tune-0001-clean.png",
+      "sha256": "884caa4dc9748e2862c5de6ee32a19826321db639a9f2b571d5a76cc49e4006a",
+      "pages": [
+        {
+          "number": 1,
+          "width": 1264,
+          "height": 726,
+          "rotation": 0,
+          "fields": [
+            {
+              "id": "r1c1",
+              "row": "1",
+              "kind": "id",
+              "box": [
+                53,
+                53,
+                339,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c2",
+              "row": "1",
+              "kind": "account",
+              "box": [
+                339,
+                53,
+                617,
+                115
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r1c3",
+              "row": "1",
+              "kind": "amount",
+              "box": [
+                617,
+                53,
+                950,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c4",
+              "row": "1",
+              "kind": "date",
+              "box": [
+                950,
+                53,
+                1211,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c1",
+              "row": "2",
+              "kind": "id",
+              "box": [
+                53,
+                115,
+                339,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c2",
+              "row": "2",
+              "kind": "account",
+              "box": [
+                339,
+                115,
+                617,
+                177
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r2c3",
+              "row": "2",
+              "kind": "amount",
+              "box": [
+                617,
+                115,
+                950,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c4",
+              "row": "2",
+              "kind": "date",
+              "box": [
+                950,
+                115,
+                1211,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c1",
+              "row": "3",
+              "kind": "id",
+              "box": [
+                53,
+                177,
+                339,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c2",
+              "row": "3",
+              "kind": "account",
+              "box": [
+                339,
+                177,
+                617,
+                239
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r3c3",
+              "row": "3",
+              "kind": "amount",
+              "box": [
+                617,
+                177,
+                950,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c4",
+              "row": "3",
+              "kind": "date",
+              "box": [
+                950,
+                177,
+                1211,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c1",
+              "row": "4",
+              "kind": "id",
+              "box": [
+                53,
+                239,
+                339,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c2",
+              "row": "4",
+              "kind": "account",
+              "box": [
+                339,
+                239,
+                617,
+                301
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r4c3",
+              "row": "4",
+              "kind": "amount",
+              "box": [
+                617,
+                239,
+                950,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c4",
+              "row": "4",
+              "kind": "date",
+              "box": [
+                950,
+                239,
+                1211,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c1",
+              "row": "5",
+              "kind": "id",
+              "box": [
+                53,
+                301,
+                339,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c2",
+              "row": "5",
+              "kind": "account",
+              "box": [
+                339,
+                301,
+                617,
+                363
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r5c3",
+              "row": "5",
+              "kind": "amount",
+              "box": [
+                617,
+                301,
+                950,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c4",
+              "row": "5",
+              "kind": "date",
+              "box": [
+                950,
+                301,
+                1211,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c1",
+              "row": "6",
+              "kind": "id",
+              "box": [
+                53,
+                363,
+                339,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c2",
+              "row": "6",
+              "kind": "account",
+              "box": [
+                339,
+                363,
+                617,
+                425
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r6c3",
+              "row": "6",
+              "kind": "amount",
+              "box": [
+                617,
+                363,
+                950,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c4",
+              "row": "6",
+              "kind": "date",
+              "box": [
+                950,
+                363,
+                1211,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c1",
+              "row": "7",
+              "kind": "id",
+              "box": [
+                53,
+                425,
+                339,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c2",
+              "row": "7",
+              "kind": "account",
+              "box": [
+                339,
+                425,
+                617,
+                487
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r7c3",
+              "row": "7",
+              "kind": "amount",
+              "box": [
+                617,
+                425,
+                950,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c4",
+              "row": "7",
+              "kind": "date",
+              "box": [
+                950,
+                425,
+                1211,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c1",
+              "row": "8",
+              "kind": "id",
+              "box": [
+                53,
+                487,
+                339,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c2",
+              "row": "8",
+              "kind": "account",
+              "box": [
+                339,
+                487,
+                617,
+                549
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r8c3",
+              "row": "8",
+              "kind": "amount",
+              "box": [
+                617,
+                487,
+                950,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c4",
+              "row": "8",
+              "kind": "date",
+              "box": [
+                950,
+                487,
+                1211,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c1",
+              "row": "9",
+              "kind": "id",
+              "box": [
+                53,
+                549,
+                339,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c2",
+              "row": "9",
+              "kind": "account",
+              "box": [
+                339,
+                549,
+                617,
+                611
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r9c3",
+              "row": "9",
+              "kind": "amount",
+              "box": [
+                617,
+                549,
+                950,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c4",
+              "row": "9",
+              "kind": "date",
+              "box": [
+                950,
+                549,
+                1211,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r10c1",
+              "row": "10",
+              "kind": "id",
+              "box": [
+                53,
+                611,
+                339,
+                673
+              ],
+              "required": false
+            },
+            {
+              "id": "r10c2",
+              "row": "10",
+              "kind": "account",
+              "box": [
+                339,
+                611,
+                617,
+                673
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r10c3",
+              "row": "10",
+              "kind": "amount",
+              "box": [
+                617,
+                611,
+                950,
+                673
+              ],
+              "required": true
+            },
+            {
+              "id": "r10c4",
+              "row": "10",
+              "kind": "date",
+              "box": [
+                950,
+                611,
+                1211,
+                673
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tune-0001-fax",
+      "file": "tune-0001-fax.png",
+      "sha256": "6f589736ba43c286185e9fc25ab73a9fe7d8344a24baef66ceee90c5273b5fb8",
+      "pages": [
+        {
+          "number": 1,
+          "width": 1264,
+          "height": 726,
+          "rotation": 0,
+          "fields": [
+            {
+              "id": "r1c1",
+              "row": "1",
+              "kind": "id",
+              "box": [
+                53,
+                53,
+                339,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c2",
+              "row": "1",
+              "kind": "account",
+              "box": [
+                339,
+                53,
+                617,
+                115
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r1c3",
+              "row": "1",
+              "kind": "amount",
+              "box": [
+                617,
+                53,
+                950,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r1c4",
+              "row": "1",
+              "kind": "date",
+              "box": [
+                950,
+                53,
+                1211,
+                115
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c1",
+              "row": "2",
+              "kind": "id",
+              "box": [
+                53,
+                115,
+                339,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c2",
+              "row": "2",
+              "kind": "account",
+              "box": [
+                339,
+                115,
+                617,
+                177
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r2c3",
+              "row": "2",
+              "kind": "amount",
+              "box": [
+                617,
+                115,
+                950,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r2c4",
+              "row": "2",
+              "kind": "date",
+              "box": [
+                950,
+                115,
+                1211,
+                177
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c1",
+              "row": "3",
+              "kind": "id",
+              "box": [
+                53,
+                177,
+                339,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c2",
+              "row": "3",
+              "kind": "account",
+              "box": [
+                339,
+                177,
+                617,
+                239
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r3c3",
+              "row": "3",
+              "kind": "amount",
+              "box": [
+                617,
+                177,
+                950,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r3c4",
+              "row": "3",
+              "kind": "date",
+              "box": [
+                950,
+                177,
+                1211,
+                239
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c1",
+              "row": "4",
+              "kind": "id",
+              "box": [
+                53,
+                239,
+                339,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c2",
+              "row": "4",
+              "kind": "account",
+              "box": [
+                339,
+                239,
+                617,
+                301
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r4c3",
+              "row": "4",
+              "kind": "amount",
+              "box": [
+                617,
+                239,
+                950,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r4c4",
+              "row": "4",
+              "kind": "date",
+              "box": [
+                950,
+                239,
+                1211,
+                301
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c1",
+              "row": "5",
+              "kind": "id",
+              "box": [
+                53,
+                301,
+                339,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c2",
+              "row": "5",
+              "kind": "account",
+              "box": [
+                339,
+                301,
+                617,
+                363
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r5c3",
+              "row": "5",
+              "kind": "amount",
+              "box": [
+                617,
+                301,
+                950,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r5c4",
+              "row": "5",
+              "kind": "date",
+              "box": [
+                950,
+                301,
+                1211,
+                363
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c1",
+              "row": "6",
+              "kind": "id",
+              "box": [
+                53,
+                363,
+                339,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c2",
+              "row": "6",
+              "kind": "account",
+              "box": [
+                339,
+                363,
+                617,
+                425
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r6c3",
+              "row": "6",
+              "kind": "amount",
+              "box": [
+                617,
+                363,
+                950,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r6c4",
+              "row": "6",
+              "kind": "date",
+              "box": [
+                950,
+                363,
+                1211,
+                425
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c1",
+              "row": "7",
+              "kind": "id",
+              "box": [
+                53,
+                425,
+                339,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c2",
+              "row": "7",
+              "kind": "account",
+              "box": [
+                339,
+                425,
+                617,
+                487
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r7c3",
+              "row": "7",
+              "kind": "amount",
+              "box": [
+                617,
+                425,
+                950,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r7c4",
+              "row": "7",
+              "kind": "date",
+              "box": [
+                950,
+                425,
+                1211,
+                487
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c1",
+              "row": "8",
+              "kind": "id",
+              "box": [
+                53,
+                487,
+                339,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c2",
+              "row": "8",
+              "kind": "account",
+              "box": [
+                339,
+                487,
+                617,
+                549
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r8c3",
+              "row": "8",
+              "kind": "amount",
+              "box": [
+                617,
+                487,
+                950,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r8c4",
+              "row": "8",
+              "kind": "date",
+              "box": [
+                950,
+                487,
+                1211,
+                549
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c1",
+              "row": "9",
+              "kind": "id",
+              "box": [
+                53,
+                549,
+                339,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c2",
+              "row": "9",
+              "kind": "account",
+              "box": [
+                339,
+                549,
+                617,
+                611
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r9c3",
+              "row": "9",
+              "kind": "amount",
+              "box": [
+                617,
+                549,
+                950,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r9c4",
+              "row": "9",
+              "kind": "date",
+              "box": [
+                950,
+                549,
+                1211,
+                611
+              ],
+              "required": true
+            },
+            {
+              "id": "r10c1",
+              "row": "10",
+              "kind": "id",
+              "box": [
+                53,
+                611,
+                339,
+                673
+              ],
+              "required": false
+            },
+            {
+              "id": "r10c2",
+              "row": "10",
+              "kind": "account",
+              "box": [
+                339,
+                611,
+                617,
+                673
+              ],
+              "required": true,
+              "length": 10
+            },
+            {
+              "id": "r10c3",
+              "row": "10",
+              "kind": "amount",
+              "box": [
+                617,
+                611,
+                950,
+                673
+              ],
+              "required": true
+            },
+            {
+              "id": "r10c4",
+              "row": "10",
+              "kind": "date",
+              "box": [
+                950,
+                611,
+                1211,
+                673
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

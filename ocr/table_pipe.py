@@ -1171,7 +1171,7 @@ def clean_cell_crop(gray, x0, y0, x1, y1, pol="median", ys_scale=1.0, bgr=None):
     return out
 
 
-def _read_cell_crops(crops, reader, code=None, second=None, rescore=None):
+def _read_cell_crops(crops, reader, code=None, second=None, rescore=None, traces=None):
     if not crops:
         return [], np.zeros(0, np.float32)
     if rescore is not None:
@@ -1182,6 +1182,10 @@ def _read_cell_crops(crops, reader, code=None, second=None, rescore=None):
     texts = list(texts)
     confs = np.array(confs, dtype=np.float32)
     used_sec = [False] * len(texts)
+    if traces is not None:
+        from field_audit.evidence import ctc_trace
+        traces.extend(ctc_trace(rw, reader.chars, topks[i] if topks else None, None)
+                      for i, rw in enumerate(raw_r))
     if second is not None and len(texts):
         from checks import _want_fp32_second, _accept_fp32_second
         need_s = []
@@ -1195,6 +1199,8 @@ def _read_cell_crops(crops, reader, code=None, second=None, rescore=None):
         if need_s:
             s_txts, s_cfs, s_raws = second.run([crops[i] for i in need_s])
             for i, stxt, scf, srw in zip(need_s, s_txts, s_cfs, s_raws):
+                if traces is not None:
+                    traces[i]["second"] = stxt
                 nb_s = srw[0] > 0
                 mc_s = float(srw[1][nb_s].min()) if nb_s.any() else 0.0
                 if _accept_fp32_second(texts[i], float(confs[i]), mcs[i], stxt, float(scf), mc_s, raw_main=raw_r[i]):
@@ -1426,13 +1432,15 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     cands.append((ti, r0, c0, mode, float(meta.get("orig_cf", 1.0)), q_b, cr_b))
 
         if cands:
-            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code, second=second, rescore=rescore)
+            traces = [] if getattr(reader, "capture_evidence", False) else None
+            texts, confs = _read_cell_crops([x[6] for x in cands], reader, code=code, second=second,
+                                             rescore=rescore, traces=traces)
             grouped = {}
-            for (ti, r0, c0, mode, orig_cf, q_b, _), txt, cf in zip(cands, texts, confs):
+            for idx, ((ti, r0, c0, mode, orig_cf, q_b, _), txt, cf) in enumerate(zip(cands, texts, confs)):
                 txt = (txt or "").strip()
                 if not txt:
                     continue
-                grouped.setdefault((ti, r0, c0, mode, orig_cf), []).append((q_b, txt, float(cf)))
+                grouped.setdefault((ti, r0, c0, mode, orig_cf), []).append((q_b, txt, float(cf), idx))
 
             for (ti, r0, c0, mode, orig_cf), bands in grouped.items():
                 joined = " ".join(b[1] for b in bands).strip()
@@ -1453,13 +1461,17 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                     joined_u = joined.replace("□", "■")
                     grid[r0][c0] = joined_u
                     if extra_lines is not None and old_empty:
-                        q0 = bands[0][0]
+                        emitted = bands if traces is not None else [(bands[0][0], joined_u, min_cf, None)]
+                    else:
+                        emitted = []
+                    for q0, band_text, band_conf, band_index in emitted:
+                        joined_u = band_text.replace("□", "■")
                         unk_sp = [[idx_u, idx_u + 1] for idx_u, ch_u in enumerate(joined_u) if ch_u == "■"]
                         has_unk = bool(unk_sp)
                         extra_lines.append({
                             "box": back(q0),
                             "text": joined_u,
-                            "conf": round(min_cf, 3),
+                            "conf": round(band_conf, 3),
                             "p_text": 1.0,
                             "src": "tab",
                             "kind": "印字",
@@ -1471,10 +1483,12 @@ def finish_tables_oriented(tables, g_tab, shape_orig, lines_in, side, up, reader
                             "reader": "main",
                             "agree": None,
                             "sim": None,
-                            "min_conf": round(min_cf, 3),
+                            "min_conf": round(band_conf, 3),
                             "diff": None,
                             "vert": False,
                         })
+                        if traces is not None:
+                            extra_lines[-1]["ctc"] = traces[band_index]
 
     out = []
     for t, gr in zip(tables, grids):
